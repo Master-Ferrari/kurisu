@@ -9,7 +9,11 @@ import { promisify } from "node:util";
 
 import { ensureOwnerWorkspaceDir, filterAllowedWorkspace, workspaceItems } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
-import { escapeTgHtml, telegramCall, AMADEUS_PLATFORM_BUTTONS, sendAccessApproval } from "./routes/helpers.mjs";
+import {
+  AMADEUS_PLATFORM_BUTTONS,
+  notifyAdminsAccessRequest,
+  resolveAccessRequest,
+} from "./routes/helpers.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -29,6 +33,7 @@ const THINK_LABELS = {
 };
 
 const REGEN_BUTTONS = [[{ text: "Перегенерировать код", callback_data: "amadeus:regen" }]];
+const REQUEST_ACCESS_BUTTONS = [[{ text: "запросить доступ", callback_data: "amadeus:acc:request" }]];
 const AMADEUS_MAC_ARCH_BUTTONS = [
   [
     { text: "Apple Silicon (M1-M4)", callback_data: "amadeus:arm64" },
@@ -489,86 +494,77 @@ export function createTelegramPoller({
     return { absPath, name: finalName, mime };
   }
 
-  async function handleAccessCallback(actorOwner, decision, reqId, callbackMsg) {
-    if (!adminService.isAdmin(actorOwner)) {
-      await sendText(actorOwner, 0, "Требуются права администратора.");
-      return;
-    }
-    const accReq = accessRequests.get(reqId);
-    if (!accReq || accReq.status !== "pending") return;
-
-    const actorLabel = resolveOwnerUsername ? await resolveOwnerUsername(actorOwner) : actorOwner;
-    const scopeLabel = accReq.scope === "admin" ? "Kurisu Admin" : "Amadeus";
-    const tok = token();
-
-    if (decision === "deny") {
-      accessRequests.markResolved(accReq.id, { status: "denied", resolvedBy: actorOwner });
-      if (tok && Array.isArray(accReq.adminMessages)) {
-        const finalText =
-          `❌ <b>Запрос доступа в ${escapeTgHtml(scopeLabel)} отклонён</b>\n` +
-          `Пользователь: <code>${escapeTgHtml(accReq.display)}</code>\n` +
-          `Решение: ${escapeTgHtml(actorLabel)}`;
-        for (const m of accReq.adminMessages) {
-          await telegramCall(
-            tok,
-            "editMessageText",
-            {
-              chat_id: m.chatId,
-              message_id: m.messageId,
-              text: finalText,
-              parse_mode: "HTML",
-              reply_markup: { inline_keyboard: [] },
-            },
-            fetchImpl
-          ).catch(() => {});
-        }
+  async function handleUserAccessRequestCallback(owner, from, cbMsg) {
+    const threadId = Number.isInteger(cbMsg?.message_thread_id) && cbMsg.message_thread_id > 0 ? cbMsg.message_thread_id : 0;
+    if (isOwnerAllowed(owner)) {
+      if (cbMsg?.message_id) {
+        await tgPost("editMessageText", {
+          chat_id: String(owner),
+          message_id: cbMsg.message_id,
+          text: "доступ открыт",
+          reply_markup: { inline_keyboard: [] },
+        }).catch(() => {});
       }
       return;
     }
 
-    let targetId = accReq.telegramId;
-    if (!targetId && accReq.username) {
-      targetId = db.findOwnerByTgUsername(accReq.username) || "";
-    }
-    if (!targetId) {
-      await sendText(
-        actorOwner,
-        callbackMsg?.message_thread_id || 0,
-        `ID для ${accReq.username || accReq.rawTarget} пока не найден — пользователь ещё не писал /start боту. Как только напишет, нажми «Одобрить» ещё раз.`
-      );
-      return;
-    }
+    const username = from?.username ? "@" + String(from.username).replace(/^@+/, "") : "";
+    const fullName = [from?.first_name, from?.last_name].filter(Boolean).join(" ").trim();
+    const displayFull = username
+      ? `${username} (ID: ${owner})`
+      : fullName
+        ? `${fullName} (ID: ${owner})`
+        : `ID: ${owner}`;
 
-    await adminService.addOrUpdateUser(actorOwner, {
-      id: targetId,
-      username: accReq.username || "",
-      allowed: true,
-      ...(accReq.scope === "admin" ? { admin: true } : {}),
+    const { request: accReq, reused } = accessRequests.createOrReuse({
+      scope: "app",
+      rawTarget: username || owner,
+      username,
+      telegramId: owner,
+      display: displayFull,
     });
-    accessRequests.markResolved(accReq.id, { status: "approved", resolvedBy: actorOwner, telegramId: targetId });
 
-    if (tok && Array.isArray(accReq.adminMessages)) {
-      const finalText =
-        `✅ <b>Запрос доступа в ${escapeTgHtml(scopeLabel)} одобрен</b>\n` +
-        `Пользователь: <code>${escapeTgHtml(accReq.display)}</code> (ID <code>${escapeTgHtml(targetId)}</code>)\n` +
-        `Решение: ${escapeTgHtml(actorLabel)}`;
-      for (const m of accReq.adminMessages) {
-        await telegramCall(
-          tok,
-          "editMessageText",
-          {
-            chat_id: m.chatId,
-            message_id: m.messageId,
-            text: finalText,
-            parse_mode: "HTML",
-            reply_markup: { inline_keyboard: [] },
-          },
-          fetchImpl
-        ).catch(() => {});
-      }
+    if (!reused) {
+      await notifyAdminsAccessRequest({
+        botToken: token(),
+        adminService,
+        accessRequests,
+        accReq,
+        fetchImpl,
+      });
     }
-    if (tok) {
-      await sendAccessApproval(tok, targetId, accReq.scope, fetchImpl).catch(() => {});
+
+    const edited = cbMsg?.message_id
+      ? await tgPost("editMessageText", {
+          chat_id: String(owner),
+          message_id: cbMsg.message_id,
+          text: "запрос отправлен",
+          reply_markup: { inline_keyboard: [] },
+        })
+      : null;
+    if (!edited?.ok) {
+      await sendText(owner, threadId, "запрос отправлен");
+    }
+  }
+
+  async function handleAccessCallback(actorOwner, decision, reqId, callbackMsg) {
+    const res = await resolveAccessRequest({
+      reqId,
+      decision,
+      actorOwner,
+      adminService,
+      accessRequests,
+      botToken: token(),
+      fetchImpl,
+      resolveOwnerUsername,
+      lookupUsernameOwner: (handle) => db.findOwnerByTgUsername(handle) || "",
+    });
+    if (!res.ok) {
+      if (res.status === 403) {
+        await sendText(actorOwner, 0, "Требуются права администратора.");
+      } else if (res.needsStart && res.error) {
+        await sendText(actorOwner, callbackMsg?.message_thread_id || 0, res.error);
+      }
     }
   }
 
@@ -678,6 +674,17 @@ export function createTelegramPoller({
     const owner = String(from.id || "");
     if (!isValidOwner(owner) || owner !== String(chat.id)) return;
     db.upsertTgUser(owner, { username: from.username || "", firstName: from.first_name || "" });
+    if (data === "amadeus:acc:request") {
+      const key = `acc-req:${owner}`;
+      if (inflightCallbacks.has(key)) return;
+      inflightCallbacks.add(key);
+      try {
+        await handleUserAccessRequestCallback(owner, from, msg);
+      } finally {
+        inflightCallbacks.delete(key);
+      }
+      return;
+    }
     if (!isOwnerAllowed(owner)) return;
     if (!data.startsWith("amadeus:")) return;
 
@@ -777,12 +784,19 @@ export function createTelegramPoller({
     const rawText = String(msg.text || msg.caption || "").trim();
 
     if (!isOwnerAllowed(owner)) {
-      if (/^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
-        await sendText(
-          owner,
-          threadId,
-          "Привет! Твой аккаунт записан, но доступа к Amadeus пока нет — отправь запрос на экране входа или напиши администратору."
-        );
+      const pending = accessRequests?.findPending?.({
+        scope: "app",
+        telegramId: owner,
+        username: msg.from.username || "",
+      });
+      if (pending) {
+        if (/^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+          await sendText(owner, threadId, "запрос отправлен");
+        }
+        return;
+      }
+      if (/^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText) || rawText) {
+        await sendText(owner, threadId, "нет доступа", { buttons: REQUEST_ACCESS_BUTTONS });
       }
       return;
     }

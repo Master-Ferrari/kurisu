@@ -3777,8 +3777,107 @@ test("Standalone Telegram poller handles DM, topics, commands, voice STT, status
     const platforms = ["amadeus:win", "amadeus:mac", "amadeus:android", "amadeus:ios"];
     const messagesForNewUser = tgCalls.filter(c => c.method === "sendMessage" && String(c.body.chat_id) === NEW_USER);
     assert.equal(messagesForNewUser.length, 2);
-    assert.equal(messagesForNewUser[0].body.reply_markup, undefined);
+    assert.equal(messagesForNewUser[0].body.text, "нет доступа");
+    assert.deepEqual(
+      messagesForNewUser[0].body.reply_markup.inline_keyboard.flat().map(b => b.callback_data),
+      ["amadeus:acc:request"]
+    );
     assert.deepEqual(messagesForNewUser[1].body.reply_markup.inline_keyboard.flat().map(b => b.callback_data), platforms);
+
+    // 1b. Non-allowed user requests access via Telegram inline button -> lands in admin panel & admin Telegram -> resolved in admin panel
+    const TG_REQ_USER = "777000222";
+    await telegramPoller.processUpdate({
+      update_id: 10021,
+      message: {
+        message_id: 110,
+        from: { id: Number(TG_REQ_USER), is_bot: false, username: "tg_requester", first_name: "Requester" },
+        chat: { id: Number(TG_REQ_USER), type: "private" },
+        text: "/start",
+      },
+    });
+    const reqPromptMsg = tgCalls.filter(c => c.method === "sendMessage" && String(c.body.chat_id) === TG_REQ_USER);
+    assert.equal(reqPromptMsg.length, 1);
+    assert.equal(reqPromptMsg[0].body.text, "нет доступа");
+    assert.deepEqual(
+      reqPromptMsg[0].body.reply_markup.inline_keyboard.flat().map(b => b.callback_data),
+      ["amadeus:acc:request"]
+    );
+
+    const adminNotifsBefore = tgCalls.filter(c => c.method === "sendMessage" && String(c.body.chat_id) === ADMIN_OWNER).length;
+    await telegramPoller.processUpdate({
+      update_id: 10022,
+      callback_query: {
+        id: "cb_req_user_1",
+        from: { id: Number(TG_REQ_USER), is_bot: false, username: "tg_requester", first_name: "Requester" },
+        message: { message_id: 111, chat: { id: Number(TG_REQ_USER), type: "private" } },
+        data: "amadeus:acc:request",
+      },
+    });
+
+    // User's prompt message is edited to "запрос отправлен" without buttons
+    const reqUserEdits = tgCalls.filter(c => c.method === "editMessageText" && String(c.body.chat_id) === TG_REQ_USER);
+    assert.ok(reqUserEdits.some(c => c.body.text === "запрос отправлен" && c.body.reply_markup.inline_keyboard.length === 0));
+
+    // Admins receive Telegram card with approve/deny buttons
+    const adminNotifsAfter = tgCalls.filter(c => c.method === "sendMessage" && String(c.body.chat_id) === ADMIN_OWNER);
+    assert.equal(adminNotifsAfter.length, adminNotifsBefore + 1);
+    const adminCard = adminNotifsAfter[adminNotifsAfter.length - 1];
+    assert.match(adminCard.body.text, /@tg_requester/);
+    const cardCallbacks = adminCard.body.reply_markup.inline_keyboard.flat().map(b => b.callback_data);
+    assert.ok(cardCallbacks.some(cb => cb.startsWith("amadeus:acc:approve:")));
+    assert.ok(cardCallbacks.some(cb => cb.startsWith("amadeus:acc:deny:")));
+
+    // Request also appears in admin panel API (/admin/api/users & /admin/api/access-requests)
+    const adminUsersRes = await apiCall(port, "GET", "/admin/api/users", { owner: ADMIN_OWNER });
+    assert.equal(adminUsersRes.status, 200);
+    const pendingInUsers = adminUsersRes.data.accessRequests.find(r => r.telegramId === TG_REQ_USER);
+    assert.ok(pendingInUsers, "access request from Telegram button must appear in /admin/api/users");
+    const adminReqsRes = await apiCall(port, "GET", "/admin/api/access-requests", { owner: ADMIN_OWNER });
+    assert.equal(adminReqsRes.status, 200);
+    assert.ok(adminReqsRes.data.accessRequests.some(r => r.id === pendingInUsers.id));
+
+    // Admin approves from admin panel -> user allowed, admin Telegram message edited, user notified with platform buttons
+    const resolveApproveRes = await apiCall(port, "POST", "/admin/api/users/access-requests/resolve", {
+      owner: ADMIN_OWNER,
+      body: { id: pendingInUsers.id, decision: "approve" },
+    });
+    assert.equal(resolveApproveRes.status, 200);
+    assert.equal(resolveApproveRes.data.status, "approved");
+    assert.equal(resolveApproveRes.data.accessRequests.some(r => r.id === pendingInUsers.id), false);
+    const allowedAfterPanel = await apiCall(port, "GET", "/internal/allowed-users", { internalOnly: true });
+    assert.ok(allowedAfterPanel.data.users.includes(TG_REQ_USER));
+    assert.ok(
+      tgCalls.some(c => c.method === "editMessageText" && String(c.body.chat_id) === ADMIN_OWNER && /одобрен/i.test(c.body.text))
+    );
+    const approvedUserMsgs = tgCalls.filter(c => c.method === "sendMessage" && String(c.body.chat_id) === TG_REQ_USER);
+    assert.deepEqual(
+      approvedUserMsgs[approvedUserMsgs.length - 1].body.reply_markup.inline_keyboard.flat().map(b => b.callback_data),
+      platforms
+    );
+
+    // 1c. Denying from admin panel removes pending request and does not allow user
+    const TG_DENY_USER = "777000333";
+    await telegramPoller.processUpdate({
+      update_id: 10023,
+      callback_query: {
+        id: "cb_req_user_2",
+        from: { id: Number(TG_DENY_USER), is_bot: false, username: "tg_denied", first_name: "Denied" },
+        message: { message_id: 121, chat: { id: Number(TG_DENY_USER), type: "private" } },
+        data: "amadeus:acc:request",
+      },
+    });
+    const denyReqsRes = await apiCall(port, "GET", "/admin/api/access-requests", { owner: ADMIN_OWNER });
+    const denyReq = denyReqsRes.data.accessRequests.find(r => r.telegramId === TG_DENY_USER);
+    assert.ok(denyReq);
+    const resolveDenyRes = await apiCall(port, "POST", "/admin/api/users/access-requests/resolve", {
+      owner: ADMIN_OWNER,
+      body: { id: denyReq.id, decision: "deny" },
+    });
+    assert.equal(resolveDenyRes.status, 200);
+    assert.equal(resolveDenyRes.data.status, "denied");
+    assert.equal(resolveDenyRes.data.accessRequests.some(r => r.id === denyReq.id), false);
+    const allowedAfterDeny = await apiCall(port, "GET", "/internal/allowed-users", { internalOnly: true });
+    assert.equal(allowedAfterDeny.data.users.includes(TG_DENY_USER), false);
 
     // Manual admin upsert granting access also sends installer buttons once, without duplicating on edits
     const MANUAL_USER = "555555555";

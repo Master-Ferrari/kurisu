@@ -78,6 +78,7 @@ const state = {
   authed: false,
   me: null,
   users: [],
+  accessRequests: [],
   managed: [],
   panels: {},
   coreDefaults: {
@@ -251,6 +252,7 @@ async function loadUsers(forceRefresh = false) {
     state.authed = true;
     state.me = { ...me, ...data.me };
     state.users = data.users || [];
+    state.accessRequests = Array.isArray(data.accessRequests) ? data.accessRequests : [];
     state.summary = data.summary || state.summary;
     if (data.userDefaults) state.coreDefaults = data.userDefaults;
     if (forceRefresh) state.panels = {};
@@ -442,12 +444,70 @@ async function upsertUser(payload, okMsg) {
       body: JSON.stringify(payload),
     });
     state.users = data.users || [];
+    if (Array.isArray(data.accessRequests)) state.accessRequests = data.accessRequests;
     state.summary = data.summary || state.summary;
     showNotice(okMsg || 'права обновлены и синхронизированы');
     refreshActivePanel();
   } catch (err) {
     showNotice('ошибка: ' + err.message, 5000);
   }
+}
+
+async function refreshAccessRequests({ notifyNew = false, silent = true } = {}) {
+  if (!state.authed || !state.me?.admin) return;
+  try {
+    const prevIds = new Set((state.accessRequests || []).map(r => r.id));
+    const data = await api('/admin/api/access-requests');
+    const next = Array.isArray(data.accessRequests) ? data.accessRequests : [];
+    const added = next.filter(r => !prevIds.has(r.id));
+    const changed = next.length !== prevIds.size || added.length > 0;
+    state.accessRequests = next;
+    if (notifyNew && added.length > 0) {
+      const label = added.length === 1 ? 'новый запрос доступа' : `новые запросы доступа: ${added.length}`;
+      showNotice(label, 5000);
+    } else if (changed) {
+      draw();
+    }
+  } catch (err) {
+    if (!silent) showNotice('ошибка: ' + err.message, 5000);
+  }
+}
+
+async function resolveAccessRequestUi(req, decision) {
+  const m = state.modal;
+  if (!req || (m && m.kind === 'access-requests' && m.busyId)) return;
+  if (m && m.kind === 'access-requests') {
+    m.busyId = req.id;
+    draw();
+  }
+  try {
+    const res = await api('/admin/api/users/access-requests/resolve', {
+      method: 'POST',
+      body: JSON.stringify({ id: req.id, decision }),
+    });
+    if (Array.isArray(res.accessRequests)) {
+      state.accessRequests = res.accessRequests;
+    } else {
+      state.accessRequests = (state.accessRequests || []).filter(r => r.id !== req.id);
+    }
+    if (m && m.kind === 'access-requests') m.busyId = null;
+    showNotice(decision === 'approve' ? 'доступ одобрен' : 'запрос отклонён');
+    if (decision === 'approve') {
+      await loadUsers();
+    } else {
+      draw();
+    }
+  } catch (err) {
+    if (m && m.kind === 'access-requests') m.busyId = null;
+    showNotice(err.message || 'не удалось обработать запрос', 5000);
+    draw();
+  }
+}
+
+function openAccessRequestsModal() {
+  state.modal = { kind: 'access-requests', busyId: null };
+  draw();
+  refreshAccessRequests({ silent: true });
 }
 
 async function removeUser(id) {
@@ -1464,10 +1524,117 @@ function nodeModal(m) {
     width: w, height: h, label: 'ноды', onDismiss: () => { state.modal = null; draw(); }, items };
 }
 
+function accessRequestsModal(m) {
+  const list = Array.isArray(state.accessRequests) ? state.accessRequests : [];
+  const w = Math.max(28, Math.min(state.cols - 2, 64));
+  const inner = Math.max(12, w - 6);
+  const stride = 3;
+  const contentRows = list.length ? list.length * stride - 1 : 1;
+  const h = Math.min(state.rows - 4, Math.max(6, contentRows + 4));
+  const titleText = list.length ? `запросы доступа · ${list.length}` : 'запросы доступа';
+  const refText = '[↻]';
+  const refX = Math.max(3, w - 2 - textWidth('[×]') - 1 - textWidth(refText));
+  const items = [
+    { id: 'ar-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(titleText, Math.max(8, refX - 4), true), color: PALETTE.muted },
+    action('ar-refresh', refX, 0, refText, () => refreshAccessRequests({ silent: false }), {
+      bg: PALETTE.background,
+      label: 'обновить запросы',
+      disabled: Boolean(m.busyId),
+    }),
+    modalCloseBtn('ar-close', w),
+  ];
+
+  if (!list.length) {
+    items.push(caption('ar-empty', 3, 2, inner, 'нет активных запросов', PALETTE.muted));
+  } else {
+    const rows = [];
+    const sepW = Math.max(4, w - 5);
+    list.forEach((req, idx) => {
+      const y = idx * stride;
+      const busy = Boolean(m.busyId);
+      const isThisBusy = m.busyId === req.id;
+      const scopeTag = req.scope === 'admin' ? 'ADMIN · ' : '';
+      const who = req.username
+        ? `${req.username}${req.telegramId ? ' · ' + req.telegramId : ''}`
+        : req.telegramId
+          ? `ID ${req.telegramId}`
+          : req.display || req.rawTarget || req.id;
+      const ts = formatDateTime(req.createdAt);
+      const tsW = textWidth(ts);
+      const showTs = inner >= tsW + 12;
+      const whoMaxW = Math.max(6, inner - (showTs ? tsW + 2 : 0));
+      rows.push(
+        caption('ar-who-' + req.id, 2, y, whoMaxW, fitText(scopeTag + who, whoMaxW, true), PALETTE.foreground),
+      );
+      if (showTs) {
+        rows.push(caption('ar-ts-' + req.id, 2 + inner - tsW, y, tsW, ts, PALETTE.muted));
+      }
+
+      const appText = isThisBusy ? '[…]' : '[одобрить]';
+      const denyText = '[отклонить]';
+      const appW = textWidth(appText);
+      const denyX = 2 + appW + 1;
+      rows.push(
+        action('ar-approve-' + req.id, 2, y + 1, appText, () => resolveAccessRequestUi(req, 'approve'), {
+          color: PALETTE.positive,
+          disabled: busy,
+          label: 'одобрить ' + who,
+        }),
+        action('ar-deny-' + req.id, denyX, y + 1, denyText, () => resolveAccessRequestUi(req, 'deny'), {
+          color: PALETTE.muted,
+          disabled: busy,
+          label: 'отклонить ' + who,
+        }),
+      );
+      const hintX = denyX + textWidth(denyText) + 2;
+      if (!req.telegramId && hintX + 9 <= 2 + inner) {
+        rows.push(caption('ar-nostart-' + req.id, hintX, y + 1, 2 + inner - hintX, 'нет /start', PALETTE.dim));
+      }
+      if (idx < list.length - 1) {
+        rows.push({
+          id: 'ar-sep-' + req.id,
+          type: 'text',
+          x: 2,
+          y: y + 2,
+          width: sepW,
+          text: '─'.repeat(sepW),
+          color: PALETTE.line,
+          alpha: 0.75,
+        });
+      }
+    });
+    items.push({
+      id: 'ar-list',
+      type: 'scroll',
+      x: 1,
+      y: 2,
+      width: w - 1,
+      height: Math.max(1, h - 4),
+      contentRows,
+      label: 'запросы доступа',
+      items: rows,
+    });
+  }
+
+  return {
+    id: 'modal-overlay',
+    type: 'overlay',
+    scrimTopRows: 0,
+    x: Math.floor((state.cols - w) / 2),
+    y: Math.floor((state.rows - h) / 2),
+    width: w,
+    height: h,
+    label: 'запросы доступа',
+    onDismiss: () => { state.modal = null; draw(); },
+    items,
+  };
+}
+
 function buildModalOverlay() {
   const m = state.modal;
   if (!m) return null;
 
+  if (m.kind === 'access-requests') return accessRequestsModal(m);
   if (m.kind === 'user-note' && m.user) return userNoteModal(m);
   if (m.kind === 'core-defaults') return coreDefaultsModal(m);
   if (m.kind === 'limit') return limitModal(m);
@@ -2598,8 +2765,28 @@ function buildHeaderBar(items) {
   const tgX = Math.max(1, cols - 1 - tgW);
   const appX = Math.max(1, tgX - 1 - appW);
   const brand = 'Kurisu';
+  const brandW = Math.min(textWidth(brand), Math.max(4, appX - 2));
   items.push(
-    caption('tb-brand', 1, 0, Math.max(4, appX - 2), brand, PALETTE.foreground),
+    caption('tb-brand', 1, 0, brandW, brand, PALETTE.foreground),
+  );
+  if (state.authed && state.me?.admin) {
+    const reqCount = Array.isArray(state.accessRequests) ? state.accessRequests.length : 0;
+    const reqX = 1 + brandW + 2;
+    const reqAvail = appX - reqX - 1;
+    const variants = reqCount > 0
+      ? [`[запросы: ${reqCount}]`, `[запр: ${reqCount}]`, `[+${reqCount}]`]
+      : ['[запросы]', '[запр]'];
+    const reqText = variants.find(v => textWidth(v) <= reqAvail) || '';
+    if (reqText) {
+      items.push(
+        action('tb-requests', reqX, 0, reqText, openAccessRequestsModal, {
+          color: reqCount > 0 ? PALETTE.positive : PALETTE.muted,
+          label: reqCount > 0 ? `запросы доступа (${reqCount})` : 'запросы доступа',
+        }),
+      );
+    }
+  }
+  items.push(
     {
       id: 'tb-app',
       type: 'link',
@@ -3831,6 +4018,13 @@ async function init() {
   state.authChecking = false;
   draw();
   if (!state.authed) setTimeout(() => frame.focus('lg-target'), 0);
+  if (typeof setInterval === 'function') {
+    setInterval(() => {
+      if (state.authed && state.me?.admin && (typeof document === 'undefined' || !document.hidden)) {
+        refreshAccessRequests({ notifyNew: true, silent: true });
+      }
+    }, 15_000);
+  }
 }
 
 init();

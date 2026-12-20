@@ -38,24 +38,73 @@ export function createAccessRequestStore({ filePath = null, clock = Date.now } =
     return `${scope}:${base}`;
   }
 
+  function normHandle(username) {
+    return String(username || "").trim().replace(/^@+/, "").toLowerCase();
+  }
+
+  function matchesIdentity(req, { telegramId = "", username = "", rawTarget = "" }) {
+    const tid = String(telegramId || "").trim();
+    if (tid && req.telegramId && String(req.telegramId) === tid) return true;
+    const u = normHandle(username);
+    if (u && req.username && normHandle(req.username) === u) return true;
+    const raw = String(rawTarget || "").trim().toLowerCase();
+    if (raw && req.rawTarget && String(req.rawTarget).trim().toLowerCase() === raw) return true;
+    return false;
+  }
+
+  function findPending({ scope = "app", telegramId = "", username = "", rawTarget = "" } = {}) {
+    const now = clock();
+    prune(now);
+    const sc = scope === "admin" ? "admin" : "app";
+    const key = normKey(sc, { telegramId, username, rawTarget });
+    return (
+      requests.find(
+        (r) =>
+          r.status === "pending" &&
+          r.scope === sc &&
+          (r.dedupeKey === key || matchesIdentity(r, { telegramId, username, rawTarget }))
+      ) || null
+    );
+  }
+
   function createOrReuse({ scope = "app", rawTarget = "", username = "", telegramId = "", display = "" }) {
     const now = clock();
     prune(now);
-    const key = normKey(scope, { telegramId, username, rawTarget });
+    const sc = scope === "admin" ? "admin" : "app";
+    const key = normKey(sc, { telegramId, username, rawTarget });
     const existing = requests.find(
-      (r) => r.status === "pending" && r.dedupeKey === key && now - (r.createdAt || 0) < DEDUPE_WINDOW_MS
+      (r) =>
+        r.status === "pending" &&
+        r.scope === sc &&
+        (r.dedupeKey === key || matchesIdentity(r, { telegramId, username, rawTarget }))
     );
     if (existing) {
+      let changed = false;
       if (telegramId && !existing.telegramId) {
         existing.telegramId = String(telegramId);
-        persist();
+        existing.dedupeKey = normKey(sc, { telegramId: existing.telegramId, username: existing.username, rawTarget: existing.rawTarget });
+        changed = true;
       }
-      return { request: existing, reused: true };
+      if (username && !existing.username) {
+        existing.username = "@" + String(username).replace(/^@+/, "");
+        changed = true;
+      }
+      if (display && existing.display !== String(display)) {
+        existing.display = String(display);
+        changed = true;
+      }
+      const withinWindow = now - (existing.createdAt || 0) < DEDUPE_WINDOW_MS;
+      if (!withinWindow) {
+        existing.createdAt = now;
+        changed = true;
+      }
+      if (changed) persist();
+      return { request: existing, reused: withinWindow };
     }
 
     const req = {
       id: "req_" + crypto.randomBytes(5).toString("hex"),
-      scope: scope === "admin" ? "admin" : "app",
+      scope: sc,
       dedupeKey: key,
       rawTarget: String(rawTarget || ""),
       username: username ? "@" + String(username).replace(/^@+/, "") : "",
@@ -76,6 +125,26 @@ export function createAccessRequestStore({ filePath = null, clock = Date.now } =
     return requests.find((r) => r.id === String(id || "")) || null;
   }
 
+  function list({ status = null } = {}) {
+    prune(clock());
+    return requests
+      .filter((r) => !status || r.status === status)
+      .slice()
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .map((r) => ({
+        id: r.id,
+        scope: r.scope,
+        rawTarget: r.rawTarget,
+        username: r.username,
+        telegramId: r.telegramId,
+        display: r.display,
+        status: r.status,
+        createdAt: r.createdAt,
+        resolvedAt: r.resolvedAt,
+        resolvedBy: r.resolvedBy,
+      }));
+  }
+
   function setAdminMessages(id, msgs) {
     const req = get(id);
     if (!req) return;
@@ -94,10 +163,31 @@ export function createAccessRequestStore({ filePath = null, clock = Date.now } =
     return req;
   }
 
+  function resolveMatchingPending({ scope = "app", telegramId = "", username = "", status = "approved", resolvedBy = "" } = {}) {
+    const now = clock();
+    prune(now);
+    const sc = scope === "admin" ? "admin" : "app";
+    const matched = [];
+    for (const req of requests) {
+      if (req.status !== "pending" || req.scope !== sc) continue;
+      if (!matchesIdentity(req, { telegramId, username })) continue;
+      req.status = status;
+      req.resolvedAt = now;
+      req.resolvedBy = String(resolvedBy || "");
+      if (telegramId && !req.telegramId) req.telegramId = String(telegramId);
+      matched.push(req);
+    }
+    if (matched.length) persist();
+    return matched;
+  }
+
   return {
     createOrReuse,
+    findPending,
     get,
+    list,
     setAdminMessages,
     markResolved,
+    resolveMatchingPending,
   };
 }

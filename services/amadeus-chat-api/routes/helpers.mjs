@@ -92,6 +92,162 @@ export function sendAccessApproval(token, owner, scope, fetchImpl) {
   }, fetchImpl);
 }
 
+export async function notifyAdminsAccessRequest({
+  botToken,
+  adminService,
+  accessRequests,
+  accReq,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (!botToken || !accReq || !adminService) return [];
+  const admins = adminService.getAdminOwners();
+  const scopeLabel = accReq.scope === "admin" ? "Kurisu Admin (права администратора)" : "Amadeus";
+  const text =
+    `🔔 <b>Запрос доступа в ${escapeTgHtml(scopeLabel)}</b>\n` +
+    `Пользователь: <code>${escapeTgHtml(accReq.display)}</code>`;
+  const replyMarkup = {
+    inline_keyboard: [
+      [
+        { text: "✅ Одобрить", callback_data: `amadeus:acc:approve:${accReq.id}` },
+        { text: "❌ Отклонить", callback_data: `amadeus:acc:deny:${accReq.id}` },
+      ],
+    ],
+  };
+  const sentMsgs = [];
+  for (const adminId of admins) {
+    const sent = await telegramSend(
+      botToken,
+      { chat_id: adminId, text, parse_mode: "HTML", reply_markup: replyMarkup },
+      fetchImpl
+    ).catch(() => null);
+    if (sent?.message_id) {
+      sentMsgs.push({ chatId: String(adminId), messageId: sent.message_id });
+    }
+  }
+  if (sentMsgs.length && accessRequests) {
+    const prev = Array.isArray(accReq.adminMessages) ? accReq.adminMessages : [];
+    accessRequests.setAdminMessages(accReq.id, [...prev, ...sentMsgs]);
+  }
+  return sentMsgs;
+}
+
+export async function updateAccessRequestAdminMessages({
+  botToken,
+  accReq,
+  status,
+  actorLabel,
+  targetId = "",
+  fetchImpl = globalThis.fetch,
+}) {
+  if (!botToken || !Array.isArray(accReq?.adminMessages) || !accReq.adminMessages.length) return;
+  const scopeLabel = accReq.scope === "admin" ? "Kurisu Admin" : "Amadeus";
+  let finalText = "";
+  if (status === "denied") {
+    finalText =
+      `❌ <b>Запрос доступа в ${escapeTgHtml(scopeLabel)} отклонён</b>\n` +
+      `Пользователь: <code>${escapeTgHtml(accReq.display)}</code>\n` +
+      `Решение: ${escapeTgHtml(actorLabel)}`;
+  } else {
+    const resolvedId = targetId || accReq.telegramId || "";
+    const finalDisplay =
+      accReq.username && resolvedId
+        ? `${accReq.username} (ID: ${resolvedId})`
+        : resolvedId
+          ? `ID: ${resolvedId}`
+          : accReq.display;
+    finalText =
+      `✅ <b>Доступ в ${escapeTgHtml(scopeLabel)} одобрен</b>\n` +
+      `Пользователь: <code>${escapeTgHtml(finalDisplay)}</code>\n` +
+      `Одобрил: ${escapeTgHtml(actorLabel)}`;
+  }
+  for (const m of accReq.adminMessages) {
+    await telegramCall(
+      botToken,
+      "editMessageText",
+      {
+        chat_id: m.chatId,
+        message_id: m.messageId,
+        text: finalText,
+        parse_mode: "HTML",
+        reply_markup: { inline_keyboard: [] },
+      },
+      fetchImpl
+    ).catch(() => {});
+  }
+}
+
+export async function resolveAccessRequest({
+  reqId,
+  decision,
+  actorOwner,
+  adminService,
+  accessRequests,
+  botToken,
+  fetchImpl = globalThis.fetch,
+  resolveOwnerUsername = null,
+  lookupUsernameOwner = null,
+}) {
+  if (!adminService.isAdmin(actorOwner)) {
+    return { ok: false, status: 403, error: "Требуются права администратора" };
+  }
+  if (decision !== "approve" && decision !== "deny") {
+    return { ok: false, status: 400, error: "Invalid decision" };
+  }
+  const accReq = accessRequests?.get?.(reqId);
+  if (!accReq) {
+    return { ok: false, status: 404, error: "Запрос не найден или устарел" };
+  }
+  if (accReq.status !== "pending") {
+    return { ok: true, alreadyResolved: true, status: accReq.status };
+  }
+  const actorLabel = resolveOwnerUsername ? await resolveOwnerUsername(actorOwner) : String(actorOwner);
+
+  if (decision === "deny") {
+    accessRequests.markResolved(accReq.id, { status: "denied", resolvedBy: actorOwner });
+    await updateAccessRequestAdminMessages({
+      botToken,
+      accReq,
+      status: "denied",
+      actorLabel,
+      fetchImpl,
+    });
+    return { ok: true, status: "denied" };
+  }
+
+  let targetId = accReq.telegramId;
+  if (!targetId && accReq.username) {
+    targetId = lookupUsernameOwner?.(accReq.username) || "";
+  }
+  if (!targetId) {
+    return {
+      ok: false,
+      status: 409,
+      needsStart: true,
+      error: `ID для ${accReq.username || accReq.rawTarget} пока не найден — пользователь ещё не писал /start боту @KurisuMakise17Bot. Как только напишет, нажми «Одобрить» ещё раз или добавь его ID вручную в Kurisu Admin.`,
+    };
+  }
+
+  await adminService.addOrUpdateUser(actorOwner, {
+    id: targetId,
+    username: accReq.username || "",
+    allowed: true,
+    ...(accReq.scope === "admin" ? { admin: true } : {}),
+  });
+  accessRequests.markResolved(accReq.id, { status: "approved", resolvedBy: actorOwner, telegramId: targetId });
+  await updateAccessRequestAdminMessages({
+    botToken,
+    accReq,
+    status: "approved",
+    actorLabel,
+    targetId,
+    fetchImpl,
+  });
+  if (botToken) {
+    await sendAccessApproval(botToken, targetId, accReq.scope, fetchImpl).catch(() => {});
+  }
+  return { ok: true, status: "approved", owner: targetId };
+}
+
 export async function telegramSend(botToken, payload, fetchImpl = globalThis.fetch) {
   return telegramCall(botToken, "sendMessage", payload, fetchImpl);
 }

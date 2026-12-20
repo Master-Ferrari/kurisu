@@ -324,6 +324,20 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
       assert.ok(!statsModal.items.some(i => i.id === "ud-scroll"));
       assert.doesNotMatch(JSON.stringify(statsModal), /последние диалоги/);
       state.modal = null;
+      state.accessRequests = [
+        { id: "req_1", scope: "app", username: "@newbie", telegramId: "999", display: "@newbie (ID: 999)", createdAt: Date.now() },
+      ];
+      const withReqs = allItems(buildMainItems());
+      const reqBtn = withReqs.find(i => i.id === "tb-requests");
+      assert.ok(reqBtn);
+      assert.equal(reqBtn.color, "green");
+      reqBtn.onActivate();
+      const reqModal = buildMainItems().at(-1);
+      const reqModalFlat = allItems([reqModal]);
+      assert.ok(reqModalFlat.some(i => i.id === "ar-approve-req_1"));
+      assert.ok(reqModalFlat.some(i => i.id === "ar-deny-req_1"));
+      state.accessRequests = [];
+      state.modal = null;
     }
     state.tab = node.id;
     state.panel = { node: { ...node, defaultEngines: ["codex"] }, users: [{ id: "a", username: "@a", engines: ["agy"] }, { id: "b", username: "@b", engines: ["agy"] }] };
