@@ -209,7 +209,7 @@ export function buildChatSettingsCardItems(
   const refButtons = [
     {
       key: 'copy-ref',
-      text: isRefCopied ? '[скопировано]' : '[' + fitText('внутренняя ссылка', col2InnerMaxW, true) + ']',
+      text: isRefCopied ? '[скопировано]' : '[' + fitText('агентская ссылка', col2InnerMaxW, true) + ']',
       onActivate: () => copySessionRefLink?.(s),
     },
     ...(!isLegacy
@@ -2124,147 +2124,25 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   }
 
   if (m.kind === 'artifact-md') {
-    const w = Math.max(46, Math.min(state.cols - 4, 92));
-    const h = Math.max(16, Math.min(state.rows - 4, 38));
-    const x = Math.floor((state.cols - w) / 2);
-    const y = Math.floor((state.rows - h) / 2);
-    const scrollW = Math.max(24, w - 4);
-    const scrollH = Math.max(6, h - 6);
-    const bodyW = Math.max(18, scrollW - 3);
-    const scrollItems = [];
-    let contentRows = scrollH;
-
-    const isMdDoc = /\.(?:md|markdown)$/i.test(String(m.name || m.title || ''));
-    if (m.loading) {
-      scrollItems.push({ id: 'amd-load', type: 'text', x: 1, y: 1, width: bodyW, text: 'загрузка файла…', color: PALETTE.muted });
-    } else if (m.error) {
-      scrollItems.push({ id: 'amd-err', type: 'text', x: 1, y: 1, width: bodyW, text: `ошибка: ${m.error}`, color: PALETTE.negative, wrap: true, height: 3 });
-    } else if (isMdDoc) {
-      const blocks = parseMessageBlocks(m.content || '');
-      const rendered = renderMarkdownBlocksToItems(blocks, {
-        idPrefix: 'amd',
-        startY: 0,
-        bodyX: 1,
-        bodyW,
-        railColor: null,
-        baseTextColor: PALETTE.foreground,
-        copiedCodeKey: state.copiedCodeKey,
-        onCopyCode: copyCode,
-      });
-      scrollItems.push(...rendered.items);
-      contentRows = Math.max(scrollH, rendered.endY + 1);
-    } else {
-      const cleanText = String(m.content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-      const rawLines = cleanText ? cleanText.split('\n') : [];
-      let ry = 0;
-      if (!rawLines.length) {
-        scrollItems.push({ id: 'amd-empty', type: 'text', x: 1, y: ry++, width: bodyW, text: '(пустой файл)', color: PALETTE.dim });
-      } else {
-        rawLines.slice(0, 800).forEach((ln, li) => {
-          const wrapped = wrapWords(ln || ' ', bodyW);
-          wrapped.forEach((wl, wi) => {
-            scrollItems.push({
-              id: `amd-ln-${li}-${wi}`,
-              type: 'text',
-              x: 1,
-              y: ry++,
-              width: bodyW,
-              ellipsis: false,
-              marquee: false,
-              text: wl,
-              color: PALETTE.foreground,
-            });
-          });
-        });
-        if (rawLines.length > 800) {
-          scrollItems.push({ id: 'amd-more', type: 'text', x: 1, y: ry++, width: bodyW, text: `… ещё строк: ${rawLines.length - 800}`, color: PALETTE.dim });
-        }
-      }
-      contentRows = Math.max(scrollH, ry + 1);
-    }
-
-    if (!m.loading && m.sources?.length && (m.error || m.sources.length > 1)) {
-      const rows = m.sources.length + 1;
-      for (const item of scrollItems) item.y += rows;
-      contentRows += rows;
-      m.sources.forEach((source, index) => scrollItems.push({
-        id: 'amd-source-' + index, type: 'button', x: 1, y: index, width: bodyW,
-        text: '[открыть · ' + fitText(source.label, bodyW - 12, true) + ']',
-        color: PALETTE.muted, onActivate: source.open,
-      }));
-    }
-    const modalItems = [
-      { id: 'amd-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(`${isMdDoc ? 'документ' : 'файл'} · ${m.title || m.name || 'document'}`, w - 10, true), color: PALETTE.muted, dividers: [h - 4] },
-      modalCloseBtn('amd-close', w),
-      {
-        id: 'amd-scroll',
-        type: 'scroll',
-        x: 2,
-        y: 2,
-        width: scrollW,
-        height: scrollH,
-        label: 'просмотр файла',
-        contentRows,
-        items: scrollItems,
-      },
-    ];
-    let bx = 3;
-    const by = h - 2;
-    if (!m.loading && !m.error && m.content) {
-      const cpTxt = isMdDoc ? '[копировать md]' : '[копировать]';
-      modalItems.push({
-        id: 'amd-copy',
-        type: 'button',
-        x: bx,
-        y: by,
-        text: cpTxt,
-        onActivate: () => {
-          navigator.clipboard?.writeText(m.content).catch(() => {});
-          showNotice('текст скопирован');
-        },
-      });
-      bx += textWidth(cpTxt) + 2;
-    }
-    if (m.source === 'pc' && m.localPath && (!m.ownerDevice || m.ownerDevice === 'local') && getNative()?.openInExplorer) {
-      const expTxt = '[▸ в проводнике]';
-      modalItems.push({
-        id: 'amd-exp',
-        type: 'button',
-        x: bx,
-        y: by,
-        text: expTxt,
-        onActivate: () => openExplorerLink({ path: m.localPath, label: m.name || m.title || 'файл' }),
-      });
-      bx += textWidth(expTxt) + 2;
-    }
-    if (m.downloadUrl || m.ownerDevice) {
-      const dlTxt = '[↓ скачать]';
-      modalItems.push({
-        id: 'amd-dl',
-        type: 'button',
-        x: bx,
-        y: by,
-        text: dlTxt,
-        onActivate: () => downloadMediaFile(m),
-      });
-      bx += textWidth(dlTxt) + 2;
-    }
-    return {
-      id: 'modal-overlay',
-      type: 'overlay',
-      x,
-      y,
-      width: w,
-      height: h,
-      label: m.title || 'документ',
-      onDismiss: () => {
-        state.modal = null;
-        draw();
-      },
-      items: modalItems,
+    const file = m.file || {
+      viewerKind: 'text',
+      kind: 'text',
+      title: m.title || m.name || 'document.md',
+      name: m.name || m.title || 'document.md',
+      source: m.source || 'cloud',
+      localPath: m.localPath || '',
+      ownerDevice: m.ownerDevice || '',
+      url: m.url || '',
+      downloadUrl: m.downloadUrl || '',
+      size: m.size || 0,
+      loading: Boolean(m.loading),
+      error: m.error || '',
+      content: m.content || '',
+      sources: m.sources || null,
     };
+    m.file = file;
+    return buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair });
   }
-
   if (m.kind === 'pair-device') {
     const w = Math.min(state.cols - 4, 72);
     const errW = Math.max(8, w - 6); const errLines = m.error ? wrapWords(String(m.error), errW) : []; const errH = errLines.length ? Math.min(errLines.length, Math.max(1, state.rows - 10)) : 0; const h = 8 + errH;

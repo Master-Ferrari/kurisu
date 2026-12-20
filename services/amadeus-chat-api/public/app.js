@@ -82,11 +82,12 @@ import {
   sortSidebarSessions,
   sessionModelId,
 } from './modules/formatters.js';
-import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.8';
+import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.9';
 import {
   buildViewerPaneItems,
   createViewerState,
   createViewerZoomState,
+  isTextViewerFile,
   selectViewerPaneId,
 } from './modules/media-viewer.js';
 import {
@@ -121,7 +122,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.90';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.91';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -462,8 +463,28 @@ function createPane(id) {
     set(target, key, value) {
       if (key === 'modal') {
         const prevModal = sharedState.modal;
-        if (value?.kind === 'media-preview' && value.file?.url && !value._viewerHandled) {
+        if (value?.kind === 'media-preview' && value.file && (isTextViewerFile(value.file) || value.file.url) && !value._viewerHandled) {
           openMediaViewer(value.file, { artifact: value.artifact || null, ownedBlobUrl: value.ownedBlobUrl || '' });
+          return true;
+        }
+        if (value?.kind === 'artifact-md' && !value._viewerHandled) {
+          const doc = value.file || {
+            viewerKind: 'text',
+            kind: 'text',
+            title: value.title || value.name || 'document.md',
+            name: value.name || value.title || 'document.md',
+            source: value.source || 'cloud',
+            localPath: value.localPath || '',
+            ownerDevice: value.ownerDevice || '',
+            url: value.url || '',
+            downloadUrl: value.downloadUrl || '',
+            size: value.size || 0,
+            loading: Boolean(value.loading),
+            error: value.error || '',
+            content: value.content || '',
+            sources: value.sources || null,
+          };
+          openMediaViewer(doc, { artifact: value.artifact || null });
           return true;
         }
         sharedState.modal = value;
@@ -3895,7 +3916,11 @@ function serializePaneViews() {
       if (pane.viewer?.file?.url && !String(pane.viewer.file.url).startsWith('blob:')) {
         spec.viewerFile = {
           name: pane.viewer.file.name || '',
+          title: pane.viewer.file.title || pane.viewer.file.name || '',
+          viewerKind: isTextViewerFile(pane.viewer.file) ? 'text' : 'media',
           kind: pane.viewer.file.kind || '',
+          source: pane.viewer.file.source || '',
+          localPath: pane.viewer.file.localPath || '',
           mime: pane.viewer.file.mime || '',
           size: pane.viewer.file.size || 0,
           url: pane.viewer.file.url,
@@ -3983,7 +4008,12 @@ async function restorePendingPaneViews(epoch) {
       } else if (spec.rightView === 'snapshots') {
         tasks.push(openSnapshotsView());
       } else if (spec.rightView === 'viewer') {
-        openViewerView(spec.viewerFile?.url ? spec.viewerFile : undefined);
+        const restored = spec.viewerFile?.url
+          ? (isTextViewerFile(spec.viewerFile)
+              ? { ...spec.viewerFile, viewerKind: 'text', kind: 'text', loading: true, error: '', content: '' }
+              : spec.viewerFile)
+          : undefined;
+        openViewerView(restored);
       } else if (spec.rightView === 'chat' && spec.activeKey) {
         if (spec.activeKey === selfChatKey() || state.sessions.some((s) => s.key === spec.activeKey)) {
           tasks.push(selectSession(spec.activeKey));
@@ -6561,18 +6591,38 @@ window.addEventListener('keydown', (e) => {
     const activeTag = String(document.activeElement?.tagName || '').toUpperCase();
     if (!selText && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
       const m = state.modal;
-      if (!m && state.rightView === 'viewer' && state.viewer?.file?.url) {
-        e.preventDefault();
+      if (!m && state.rightView === 'viewer' && state.viewer?.file) {
         const vf = state.viewer.file;
-        const nodeId = isVideoMedia(vf) ? 'vp-video' : 'vp-img';
-        copyMediaFile(vf, { nodeId, copyKey: `media:${vf.url}`, pane: state });
-        return;
+        if (isTextViewerFile(vf)) {
+          if (!vf.loading && !vf.error && vf.content) {
+            e.preventDefault();
+            copyTextToClipboard(vf.content);
+            showNotice('текст скопирован');
+          }
+          return;
+        }
+        if (vf.url) {
+          e.preventDefault();
+          const nodeId = isVideoMedia(vf) ? 'vp-video' : 'vp-img';
+          copyMediaFile(vf, { nodeId, copyKey: `media:${vf.url}`, pane: state });
+          return;
+        }
       }
-      if (m?.kind === 'media-preview' && m.file?.url) {
-        e.preventDefault();
-        const nodeId = isVideoMedia(m.file) ? 'mp-video' : 'mp-img';
-        copyMediaFile(m.file, { nodeId, copyKey: `media:${m.file.url}` });
-        return;
+      if (m?.kind === 'media-preview' && m.file) {
+        if (isTextViewerFile(m.file)) {
+          if (!m.file.loading && !m.file.error && m.file.content) {
+            e.preventDefault();
+            copyTextToClipboard(m.file.content);
+            showNotice('текст скопирован');
+          }
+          return;
+        }
+        if (m.file.url) {
+          e.preventDefault();
+          const nodeId = isVideoMedia(m.file) ? 'mp-video' : 'mp-img';
+          copyMediaFile(m.file, { nodeId, copyKey: `media:${m.file.url}` });
+          return;
+        }
       }
       if (m?.kind === 'artifact-detail' && m.artifact) {
         const a = m.artifact;
@@ -9061,6 +9111,66 @@ function findLastViewerPane() {
   return targetId != null ? panes.get(targetId) || null : null;
 }
 
+function isViewerHoldingDoc(doc) {
+  if (!doc) return false;
+  if (sharedState.modal?.file === doc) return true;
+  for (const p of panes.values()) {
+    if (p?.viewer?.file === doc) return true;
+  }
+  return false;
+}
+
+function replaceViewerDocWithFile(doc, nextFile, { artifact = null, ownedBlobUrl = '' } = {}) {
+  let replaced = false;
+  if (sharedState.modal?.file === doc) {
+    const prevBlob = sharedState.modal.ownedBlobUrl || '';
+    sharedState.modal.file = nextFile;
+    sharedState.modal.artifact = artifact;
+    sharedState.modal.viewer = createViewerZoomState();
+    sharedState.modal.ownedBlobUrl = ownedBlobUrl || '';
+    if (prevBlob && prevBlob !== sharedState.modal.ownedBlobUrl) cleanupUnusedBlobUrl(prevBlob);
+    replaced = true;
+  }
+  for (const p of panes.values()) {
+    if (p?.viewer?.file === doc) {
+      setViewerTarget(p.viewer, nextFile, { artifact, ownedBlobUrl });
+      replaced = true;
+    }
+  }
+  if (replaced) {
+    savePaneLayout();
+    draw();
+  }
+  return replaced;
+}
+
+function loadViewerTextFromUrl(doc) {
+  if (!doc || !isTextViewerFile(doc) || !doc.url || doc._fetchStarted) return;
+  doc._fetchStarted = true;
+  doc.loading = true;
+  doc.error = '';
+  const targetUrl = doc.url;
+  fetch(targetUrl, { credentials: 'include' })
+    .then(async (res) => {
+      if (!res.ok) {
+        const j = await res.json().catch(() => null);
+        throw new Error(j?.error || `HTTP ${res.status}`);
+      }
+      const raw = await res.text();
+      if (doc.url !== targetUrl) return;
+      doc.content = raw.length > 256 * 1024 ? raw.slice(0, 256 * 1024) + '\n\n… (файл обрезан для предпросмотра)' : raw;
+      doc.loading = false;
+      doc.error = '';
+      if (isViewerHoldingDoc(doc)) draw();
+    })
+    .catch((err) => {
+      if (doc.url !== targetUrl) return;
+      doc.loading = false;
+      doc.error = String(err?.message || err || 'не удалось загрузить файл');
+      if (isViewerHoldingDoc(doc)) draw();
+    });
+}
+
 function openViewerView(file = undefined, opts = {}) {
   state.narrowSidebarOpen = false;
   state.navigation.visit('viewer');
@@ -9068,6 +9178,9 @@ function openViewerView(file = undefined, opts = {}) {
   if (!state.viewer) state.viewer = createViewerState();
   if (file !== undefined) {
     setViewerTarget(state.viewer, file, opts);
+    if (isTextViewerFile(file) && file.url && file.loading && !file._fetchStarted) {
+      loadViewerTextFromUrl(file);
+    }
   }
   lastViewerPaneId = state.paneId;
   savePaneLayout();
@@ -9082,11 +9195,15 @@ function closeMediaModal(modal) {
 }
 
 function openMediaViewer(file, opts = {}) {
-  if (!file?.url) return false;
+  const isText = isTextViewerFile(file);
+  if (!file || (!isText && !file.url)) return false;
+  if (isText && file.url && file.loading && !file._fetchStarted) {
+    loadViewerTextFromUrl(file);
+  }
   const targetPane = findLastViewerPane();
   if (targetPane) {
     const prevModal = sharedState.modal;
-    if (prevModal?.kind === 'media-preview' || prevModal?.kind === 'artifact-detail') {
+    if (prevModal?.kind === 'media-preview' || prevModal?.kind === 'artifact-detail' || prevModal?.kind === 'artifact-md') {
       state.modal = null;
     }
     if (!targetPane.viewer) targetPane.viewer = createViewerState();
@@ -9118,7 +9235,7 @@ function openMediaViewer(file, opts = {}) {
 }
 
 function embedModalInViewerPane(modal) {
-  if (!modal?.file?.url) return;
+  if (!modal?.file || (!isTextViewerFile(modal.file) && !modal.file.url)) return;
   const file = modal.file;
   const artifact = modal.artifact || null;
   const initialZoom = modal.viewer ? createViewerZoomState(modal.viewer) : null;
@@ -9189,29 +9306,22 @@ async function deleteStorageItem(relPath, label) {
 
 async function openMarkdownArtifactModal(art) {
   if (!art?.url) return;
-  const modal = {
-    kind: 'artifact-md',
+  const doc = {
+    viewerKind: 'text',
+    kind: 'text',
     title: art.title || art.name || 'artifact.md',
     name: art.name || 'artifact.md',
+    source: art.source || 'cloud',
+    localPath: art.localPath || '',
+    ownerDevice: art.ownerDevice || '',
+    size: art.size || 0,
     url: art.url,
     downloadUrl: art.downloadUrl || art.url,
     loading: true,
     error: '',
     content: '',
   };
-  state.modal = modal;
-  draw();
-  try {
-    const res = await fetch(art.url, { credentials: 'include' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    modal.content = await res.text();
-    modal.loading = false;
-    draw();
-  } catch (err) {
-    modal.loading = false;
-    modal.error = err?.message || 'не удалось загрузить файл';
-    draw();
-  }
+  openMediaViewer(doc, { artifact: art });
 }
 
 async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '') {
@@ -9220,20 +9330,22 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
     .replace(/^file:\/\//i, '')
     .replace(/^\/+(?=[A-Za-z]:[\\/])/, '');
   const baseName = cleanP.split(/[\\/]/).pop() || 'document.md';
-  const modal = {
-    kind: 'artifact-md',
+  const doc = {
+    viewerKind: 'text',
+    kind: 'text',
     title: label || baseName,
     name: baseName,
     localPath: '',
     source: 'cloud',
     url: '',
     downloadUrl: '',
+    size: 0,
     loading: true,
     error: '',
     content: '',
+    _fetchStarted: true,
   };
-  state.modal = modal;
-  draw();
+  openMediaViewer(doc);
   try {
     const absolute = /^(?:[a-z]:[\\/]|\/)/i.test(cleanP);
     const personal =
@@ -9243,7 +9355,7 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
       /^\/project-\d+\//.test(cleanP);
     if (absolute && !personal) {
       const roots = ownerRoots(state.me?.devices, state.pcMount, getNative());
-      modal.sources = roots.map(root => ({
+      doc.sources = roots.map(root => ({
         label: root.local ? 'этот пк' : root.label,
         open: () => openMarkdownArtifactByPath(cleanP, label, root.id.slice('pc:owner:'.length)),
       }));
@@ -9254,14 +9366,14 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
       }
     }
     if (ownerDevice) {
-      modal.ownerDevice = ownerDevice;
-      modal.source = 'pc';
-      modal.localPath = cleanP;
+      doc.ownerDevice = ownerDevice;
+      doc.source = 'pc';
+      doc.localPath = cleanP;
       const image = /\.(png|gif|jpe?g|webp|bmp|avif)$/i.test(baseName);
       const video = /\.(mp4|mov|webm|m4v)$/i.test(baseName);
       if (image || video) {
-        const blob = await ownerFiles.read(modal);
-        if (state.modal !== modal) return;
+        const blob = await ownerFiles.read(doc);
+        if (!isViewerHoldingDoc(doc)) return;
         const url = URL.createObjectURL(blob);
         const art = {
           name: baseName,
@@ -9274,29 +9386,35 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
           kind: image ? 'image' : 'video',
           deviceId: ownerDevice,
         };
-        state.modal = null;
-        openMediaViewer(art, { artifact: art, ownedBlobUrl: url });
+        if (!replaceViewerDocWithFile(doc, art, { artifact: art, ownedBlobUrl: url })) {
+          cleanupUnusedBlobUrl(url);
+        }
         return;
       }
-      modal.content = await ownerFiles.read(modal, true);
-      modal.loading = false;
-      draw();
+      doc.content = await ownerFiles.read(doc, true);
+      doc.loading = false;
+      if (isViewerHoldingDoc(doc)) draw();
       return;
     }
     const sk = state.activeKey ? `&sessionKey=${encodeURIComponent(state.activeKey)}` : '';
     const data = await api(`/app/api/artifact-text?path=${encodeURIComponent(cleanP)}${sk}`);
-    modal.name = data.name || modal.name;
-    modal.source = data.source || 'cloud';
-    modal.localPath = data.source === 'pc' && data.localPath ? data.localPath : '';
-    modal.url = data.url || '';
-    modal.downloadUrl = data.downloadUrl || '';
-    modal.content = data.content || '';
-    modal.loading = false;
-    draw();
+    doc.name = data.name || doc.name;
+    doc.title = label || doc.name;
+    doc.source = data.source || 'cloud';
+    doc.localPath = data.source === 'pc' && data.localPath ? data.localPath : '';
+    doc.url = data.url || '';
+    doc.downloadUrl = data.downloadUrl || '';
+    doc.size = Number(data.size || 0) || doc.size;
+    doc.content = data.content || '';
+    doc.loading = false;
+    if (isViewerHoldingDoc(doc)) {
+      savePaneLayout();
+      draw();
+    }
   } catch (err) {
-    modal.loading = false;
-    modal.error = String(err?.message || err || 'файл недоступен');
-    draw();
+    doc.loading = false;
+    doc.error = String(err?.message || err || 'файл недоступен');
+    if (isViewerHoldingDoc(doc)) draw();
   }
 }
 

@@ -2,9 +2,15 @@ import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { createViewerZoomState, cycleViewerZoomPreset } from '../framemono/zoom-media.js';
 import { PALETTE } from './constants.js';
 import { formatBytes } from './formatters.js';
+import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.12';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 
 export { createViewerZoomState, cycleViewerZoomPreset };
+
+const TEXT_FILE_EXT_RE =
+  /\.(?:txt|md|markdown|json|jsonl|log|csv|tsv|yml|yaml|toml|ini|cfg|conf|env|js|mjs|cjs|ts|tsx|jsx|cs|csproj|sln|gd|tscn|tres|py|go|rs|c|cc|cpp|h|hpp|java|kt|rb|php|sh|bash|zsh|ps1|bat|cmd|sql|html|htm|css|scss|xml|gitignore|dockerfile|makefile)(?:$|[?#])/i;
+
+const MAX_TEXT_PREVIEW_LINES = 1000;
 
 export function createViewerState() {
   return {
@@ -15,14 +21,35 @@ export function createViewerState() {
   };
 }
 
-export function resolveArtifactMediaFile(art) {
-  if (!art || typeof art !== 'object') return null;
+export function isTextViewerFile(file) {
+  return Boolean(file && (file.viewerKind === 'text' || file.kind === 'text'));
+}
+
+export function isMarkdownFile(file) {
+  return /\.(?:md|markdown)(?:$|[?#])/i.test(String(file?.name || file?.title || ''));
+}
+
+function resolveArtifactPreviewUrl(art) {
   const isCloud = art.source === 'cloud';
-  const previewUrl =
+  return (
     art.url ||
     (!isCloud && art.localPath
       ? `/app/api/pc-file?path=${encodeURIComponent(art.localPath)}${art.deviceId ? '&deviceId=' + encodeURIComponent(art.deviceId) : ''}${art.shareId ? '&shareId=' + encodeURIComponent(art.shareId) : ''}${art.sessionKey ? '&sessionKey=' + encodeURIComponent(art.sessionKey) : ''}`
-      : '');
+      : '')
+  );
+}
+
+function resolveArtifactDownloadUrl(art, previewUrl) {
+  return (
+    art.downloadUrl ||
+    (art.ownerDevice && previewUrl.startsWith('blob:') ? previewUrl : '') ||
+    (previewUrl ? (previewUrl.includes('?') ? previewUrl + '&download=1' : previewUrl + '?download=1') : '')
+  );
+}
+
+export function resolveArtifactMediaFile(art) {
+  if (!art || typeof art !== 'object') return null;
+  const previewUrl = resolveArtifactPreviewUrl(art);
   if (!previewUrl) return null;
   const isMedia =
     art.kind === 'image' ||
@@ -31,10 +58,7 @@ export function resolveArtifactMediaFile(art) {
     isVideoMedia({ ...art, url: previewUrl }) ||
     /\.(?:png|gif|jpe?g|webp|bmp|avif|svg)(?:$|[?#])/i.test(String(art.name || ''));
   if (!isMedia) return null;
-  const dlUrl =
-    art.downloadUrl ||
-    (art.ownerDevice && previewUrl.startsWith('blob:') ? previewUrl : '') ||
-    (previewUrl.includes('?') ? previewUrl + '&download=1' : previewUrl + '?download=1');
+  const dlUrl = resolveArtifactDownloadUrl(art, previewUrl);
   const isVideo = isVideoMedia({ ...art, url: previewUrl });
   return {
     name: art.name || (isVideo ? 'видео' : 'изображение'),
@@ -43,6 +67,35 @@ export function resolveArtifactMediaFile(art) {
     size: art.size || 0,
     url: previewUrl,
     downloadUrl: dlUrl,
+  };
+}
+
+export function resolveArtifactTextFile(art) {
+  if (!art || typeof art !== 'object') return null;
+  if (resolveArtifactMediaFile(art)) return null;
+  const previewUrl = resolveArtifactPreviewUrl(art);
+  if (!previewUrl) return null;
+  const isText =
+    art.kind === 'text' ||
+    /^text\/|^application\/(?:json|xml|javascript|x-yaml|toml)/i.test(String(art.mime || '')) ||
+    TEXT_FILE_EXT_RE.test(String(art.name || ''));
+  if (!isText) return null;
+  const dlUrl = resolveArtifactDownloadUrl(art, previewUrl);
+  return {
+    viewerKind: 'text',
+    kind: 'text',
+    name: art.name || 'файл',
+    title: art.title || art.name || 'файл',
+    mime: art.mime || '',
+    size: art.size || 0,
+    source: art.source || 'cloud',
+    localPath: art.localPath || '',
+    ownerDevice: art.ownerDevice || '',
+    url: previewUrl,
+    downloadUrl: dlUrl,
+    loading: true,
+    error: '',
+    content: '',
   };
 }
 
@@ -82,12 +135,12 @@ export function formatViewerStatus(percent, sizeBytes, maxWidth) {
   return '';
 }
 
-function buildViewerBottomLeftItems({ prefix, y, maxWidth, leftBtnX, zoomState, sizeBytes, onCycle }) {
+function buildViewerBottomLeftItems({ prefix, y, maxWidth, leftBtnX, zoomState, sizeBytes, onCycle, showZoom = true }) {
   const gapLimit = Math.floor(Number(maxWidth) || 0);
   const tightLimit = Number.isFinite(Number(leftBtnX)) ? Math.max(gapLimit, Math.floor(Number(leftBtnX)) - 2) : gapLimit;
   if (tightLimit < 3) return [];
-  const rawPct = zoomState?.percent;
-  const hasPct = Number.isFinite(Number(rawPct)) && Number(rawPct) > 0;
+  const rawPct = showZoom ? zoomState?.percent : null;
+  const hasPct = showZoom && Number.isFinite(Number(rawPct)) && Number(rawPct) > 0;
   const sz = sizeBytes ? formatBytes(sizeBytes) : '';
   const out = [];
   if (hasPct) {
@@ -143,42 +196,170 @@ function buildViewerBottomLeftItems({ prefix, y, maxWidth, leftBtnX, zoomState, 
   return out;
 }
 
-function buildArtifactExtraOptions(ctx, art) {
-  if (!art) return [];
-  const { state, selectSession, openCloudLocationInStorage, openExplorerLink, draw } = ctx;
-  const isCloud = art.source === 'cloud';
+function buildArtifactExtraOptions(ctx, art, file = null) {
+  const { state, selectSession, openCloudLocationInStorage, openExplorerLink, getNative, draw } = ctx;
   const opts = [];
-  if (art.sessionKey && selectSession) {
-    opts.push({
-      text: 'к диалогу',
-      onActivate: async () => {
-        if (state.modal) state.modal = null;
-        await selectSession(art.sessionKey);
-      },
-    });
+  let hasExplorer = false;
+  if (art) {
+    const isCloud = art.source === 'cloud';
+    if (art.sessionKey && selectSession) {
+      opts.push({
+        text: 'к диалогу',
+        onActivate: async () => {
+          if (state.modal) state.modal = null;
+          await selectSession(art.sessionKey);
+        },
+      });
+    }
+    if (isCloud && art.inStorage !== false && openCloudLocationInStorage) {
+      opts.push({
+        text: 'открыть расположение',
+        onActivate: () => openCloudLocationInStorage(art),
+      });
+    } else if (!isCloud && art.localPath && (!art.ownerDevice || art.ownerDevice === 'local') && openExplorerLink) {
+      hasExplorer = true;
+      opts.push({
+        text: 'открыть расположение',
+        onActivate: () => openExplorerLink({ path: art.localPath, label: art.name }),
+      });
+    }
+    if (isCloud) {
+      opts.push({
+        text: 'удалить',
+        intent: 'danger',
+        onActivate: () => {
+          state.modal = { kind: 'confirm-delete-artifact', artifact: art };
+          draw();
+        },
+      });
+    }
   }
-  if (isCloud && art.inStorage !== false && openCloudLocationInStorage) {
-    opts.push({
-      text: 'открыть расположение',
-      onActivate: () => openCloudLocationInStorage(art),
-    });
-  } else if (!isCloud && art.localPath && (!art.ownerDevice || art.ownerDevice === 'local') && openExplorerLink) {
-    opts.push({
-      text: 'открыть расположение',
-      onActivate: () => openExplorerLink({ path: art.localPath, label: art.name }),
-    });
-  }
-  if (isCloud) {
-    opts.push({
-      text: 'удалить',
-      intent: 'danger',
-      onActivate: () => {
-        state.modal = { kind: 'confirm-delete-artifact', artifact: art };
-        draw();
-      },
+  if (
+    !hasExplorer &&
+    file?.source === 'pc' &&
+    file.localPath &&
+    (!file.ownerDevice || file.ownerDevice === 'local') &&
+    openExplorerLink &&
+    (!getNative || getNative()?.openInExplorer)
+  ) {
+    opts.unshift({
+      text: 'в проводнике',
+      onActivate: () => openExplorerLink({ path: file.localPath, label: file.name || file.title || 'файл' }),
     });
   }
   return opts;
+}
+
+function buildTextDocumentScrollItems(ctx, doc, { idPrefix, scrollW, scrollH }) {
+  const { state, copyCode } = ctx;
+  const bodyW = Math.max(12, scrollW - 3);
+  const scrollItems = [];
+  let contentRows = scrollH;
+  const isMdDoc = isMarkdownFile(doc);
+
+  if (doc.loading) {
+    scrollItems.push({
+      id: `${idPrefix}-load`,
+      type: 'text',
+      x: 1,
+      y: 1,
+      width: bodyW,
+      text: 'загрузка файла…',
+      color: PALETTE.muted,
+    });
+  } else if (doc.error) {
+    const errLines = wrapWords(`ошибка: ${doc.error}`, bodyW);
+    errLines.forEach((ln, i) => {
+      scrollItems.push({
+        id: `${idPrefix}-err-${i}`,
+        type: 'text',
+        x: 1,
+        y: 1 + i,
+        width: bodyW,
+        text: ln,
+        color: PALETTE.negative,
+      });
+    });
+    contentRows = Math.max(scrollH, errLines.length + 2);
+  } else if (isMdDoc) {
+    const blocks = parseMessageBlocks(doc.content || '');
+    const rendered = renderMarkdownBlocksToItems(blocks, {
+      idPrefix,
+      startY: 0,
+      bodyX: 1,
+      bodyW,
+      railColor: null,
+      baseTextColor: PALETTE.foreground,
+      copiedCodeKey: state?.copiedCodeKey || null,
+      onCopyCode: copyCode,
+    });
+    scrollItems.push(...rendered.items);
+    contentRows = Math.max(scrollH, rendered.endY + 1);
+  } else {
+    const cleanText = String(doc.content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const rawLines = cleanText ? cleanText.split('\n') : [];
+    let ry = 0;
+    if (!rawLines.length) {
+      scrollItems.push({
+        id: `${idPrefix}-empty`,
+        type: 'text',
+        x: 1,
+        y: ry++,
+        width: bodyW,
+        text: '(пустой файл)',
+        color: PALETTE.dim,
+      });
+    } else {
+      rawLines.slice(0, MAX_TEXT_PREVIEW_LINES).forEach((ln, li) => {
+        const wrapped = wrapWords(ln || ' ', bodyW);
+        wrapped.forEach((wl, wi) => {
+          scrollItems.push({
+            id: `${idPrefix}-ln-${li}-${wi}`,
+            type: 'text',
+            x: 1,
+            y: ry++,
+            width: bodyW,
+            ellipsis: false,
+            marquee: false,
+            text: wl,
+            color: PALETTE.foreground,
+          });
+        });
+      });
+      if (rawLines.length > MAX_TEXT_PREVIEW_LINES) {
+        scrollItems.push({
+          id: `${idPrefix}-more`,
+          type: 'text',
+          x: 1,
+          y: ry++,
+          width: bodyW,
+          text: `… ещё строк: ${rawLines.length - MAX_TEXT_PREVIEW_LINES}`,
+          color: PALETTE.dim,
+        });
+      }
+    }
+    contentRows = Math.max(scrollH, ry + 1);
+  }
+
+  if (!doc.loading && Array.isArray(doc.sources) && doc.sources.length && (doc.error || doc.sources.length > 1)) {
+    const rows = doc.sources.length + 1;
+    for (const item of scrollItems) item.y += rows;
+    contentRows += rows;
+    doc.sources.forEach((source, index) => {
+      scrollItems.push({
+        id: `${idPrefix}-source-${index}`,
+        type: 'button',
+        x: 1,
+        y: index,
+        width: bodyW,
+        text: '[открыть · ' + fitText(source.label, Math.max(4, bodyW - 12), true) + ']',
+        color: PALETTE.muted,
+        onActivate: source.open,
+      });
+    });
+  }
+
+  return { items: scrollItems, contentRows };
 }
 
 function resolveModalTopControls(w, fullscreen, showDock) {
@@ -223,18 +404,51 @@ function buildCopyLabel(state, f, isVideo, copyKey) {
   return { text: isVideo ? '[копировать кадр]' : '[копировать]', disabled: false };
 }
 
+function copyTextDocument(ctx, f, copyKey) {
+  const { state, showNotice, copyTextToClipboard, draw } = ctx;
+  const text = String(f?.content || '');
+  if (!text) return;
+  if (copyTextToClipboard) {
+    copyTextToClipboard(text);
+  } else {
+    try {
+      globalThis.navigator?.clipboard?.writeText(text).catch(() => {});
+    } catch {}
+  }
+  state.copiedCodeKey = copyKey;
+  showNotice?.('текст скопирован');
+  draw();
+  setTimeout(() => {
+    if (state.copiedCodeKey === copyKey) {
+      state.copiedCodeKey = null;
+      draw();
+    }
+  }, 1600);
+}
+
 export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair }) {
   const { state, draw, requestDraw, downloadMediaFile, copyMediaFile, embedModalInViewerPane, closeMediaModal } = ctx;
   const f = m.file;
   if (!f) return null;
-  if (!m.viewer) m.viewer = createViewerZoomState();
 
-  const isVideo = isVideoMedia(f);
+  const isText = isTextViewerFile(f);
+  const isMd = isText && isMarkdownFile(f);
+  const isVideo = !isText && isVideoMedia(f);
+  if (!isText && !m.viewer) m.viewer = createViewerZoomState();
+
   const mediaNodeId = isVideo ? 'mp-video' : 'mp-img';
-  const fallbackLabel = isVideo ? 'видео' : 'изображение';
+  const fallbackLabel = isText ? (isMd ? 'документ' : 'файл') : isVideo ? 'видео' : 'изображение';
   const fullscreen = Boolean(m.fullscreen);
-  const w = fullscreen ? Math.max(36, state.cols) : Math.max(36, Math.min(state.cols - 4, 86));
-  const h = fullscreen ? Math.max(10, state.rows - 2) : Math.max(16, Math.min(state.rows - 4, 34));
+  const w = fullscreen
+    ? Math.max(36, state.cols)
+    : isText
+      ? Math.max(40, Math.min(state.cols - 4, 92))
+      : Math.max(36, Math.min(state.cols - 4, 86));
+  const h = fullscreen
+    ? Math.max(10, state.rows - 2)
+    : isText
+      ? Math.max(16, Math.min(state.rows - 4, 38))
+      : Math.max(16, Math.min(state.rows - 4, 34));
   const x = fullscreen ? 0 : Math.floor((state.cols - w) / 2);
   const y = fullscreen ? 1 : Math.floor((state.rows - h) / 2);
 
@@ -248,9 +462,6 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
   };
 
   const ctrl = resolveModalTopControls(w, fullscreen, true);
-  const mediaPadX = fullscreen ? 1 : 2;
-  const mediaPadY = fullscreen ? 1 : 2;
-
   const items = [
     {
       id: 'mp-box',
@@ -259,7 +470,7 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
       y: 0,
       width: w,
       height: h,
-      title: fitText(f.name || fallbackLabel, ctrl.titleMaxW, true),
+      title: fitText(f.title || f.name || fallbackLabel, ctrl.titleMaxW, true),
       color: PALETTE.muted,
     },
     modalCloseBtn('mp-close', w, dismiss),
@@ -290,7 +501,28 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
           },
         ]
       : []),
-    {
+  ];
+
+  if (isText) {
+    const scrollY = fullscreen ? 1 : 2;
+    const scrollH = Math.max(4, h - (fullscreen ? 2 : 4));
+    const scrollW = Math.max(14, w - 1);
+    const built = buildTextDocumentScrollItems(ctx, f, { idPrefix: 'mp-txt', scrollW, scrollH });
+    items.push({
+      id: 'mp-text-scroll',
+      type: 'scroll',
+      x: 1,
+      y: scrollY,
+      width: scrollW,
+      height: scrollH,
+      label: 'просмотр файла',
+      contentRows: built.contentRows,
+      items: built.items,
+    });
+  } else {
+    const mediaPadX = fullscreen ? 1 : 2;
+    const mediaPadY = fullscreen ? 1 : 2;
+    items.push({
       id: mediaNodeId,
       type: isVideo ? 'video' : 'image',
       zoomable: true,
@@ -308,18 +540,38 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
         if (requestDraw) requestDraw('content');
         else draw();
       },
-    },
-  ];
+    });
+  }
 
-  const dlBtn = {
-    id: 'mp-dl',
-    text: '[↓ скачать]',
-    label: `скачать ${f.name || 'файл'}`,
-    onActivate: () => downloadMediaFile(f),
-  };
+  const canDownload = Boolean(f.downloadUrl || f.url || f.ownerDevice);
+  const dlBtn = canDownload
+    ? {
+        id: 'mp-dl',
+        text: '[↓ скачать]',
+        label: `скачать ${f.name || 'файл'}`,
+        onActivate: () => downloadMediaFile(f),
+      }
+    : null;
 
-  let footerItems;
-  if (copyMediaFile && f.url) {
+  let footerItems = [];
+  if (isText) {
+    const copyKey = `text:${f.url || f.localPath || f.name || 'file'}`;
+    const isCopied = state.copiedCodeKey === copyKey;
+    const canCopy = !f.loading && !f.error && Boolean(f.content);
+    const copyBtn = {
+      id: 'mp-cp',
+      text: isCopied ? '[скопировано]' : isMd ? '[копировать md]' : '[копировать]',
+      disabled: !canCopy,
+      label: 'скопировать текст файла',
+      onActivate: () => copyTextDocument(ctx, f, copyKey),
+    };
+    if (dlBtn) {
+      footerItems = modalFooterPair(w, h, copyBtn, dlBtn, 'mp-act-dot');
+    } else {
+      const cpW = textWidth(copyBtn.text);
+      footerItems = [{ ...copyBtn, type: 'button', x: Math.max(2, w - cpW - 2), y: h - 1, bg: PALETTE.background }];
+    }
+  } else if (copyMediaFile && f.url && dlBtn) {
     const copyKey = `media:${f.url}`;
     const { text: copyText, disabled: isCopying } = buildCopyLabel(state, f, isVideo, copyKey);
     const copyBtn = {
@@ -330,20 +582,46 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
       onActivate: () => copyMediaFile(f, { nodeId: mediaNodeId, copyKey }),
     };
     footerItems = modalFooterPair(w, h, copyBtn, dlBtn, 'mp-act-dot');
-  } else {
+  } else if (dlBtn) {
     const dlW = textWidth(dlBtn.text);
     footerItems = [{ ...dlBtn, type: 'button', x: Math.max(2, w - dlW - 2), y: h - 1, bg: PALETTE.background }];
   }
 
   let leftBtnX = footerItems.reduce((min, it) => Math.min(min, it.x), w - 2);
-  const extraOpts = buildArtifactExtraOptions(ctx, m.artifact);
+  const extraOpts = buildArtifactExtraOptions(ctx, m.artifact, f);
   if (extraOpts.length) {
     const moreText = '[···]';
     const moreW = textWidth(moreText);
-    const moreX = leftBtnX - 3 - moreW;
-    if (moreX >= 10) {
-      footerItems.unshift(
-        {
+    const hasRightBtns = footerItems.length > 0;
+    const moreX = hasRightBtns ? leftBtnX - 3 - moreW : Math.max(2, w - moreW - 2);
+    if (moreX >= (isText ? 2 : 10)) {
+      if (hasRightBtns) {
+        footerItems.unshift(
+          {
+            id: 'mp-more',
+            type: 'menu',
+            openUp: true,
+            compact: true,
+            x: moreX,
+            y: h - 1,
+            text: moreText,
+            bg: PALETTE.background,
+            label: 'действия с файлом',
+            options: extraOpts,
+          },
+          {
+            id: 'mp-more-dot',
+            type: 'text',
+            x: moreX + moreW,
+            y: h - 1,
+            width: 3,
+            text: ' · ',
+            color: PALETTE.muted,
+            bg: PALETTE.background,
+          }
+        );
+      } else {
+        footerItems.unshift({
           id: 'mp-more',
           type: 'menu',
           openUp: true,
@@ -354,18 +632,8 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
           bg: PALETTE.background,
           label: 'действия с файлом',
           options: extraOpts,
-        },
-        {
-          id: 'mp-more-dot',
-          type: 'text',
-          x: moreX + moreW,
-          y: h - 1,
-          width: 3,
-          text: ' · ',
-          color: PALETTE.muted,
-          bg: PALETTE.background,
-        }
-      );
+        });
+      }
       leftBtnX = moreX;
     }
   }
@@ -378,6 +646,7 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
       leftBtnX,
       zoomState: m.viewer,
       sizeBytes: f.size,
+      showZoom: !isText,
       onCycle: () => {
         cycleViewerZoomPreset(m.viewer);
         draw();
@@ -394,7 +663,7 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
     width: w,
     height: h,
     ...(fullscreen ? { scrimTopRows: 1, scrimBottomRows: 1 } : {}),
-    label: f.name || fallbackLabel,
+    label: f.title || f.name || fallbackLabel,
     onDismiss: dismiss,
     items,
   };
@@ -417,10 +686,11 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
     },
   ];
 
+  const hasFile = Boolean(f && (isTextViewerFile(f) || f.url));
   const titleX = 2 + headerInset;
   let headerEnd = Math.max(titleX + 1, width - 2 - headerReserve);
-  const extraOpts = buildArtifactExtraOptions(ctx, viewer.artifact);
-  if (f?.url && extraOpts.length && headerEnd - titleX >= 10) {
+  const extraOpts = hasFile ? buildArtifactExtraOptions(ctx, viewer.artifact, f) : [];
+  if (hasFile && extraOpts.length && headerEnd - titleX >= 10) {
     const moreText = '[···]';
     const moreW = textWidth(moreText);
     const moreX = headerEnd - moreW;
@@ -439,7 +709,7 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
   }
 
   const titleW = Math.max(1, headerEnd - titleX);
-  const rawTitle = f?.name || 'вьювер';
+  const rawTitle = f?.title || f?.name || 'вьювер';
   items.push({
     id: 'vp-title',
     type: 'text',
@@ -453,8 +723,8 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
   const bodyW = Math.max(1, width - 2);
   const bodyH = Math.max(1, height - 4);
 
-  if (!f?.url) {
-    const hintLines = wrapWords('выбери фото или видео в чате, галерее или обзоре сред', Math.max(10, bodyW - 4));
+  if (!hasFile) {
+    const hintLines = wrapWords('выбери файл, фото или видео в чате, галерее или обзоре сред', Math.max(10, bodyW - 4));
     const startY = 3 + Math.max(0, Math.floor((bodyH - hintLines.length) / 2));
     hintLines.forEach((line, idx) => {
       const lw = textWidth(line);
@@ -471,43 +741,100 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
     return items;
   }
 
-  const isVideo = isVideoMedia(f);
+  const isText = isTextViewerFile(f);
+  const isMd = isText && isMarkdownFile(f);
+  const isVideo = !isText && isVideoMedia(f);
   const mediaNodeId = isVideo ? 'vp-video' : 'vp-img';
-  const fallbackLabel = isVideo ? 'видео' : 'изображение';
-  if (!viewer.zoom) viewer.zoom = createViewerZoomState();
+  const fallbackLabel = isText ? (isMd ? 'документ' : 'файл') : isVideo ? 'видео' : 'изображение';
 
-  items.push({
-    id: mediaNodeId,
-    type: isVideo ? 'video' : 'image',
-    zoomable: true,
-    viewerState: viewer.zoom,
-    x: 1,
-    y: 3,
-    width: bodyW,
-    height: bodyH,
-    src: f.url,
-    fit: 'contain',
-    ...(isVideo ? { controls: true, muted: false, preload: 'auto' } : {}),
-    label: f.name || fallbackLabel,
-    bg: PALETTE.background,
-    onZoomChange: () => {
-      if (requestDraw) requestDraw('content');
-      else draw();
-    },
-  });
+  if (isText) {
+    const scrollW = Math.max(10, width - 1);
+    const built = buildTextDocumentScrollItems(ctx, f, { idPrefix: 'vp-txt', scrollW, scrollH: bodyH });
+    items.push({
+      id: 'vp-text-scroll',
+      type: 'scroll',
+      x: 1,
+      y: 3,
+      width: scrollW,
+      height: bodyH,
+      label: 'просмотр файла',
+      contentRows: built.contentRows,
+      items: built.items,
+    });
+  } else {
+    if (!viewer.zoom) viewer.zoom = createViewerZoomState();
+    items.push({
+      id: mediaNodeId,
+      type: isVideo ? 'video' : 'image',
+      zoomable: true,
+      viewerState: viewer.zoom,
+      x: 1,
+      y: 3,
+      width: bodyW,
+      height: bodyH,
+      src: f.url,
+      fit: 'contain',
+      ...(isVideo ? { controls: true, muted: false, preload: 'auto' } : {}),
+      label: f.name || fallbackLabel,
+      bg: PALETTE.background,
+      onZoomChange: () => {
+        if (requestDraw) requestDraw('content');
+        else draw();
+      },
+    });
+  }
 
   const footerY = height - 1;
-  const copyKey = `media:${f.url}`;
-  const { text: copyText, disabled: isCopying } = buildCopyLabel(state, f, isVideo, copyKey);
+  const canDownload = Boolean(f.downloadUrl || f.url || f.ownerDevice);
   const dlFull = '[↓ скачать]';
   const dlShort = '[↓]';
   const dlText = width >= 34 ? dlFull : dlShort;
-  const dlW = textWidth(dlText);
-  const dlX = Math.max(2, width - dlW - 2);
-  let leftBtnX = dlX;
+  const dlW = canDownload ? textWidth(dlText) : 0;
+  const dlX = canDownload ? Math.max(2, width - dlW - 2) : width - 2;
+  let leftBtnX = canDownload ? dlX : width - 2;
 
   const footerBtns = [];
-  if (copyMediaFile && f.url) {
+  if (isText) {
+    const copyKey = `text:${f.url || f.localPath || f.name || 'file'}`;
+    const isCopied = state.copiedCodeKey === copyKey;
+    const canCopy = !f.loading && !f.error && Boolean(f.content);
+    const copyFull = isCopied ? '[скопировано]' : isMd ? '[копировать md]' : '[копировать]';
+    const copyShort = isCopied ? '[скопировано]' : '[копировать]';
+    const tryText = (txt) => {
+      const wTxt = textWidth(txt);
+      const xTxt = canDownload ? dlX - 3 - wTxt : Math.max(2, width - wTxt - 2);
+      return xTxt >= 2 ? { text: txt, width: wTxt, x: xTxt } : null;
+    };
+    const chosen = tryText(copyFull) || tryText(copyShort);
+    if (chosen) {
+      footerBtns.push({
+        id: 'vp-cp',
+        type: 'button',
+        x: chosen.x,
+        y: footerY,
+        text: chosen.text,
+        disabled: !canCopy,
+        bg: PALETTE.background,
+        label: 'скопировать текст файла',
+        onActivate: () => copyTextDocument(ctx, f, copyKey),
+      });
+      if (canDownload) {
+        footerBtns.push({
+          id: 'vp-act-dot',
+          type: 'text',
+          x: chosen.x + chosen.width,
+          y: footerY,
+          width: 3,
+          text: ' · ',
+          color: PALETTE.muted,
+          bg: PALETTE.background,
+        });
+      }
+      leftBtnX = chosen.x;
+    }
+  } else if (copyMediaFile && f.url) {
+    const copyKey = `media:${f.url}`;
+    const { text: copyText, disabled: isCopying } = buildCopyLabel(state, f, isVideo, copyKey);
     const cpW = textWidth(copyText);
     const cpX = dlX - 3 - cpW;
     if (cpX >= 8) {
@@ -537,16 +864,19 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
       leftBtnX = cpX;
     }
   }
-  footerBtns.push({
-    id: 'vp-dl',
-    type: 'button',
-    x: dlX,
-    y: footerY,
-    text: dlText,
-    bg: PALETTE.background,
-    label: `скачать ${f.name || 'файл'}`,
-    onActivate: () => downloadMediaFile(f),
-  });
+
+  if (canDownload) {
+    footerBtns.push({
+      id: 'vp-dl',
+      type: 'button',
+      x: dlX,
+      y: footerY,
+      text: dlText,
+      bg: PALETTE.background,
+      label: `скачать ${f.name || 'файл'}`,
+      onActivate: () => downloadMediaFile(f),
+    });
+  }
 
   items.push(
     ...buildViewerBottomLeftItems({
@@ -556,6 +886,7 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
       leftBtnX,
       zoomState: viewer.zoom,
       sizeBytes: f.size,
+      showZoom: !isText,
       onCycle: () => {
         cycleViewerZoomPreset(viewer.zoom);
         draw();

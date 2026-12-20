@@ -17,7 +17,10 @@ import {
   buildViewerPaneItems,
   createViewerState,
   formatViewerStatus,
+  isMarkdownFile,
+  isTextViewerFile,
   resolveArtifactMediaFile,
+  resolveArtifactTextFile,
   selectViewerPaneId,
 } from './public/modules/media-viewer.js';
 import { buildArtifactsPaneItems } from './public/modules/artifacts-pane.js';
@@ -292,11 +295,15 @@ test('selectViewerPaneId reuses last used viewer pane and falls back cleanly', (
   assert.equal(selectViewerPaneId({ panes, lastViewerPaneId: 2, activePaneId: 1, visibleIds: [1, 2, 3] }), null);
 });
 
-test('storage pane routes clicked media files to openMediaViewer while keeping text files in artifact-detail', () => {
+test('storage pane routes clicked media and text files to unified viewer while keeping binaries in artifact-detail', () => {
   const img = { relPath: 'photo.png', name: 'photo.png', kind: 'image', size: 2048, url: '/app/api/storage/file?p=photo.png' };
   const txt = { relPath: 'notes.txt', name: 'notes.txt', kind: 'text', size: 120, url: '/app/api/storage/file?p=notes.txt' };
+  const bin = { relPath: 'archive.zip', name: 'archive.zip', kind: 'file', size: 4096, url: '/app/api/storage/file?p=archive.zip' };
   assert.ok(resolveArtifactMediaFile({ ...img, source: 'cloud' }));
   assert.equal(resolveArtifactMediaFile({ ...txt, source: 'cloud' }), null);
+  assert.ok(resolveArtifactTextFile({ ...txt, source: 'cloud' }));
+  assert.equal(resolveArtifactTextFile({ ...img, source: 'cloud' }), null);
+  assert.equal(resolveArtifactTextFile({ ...bin, source: 'cloud' }), null);
 
   const state = {
     rightView: 'storage',
@@ -309,7 +316,7 @@ test('storage pane routes clicked media files to openMediaViewer while keeping t
       pcRoots: [],
       expandedDirs: { '.': true },
       treeChildren: { '.': [] },
-      treeFiles: { '.': [img, txt] },
+      treeFiles: { '.': [img, txt, bin] },
     },
   };
   let openedViewer = null;
@@ -334,7 +341,114 @@ test('storage pane routes clicked media files to openMediaViewer while keeping t
   assert.equal(openedViewer.file.kind, 'image');
   assert.equal(state.modal, null);
 
+  openedViewer = null;
   list.items.find((i) => i.id === 'st-tfile-.-1').onActivate();
+  assert.ok(openedViewer);
+  assert.equal(openedViewer.file.name, 'notes.txt');
+  assert.equal(isTextViewerFile(openedViewer.file), true);
+  assert.equal(state.modal, null);
+
+  list.items.find((i) => i.id === 'st-tfile-.-2').onActivate();
   assert.equal(state.modal?.kind, 'artifact-detail');
-  assert.equal(state.modal?.artifact?.name, 'notes.txt');
+  assert.equal(state.modal?.artifact?.name, 'archive.zip');
+});
+
+test('unified viewer renders text and markdown files in modal and pane without zoom button', async (t) => {
+  const hook = registerHooks({
+    resolve(spec, ctx, next) {
+      return next(spec.startsWith('/app/') ? new URL('./public/' + spec.slice(5), import.meta.url).href : spec, ctx);
+    },
+  });
+  t.after(() => hook.deregister());
+  const { buildModalOverlay } = await import('./public/modules/modals.js');
+
+  const mdDoc = {
+    viewerKind: 'text',
+    kind: 'text',
+    name: 'README.md',
+    title: 'README.md',
+    size: 4096,
+    url: '/app/api/storage/file?p=README.md',
+    downloadUrl: '/app/api/storage/file?p=README.md&download=1',
+    loading: false,
+    error: '',
+    content: '# Заголовок\n\nПривет, **Kurisu**!',
+  };
+  assert.equal(isTextViewerFile(mdDoc), true);
+  assert.equal(isMarkdownFile(mdDoc), true);
+
+  let copied = '';
+  let docked = null;
+  const modal = { kind: 'media-preview', file: mdDoc, fullscreen: false };
+  const state = { cols: 100, rows: 34, modal, sessions: [] };
+  const ctx = {
+    state,
+    copyTextToClipboard: (s) => { copied = s; },
+    downloadMediaFile() {},
+    embedModalInViewerPane: (m) => { docked = m; },
+    showNotice() {},
+    draw() {},
+  };
+
+  const overlay = buildModalOverlay(ctx);
+  assert.equal(overlay.items.find((i) => i.id === 'mp-zoom'), undefined, 'text modal must not render zoom button');
+  const scroll = overlay.items.find((i) => i.id === 'mp-text-scroll');
+  assert.ok(scroll && scroll.type === 'scroll' && scroll.items.length > 0);
+  const fsBtn = overlay.items.find((i) => i.id === 'mp-fullscreen');
+  const dockBtn = overlay.items.find((i) => i.id === 'mp-dock');
+  const cpBtn = overlay.items.find((i) => i.id === 'mp-cp');
+  const sz = overlay.items.find((i) => i.id === 'mp-sz');
+  assert.ok(fsBtn && dockBtn && cpBtn);
+  assert.equal(cpBtn.text, '[копировать md]');
+  assert.ok(sz && sz.x === 2 && sz.text.includes('4.0 KB'));
+
+  cpBtn.onActivate();
+  assert.equal(copied, mdDoc.content);
+
+  fsBtn.onActivate();
+  const fsOverlay = buildModalOverlay(ctx);
+  assert.equal(fsOverlay.x, 0);
+  assert.equal(fsOverlay.y, 1);
+  assert.equal(fsOverlay.width, 100);
+  assert.equal(fsOverlay.height, 32);
+
+  dockBtn.onActivate();
+  assert.equal(docked, modal);
+
+  // Legacy artifact-md modal kind also routes to unified viewer without zoom button
+  const legacyState = {
+    cols: 90,
+    rows: 30,
+    modal: { kind: 'artifact-md', name: 'notes.txt', title: 'notes.txt', loading: false, content: 'line 1\nline 2' },
+    sessions: [],
+  };
+  const legacyOverlay = buildModalOverlay({ ...ctx, state: legacyState });
+  assert.equal(legacyOverlay.items.find((i) => i.id === 'mp-zoom'), undefined);
+  assert.ok(legacyOverlay.items.find((i) => i.id === 'mp-text-scroll'));
+  assert.ok(legacyOverlay.items.find((i) => i.id === 'mp-fullscreen'));
+  assert.ok(legacyOverlay.items.find((i) => i.id === 'mp-dock'));
+
+  // Embedded viewer pane for plain text file
+  const txtDoc = {
+    viewerKind: 'text',
+    kind: 'text',
+    name: 'server.js',
+    title: 'server.js',
+    size: 2048,
+    url: '/app/api/storage/file?p=server.js',
+    downloadUrl: '/app/api/storage/file?p=server.js&download=1',
+    loading: false,
+    error: '',
+    content: 'const x = 1;\nconsole.log(x);',
+  };
+  for (const width of [28, 48, 86]) {
+    const pane = { paneId: 2, rightView: 'viewer', viewer: { file: txtDoc, artifact: null, zoom: createViewerZoomState(), ownedBlobUrl: '' } };
+    const pItems = buildViewerPaneItems({ ...ctx, state: pane }, pane, width, 24, 3, 0);
+    assert.equal(pItems.find((i) => i.id === 'vp-zoom'), undefined, `text pane must not have zoom button at width=${width}`);
+    assert.ok(pItems.find((i) => i.id === 'vp-text-scroll'));
+    const dl = pItems.find((i) => i.id === 'vp-dl');
+    const cp = pItems.find((i) => i.id === 'vp-cp');
+    assert.ok(dl && dl.x + textWidth(dl.text) <= width - 1);
+    if (cp) assert.ok(cp.x + textWidth(cp.text) < dl.x);
+  }
 });
