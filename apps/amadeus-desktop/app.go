@@ -114,6 +114,7 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) domReady(ctx context.Context) {
+	a.winCtrl.attachVisibilityHook(ctx)
 	a.winCtrl.maximize(ctx)
 }
 
@@ -271,7 +272,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "3.10.6"
+const appVersion = "3.10.7"
 
 func (a *App) GetAppVersion() string {
 	return appVersion

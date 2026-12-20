@@ -49,9 +49,10 @@ func (w *winWindowCtrl) isMaximized(ctx context.Context) bool {
 	return w.maximized
 }
 
-func (w *winWindowCtrl) beginResize(_ string)   {}
-func (w *winWindowCtrl) updateResize()          {}
-func (w *winWindowCtrl) endResize()             {}
-func (w *winWindowCtrl) setMinSize(_, _ int)        {}
-func (w *winWindowCtrl) scaleWindow(_, _ float64)   {}
-func (w *winWindowCtrl) cleanup()                   {}
+func (w *winWindowCtrl) beginResize(_ string)               {}
+func (w *winWindowCtrl) updateResize()                      {}
+func (w *winWindowCtrl) endResize()                         {}
+func (w *winWindowCtrl) setMinSize(_, _ int)                {}
+func (w *winWindowCtrl) scaleWindow(_, _ float64)           {}
+func (w *winWindowCtrl) attachVisibilityHook(context.Context) {}
+func (w *winWindowCtrl) cleanup()                           {}

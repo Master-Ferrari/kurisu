@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -132,5 +133,185 @@ func TestToggleMaximizeClearsZoomBeforeResizeAndNudgesWebView(t *testing.T) {
 	}
 	if lastPostedType != sizeRestored || lastPostedW != 900 || lastPostedH != 641 {
 		t.Fatalf("expected WebView size sync to 900x641, got (%d,%dx%d)", lastPostedType, lastPostedW, lastPostedH)
+	}
+}
+
+type fakeHWND uintptr
+
+type fakeChromiumController struct {
+	events       []string
+	controller   *int
+	shuttingDown bool
+	hideErr      error
+	showErr      error
+	onShow       func()
+	onResize     func()
+}
+
+func (f *fakeChromiumController) Hide() error {
+	f.events = append(f.events, "hide")
+	return f.hideErr
+}
+
+func (f *fakeChromiumController) Show() error {
+	f.events = append(f.events, "show")
+	if f.showErr != nil {
+		return f.showErr
+	}
+	if f.onShow != nil {
+		f.onShow()
+	}
+	return nil
+}
+
+func (f *fakeChromiumController) Resize() {
+	f.events = append(f.events, "resize")
+	if f.onResize != nil {
+		f.onResize()
+	}
+}
+
+func (f *fakeChromiumController) GetController() *int {
+	return f.controller
+}
+
+type fakeMainWindow struct {
+	hwnd    fakeHWND
+	invoked int
+}
+
+func (f *fakeMainWindow) Handle() fakeHWND { return f.hwnd }
+func (f *fakeMainWindow) Invoke(fn func()) {
+	f.invoked++
+	fn()
+}
+
+type fakeWailsFrontend struct {
+	chromium   *fakeChromiumController
+	mainWindow *fakeMainWindow
+}
+
+func TestExtractWailsWindowsHostAndReadiness(t *testing.T) {
+	if c, inv, h := extractWailsWindowsHost(nil); c != nil || inv != nil || h != 0 {
+		t.Fatalf("expected nil host for nil ctx")
+	}
+	if c, inv, h := extractWailsWindowsHost(context.Background()); c != nil || inv != nil || h != 0 {
+		t.Fatalf("expected nil host for empty ctx")
+	}
+
+	token := 1
+	ch := &fakeChromiumController{controller: &token}
+	mw := &fakeMainWindow{hwnd: 0x1234}
+	fe := &fakeWailsFrontend{chromium: ch, mainWindow: mw}
+	ctx := context.WithValue(context.Background(), "frontend", fe)
+
+	gotChromium, gotInvoker, gotHWND := extractWailsWindowsHost(ctx)
+	if gotChromium != ch || gotInvoker != mw || gotHWND != 0x1234 {
+		t.Fatalf("unexpected extracted host: chromium=%v invoker=%v hwnd=%#x", gotChromium, gotInvoker, gotHWND)
+	}
+	if !isChromiumControllerReady(gotChromium) {
+		t.Fatalf("expected controller to be ready")
+	}
+	ch.controller = nil
+	if isChromiumControllerReady(gotChromium) {
+		t.Fatalf("expected nil controller to be not ready")
+	}
+	ch.controller = &token
+	ch.shuttingDown = true
+	if isChromiumControllerReady(gotChromium) {
+		t.Fatalf("expected shuttingDown controller to be not ready")
+	}
+}
+
+func TestWindowVisibilityOnMinimizeRestoreAndReentrancy(t *testing.T) {
+	token := 1
+	ch := &fakeChromiumController{controller: &token}
+	iconic := false
+	visible := true
+	var pluginStates []bool
+
+	ctrl := &winWindowCtrl{
+		hwnd:     0xBEEF,
+		chromium: ch,
+		ops: &win32WindowOps{
+			isIconic:        func(uintptr) bool { return iconic },
+			isWindowVisible: func(uintptr) bool { return visible },
+		},
+		onVisibilityChange: func(_ uintptr, hidden bool) {
+			pluginStates = append(pluginStates, hidden)
+		},
+	}
+
+	// Simulate re-entrant WM_SIZE during Show()/Resize() to ensure no deadlock or duplicate call.
+	ch.onShow = func() {
+		ctrl.handleWindowMessage(0xBEEF, wmSize, sizeRestored, 0)
+	}
+
+	// Minimize -> Hide WebView2 and notify embedded views.
+	iconic = true
+	ctrl.handleWindowMessage(0xBEEF, wmSize, sizeMinimized, 0)
+	// Duplicate minimize is a no-op.
+	ctrl.handleWindowMessage(0xBEEF, wmSize, sizeMinimized, 0)
+	if !ctrl.isMinimizedHidden() {
+		t.Fatalf("expected windowHidden=true after SIZE_MINIMIZED")
+	}
+	if len(ch.events) != 1 || ch.events[0] != "hide" {
+		t.Fatalf("unexpected chromium events after minimize: %v", ch.events)
+	}
+	if len(pluginStates) != 1 || !pluginStates[0] {
+		t.Fatalf("unexpected plugin visibility states: %v", pluginStates)
+	}
+
+	// SIZE_RESTORED while still iconic must not prematurely show.
+	ctrl.handleWindowMessage(0xBEEF, wmSize, sizeRestored, 0)
+	if !ctrl.isMinimizedHidden() || len(ch.events) != 1 {
+		t.Fatalf("should stay hidden while iconic, events=%v", ch.events)
+	}
+
+	// Restore -> Show + Resize WebView2 once (re-entrant WM_SIZE ignored).
+	iconic = false
+	ctrl.handleWindowMessage(0xBEEF, wmSize, sizeRestored, 0)
+	if ctrl.isMinimizedHidden() {
+		t.Fatalf("expected windowHidden=false after SIZE_RESTORED")
+	}
+	if len(ch.events) != 3 || ch.events[1] != "show" || ch.events[2] != "resize" {
+		t.Fatalf("unexpected chromium events after restore: %v", ch.events)
+	}
+	if len(pluginStates) != 2 || pluginStates[1] {
+		t.Fatalf("unexpected plugin visibility states after restore: %v", pluginStates)
+	}
+
+	// WM_SHOWWINDOW hide (e.g. tray) -> Hide; WM_ACTIVATE safety net -> Show + Resize.
+	visible = false
+	ctrl.handleWindowMessage(0xBEEF, wmShowWindow, 0, 0)
+	if !ctrl.isMinimizedHidden() || len(ch.events) != 4 || ch.events[3] != "hide" {
+		t.Fatalf("expected hide on WM_SHOWWINDOW(FALSE), events=%v", ch.events)
+	}
+	visible = true
+	ctrl.handleWindowMessage(0xBEEF, wmActivate, 1, 0)
+	if ctrl.isMinimizedHidden() || len(ch.events) != 6 || ch.events[4] != "show" || ch.events[5] != "resize" {
+		t.Fatalf("expected WM_ACTIVATE safety net to restore visibility, events=%v", ch.events)
+	}
+
+	// Error rollback allows subsequent retry.
+	ch.hideErr = errors.New("busy")
+	iconic = true
+	ctrl.handleWindowMessage(0xBEEF, wmSize, sizeMinimized, 0)
+	if ctrl.isMinimizedHidden() {
+		t.Fatalf("expected windowHidden to roll back on Hide error")
+	}
+	ch.hideErr = nil
+	ctrl.handleWindowMessage(0xBEEF, wmSize, sizeMinimized, 0)
+	if !ctrl.isMinimizedHidden() {
+		t.Fatalf("expected retry Hide to succeed")
+	}
+
+	// After cleanup(), further messages must not touch chromium.
+	before := len(ch.events)
+	ctrl.cleanup()
+	iconic = false
+	ctrl.handleWindowMessage(0xBEEF, wmSize, sizeRestored, 0)
+	if len(ch.events) != before {
+		t.Fatalf("expected no chromium calls after cleanup(), got %v", ch.events[before:])
 	}
 }

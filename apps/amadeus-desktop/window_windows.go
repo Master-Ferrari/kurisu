@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,31 +36,57 @@ const (
 	swMaximize              = 3
 	swRestore               = 9
 	wmSize                  = 0x0005
+	wmActivate              = 0x0006
+	wmShowWindow            = 0x0018
+	wmNcDestroy             = 0x0082
 	wmSysCommand            = 0x0112
 	scRestore               = 0xF120
 	sizeRestored            = 0
+	sizeMinimized           = 1
 	sizeMaximized           = 2
+	waInactive              = 0
+	winSubclassID           = 0x414D4144 // "AMAD"
 )
 
 var (
-	user32DLL             = syscall.NewLazyDLL("user32.dll")
-	procEnumWindows       = user32DLL.NewProc("EnumWindows")
-	procGetWindowPID      = user32DLL.NewProc("GetWindowThreadProcessId")
-	procIsWindowVisible   = user32DLL.NewProc("IsWindowVisible")
-	procIsZoomed          = user32DLL.NewProc("IsZoomed")
-	procShowWindow        = user32DLL.NewProc("ShowWindow")
-	procGetWindowRect     = user32DLL.NewProc("GetWindowRect")
-	procGetClientRect     = user32DLL.NewProc("GetClientRect")
-	procSetWindowPos      = user32DLL.NewProc("SetWindowPos")
-	procPostMessageW      = user32DLL.NewProc("PostMessageW")
-	procGetCursorPos      = user32DLL.NewProc("GetCursorPos")
-	procMonitorFromWindow = user32DLL.NewProc("MonitorFromWindow")
-	procGetMonitorInfoW   = user32DLL.NewProc("GetMonitorInfoW")
-	procGetDpiForWindow   = user32DLL.NewProc("GetDpiForWindow")
+	user32DLL                = syscall.NewLazyDLL("user32.dll")
+	procEnumWindows          = user32DLL.NewProc("EnumWindows")
+	procGetWindowPID         = user32DLL.NewProc("GetWindowThreadProcessId")
+	procIsWindowVisible      = user32DLL.NewProc("IsWindowVisible")
+	procIsZoomed             = user32DLL.NewProc("IsZoomed")
+	procShowWindow           = user32DLL.NewProc("ShowWindow")
+	procGetWindowRect        = user32DLL.NewProc("GetWindowRect")
+	procGetClientRect        = user32DLL.NewProc("GetClientRect")
+	procSetWindowPos         = user32DLL.NewProc("SetWindowPos")
+	procPostMessageW         = user32DLL.NewProc("PostMessageW")
+	procGetCursorPos         = user32DLL.NewProc("GetCursorPos")
+	procMonitorFromWindow    = user32DLL.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW      = user32DLL.NewProc("GetMonitorInfoW")
+	procGetDpiForWindow      = user32DLL.NewProc("GetDpiForWindow")
+	comctl32DLL              = syscall.NewLazyDLL("comctl32.dll")
+	procSetWindowSubclass    = comctl32DLL.NewProc("SetWindowSubclass")
+	procDefSubclassProc      = comctl32DLL.NewProc("DefSubclassProc")
+	procRemoveWindowSubclass = comctl32DLL.NewProc("RemoveWindowSubclass")
+
+	mainWindowSubclasses sync.Map // hwnd (uintptr) -> *winWindowCtrl
+	mainSubclassProcOnce sync.Once
+	mainSubclassProcPtr  uintptr
 )
+
+type webviewVisibilityController interface {
+	Hide() error
+	Show() error
+	Resize()
+}
+
+type winUIInvoker interface {
+	Invoke(func())
+}
 
 type win32WindowOps struct {
 	isZoomed        func(hwnd uintptr) bool
+	isIconic        func(hwnd uintptr) bool
+	isWindowVisible func(hwnd uintptr) bool
 	showWindow      func(hwnd uintptr, cmd uintptr)
 	sendSysRestore  func(hwnd uintptr)
 	getWindowRect   func(hwnd uintptr) winRect
@@ -77,6 +104,20 @@ var defaultWin32WindowOps = win32WindowOps{
 		}
 		z, _, _ := procIsZoomed.Call(hwnd)
 		return z != 0
+	},
+	isIconic: func(hwnd uintptr) bool {
+		if hwnd == 0 {
+			return false
+		}
+		ic, _, _ := procIsIconic.Call(hwnd)
+		return ic != 0
+	},
+	isWindowVisible: func(hwnd uintptr) bool {
+		if hwnd == 0 {
+			return false
+		}
+		v, _, _ := procIsWindowVisible.Call(hwnd)
+		return v != 0
 	},
 	showWindow: func(hwnd uintptr, cmd uintptr) {
 		procShowWindow.Call(hwnd, cmd)
@@ -129,17 +170,22 @@ var defaultWin32WindowOps = win32WindowOps{
 }
 
 type winWindowCtrl struct {
-	mu          sync.Mutex
-	hwnd        uintptr
-	maximized   bool
-	savedRect   winRect
-	resizing    bool
-	resizeEdge  string
-	startCursor winPoint
-	startRect   winRect
-	minWidth    int32
-	minHeight   int32
-	ops         *win32WindowOps
+	mu                 sync.Mutex
+	hwnd               uintptr
+	maximized          bool
+	savedRect          winRect
+	resizing           bool
+	resizeEdge         string
+	startCursor        winPoint
+	startRect          winRect
+	minWidth           int32
+	minHeight          int32
+	ops                *win32WindowOps
+	chromium           webviewVisibilityController
+	subclassInstalled  bool
+	windowHidden       bool
+	shuttingDown       bool
+	onVisibilityChange func(hwnd uintptr, hidden bool)
 }
 
 func (w *winWindowCtrl) winOps() win32WindowOps {
@@ -147,6 +193,255 @@ func (w *winWindowCtrl) winOps() win32WindowOps {
 		return *w.ops
 	}
 	return defaultWin32WindowOps
+}
+
+func (w *winWindowCtrl) isIconic(hwnd uintptr) bool {
+	if w.ops != nil && w.ops.isIconic != nil {
+		return w.ops.isIconic(hwnd)
+	}
+	return defaultWin32WindowOps.isIconic(hwnd)
+}
+
+func (w *winWindowCtrl) isWindowVisible(hwnd uintptr) bool {
+	if w.ops != nil && w.ops.isWindowVisible != nil {
+		return w.ops.isWindowVisible(hwnd)
+	}
+	return defaultWin32WindowOps.isWindowVisible(hwnd)
+}
+
+func readUnexportedField(v reflect.Value, name string) (any, bool) {
+	if !v.IsValid() || v.Kind() != reflect.Struct {
+		return nil, false
+	}
+	field := v.FieldByName(name)
+	if !field.IsValid() || !field.CanAddr() {
+		return nil, false
+	}
+	if (field.Kind() == reflect.Ptr || field.Kind() == reflect.Interface) && field.IsNil() {
+		return nil, false
+	}
+	return reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface(), true
+}
+
+func extractWailsWindowsHost(ctx context.Context) (webviewVisibilityController, winUIInvoker, uintptr) {
+	if ctx == nil {
+		return nil, nil, 0
+	}
+	fe := ctx.Value("frontend")
+	if fe == nil {
+		return nil, nil, 0
+	}
+	v := reflect.ValueOf(fe)
+	if v.Kind() != reflect.Ptr || v.IsNil() {
+		return nil, nil, 0
+	}
+	elem := v.Elem()
+	if elem.Kind() != reflect.Struct {
+		return nil, nil, 0
+	}
+	rawChromium, ok := readUnexportedField(elem, "chromium")
+	if !ok {
+		return nil, nil, 0
+	}
+	chromium, ok := rawChromium.(webviewVisibilityController)
+	if !ok {
+		return nil, nil, 0
+	}
+	rawMainWindow, ok := readUnexportedField(elem, "mainWindow")
+	if !ok {
+		return nil, nil, 0
+	}
+	invoker, ok := rawMainWindow.(winUIInvoker)
+	if !ok {
+		return nil, nil, 0
+	}
+	var hwnd uintptr
+	if handleMethod := reflect.ValueOf(rawMainWindow).MethodByName("Handle"); handleMethod.IsValid() && handleMethod.Type().NumIn() == 0 && handleMethod.Type().NumOut() == 1 {
+		res := handleMethod.Call(nil)[0]
+		if res.Kind() == reflect.Uintptr {
+			hwnd = uintptr(res.Uint())
+		}
+	}
+	return chromium, invoker, hwnd
+}
+
+func isChromiumControllerReady(ctrl webviewVisibilityController) bool {
+	if ctrl == nil {
+		return false
+	}
+	v := reflect.ValueOf(ctrl)
+	if v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			return false
+		}
+		if elem := v.Elem(); elem.Kind() == reflect.Struct {
+			if f := elem.FieldByName("shuttingDown"); f.IsValid() && f.Kind() == reflect.Bool && f.Bool() {
+				return false
+			}
+		}
+	}
+	if m := v.MethodByName("GetController"); m.IsValid() && m.Type().NumIn() == 0 && m.Type().NumOut() == 1 {
+		res := m.Call(nil)[0]
+		if res.Kind() == reflect.Ptr || res.Kind() == reflect.Interface {
+			return !res.IsNil()
+		}
+	}
+	return true
+}
+
+func mainWindowSubclassProc(hwnd, msg, wParam, lParam, uIdSubclass, _ uintptr) uintptr {
+	ret, _, _ := procDefSubclassProc.Call(hwnd, msg, wParam, lParam)
+	val, ok := mainWindowSubclasses.Load(hwnd)
+	if msg == wmNcDestroy {
+		procRemoveWindowSubclass.Call(hwnd, mainSubclassProcPtr, uIdSubclass)
+		mainWindowSubclasses.Delete(hwnd)
+		if ok {
+			ctrl := val.(*winWindowCtrl)
+			ctrl.mu.Lock()
+			ctrl.shuttingDown = true
+			ctrl.subclassInstalled = false
+			ctrl.mu.Unlock()
+		}
+		return ret
+	}
+	if ok {
+		val.(*winWindowCtrl).handleWindowMessage(hwnd, msg, wParam, lParam)
+	}
+	return ret
+}
+
+func (w *winWindowCtrl) attachVisibilityHook(ctx context.Context) {
+	chromium, invoker, hintHWND := extractWailsWindowsHost(ctx)
+	if chromium == nil || invoker == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.shuttingDown {
+		w.mu.Unlock()
+		return
+	}
+	w.chromium = chromium
+	if w.onVisibilityChange == nil {
+		w.onVisibilityChange = setEmbeddedViewsHostHidden
+	}
+	if w.subclassInstalled {
+		w.mu.Unlock()
+		return
+	}
+	w.mu.Unlock()
+
+	invoker.Invoke(func() {
+		w.installSubclassOnUIThread(hintHWND)
+	})
+}
+
+func (w *winWindowCtrl) installSubclassOnUIThread(hintHWND uintptr) {
+	w.mu.Lock()
+	if w.shuttingDown || w.subclassInstalled {
+		w.mu.Unlock()
+		return
+	}
+	hwnd := hintHWND
+	if hwnd == 0 {
+		hwnd = w.findHWND()
+	} else {
+		w.hwnd = hwnd
+	}
+	if hwnd == 0 {
+		w.mu.Unlock()
+		return
+	}
+	if procSetWindowSubclass.Find() != nil || procDefSubclassProc.Find() != nil || procRemoveWindowSubclass.Find() != nil {
+		w.mu.Unlock()
+		return
+	}
+	mainSubclassProcOnce.Do(func() {
+		mainSubclassProcPtr = syscall.NewCallback(mainWindowSubclassProc)
+	})
+	mainWindowSubclasses.Store(hwnd, w)
+	r, _, _ := procSetWindowSubclass.Call(hwnd, mainSubclassProcPtr, winSubclassID, 0)
+	if r == 0 {
+		mainWindowSubclasses.Delete(hwnd)
+		w.mu.Unlock()
+		return
+	}
+	w.subclassInstalled = true
+	w.mu.Unlock()
+
+	if w.isIconic(hwnd) || !w.isWindowVisible(hwnd) {
+		w.applyWebViewHidden(hwnd, true)
+	}
+}
+
+func (w *winWindowCtrl) handleWindowMessage(hwnd, msg, wParam, lParam uintptr) {
+	switch msg {
+	case wmSize:
+		switch wParam {
+		case sizeMinimized:
+			w.applyWebViewHidden(hwnd, true)
+		case sizeRestored, sizeMaximized:
+			if !w.isIconic(hwnd) && w.isWindowVisible(hwnd) {
+				w.applyWebViewHidden(hwnd, false)
+			}
+		}
+	case wmShowWindow:
+		if lParam == 0 {
+			if wParam == 0 {
+				w.applyWebViewHidden(hwnd, true)
+			} else if !w.isIconic(hwnd) {
+				w.applyWebViewHidden(hwnd, false)
+			}
+		}
+	case wmActivate:
+		if wParam&0xffff != waInactive && w.isMinimizedHidden() && !w.isIconic(hwnd) && w.isWindowVisible(hwnd) {
+			w.applyWebViewHidden(hwnd, false)
+		}
+	}
+}
+
+func (w *winWindowCtrl) applyWebViewHidden(hwnd uintptr, hidden bool) {
+	w.mu.Lock()
+	if w.shuttingDown || w.windowHidden == hidden {
+		w.mu.Unlock()
+		return
+	}
+	w.windowHidden = hidden
+	chromium := w.chromium
+	onChange := w.onVisibilityChange
+	w.mu.Unlock()
+
+	if chromium != nil && isChromiumControllerReady(chromium) {
+		if hidden {
+			if err := chromium.Hide(); err != nil {
+				w.mu.Lock()
+				if !w.shuttingDown {
+					w.windowHidden = false
+				}
+				w.mu.Unlock()
+				return
+			}
+		} else {
+			if err := chromium.Show(); err != nil {
+				w.mu.Lock()
+				if !w.shuttingDown {
+					w.windowHidden = true
+				}
+				w.mu.Unlock()
+				return
+			}
+			chromium.Resize()
+		}
+	}
+	if onChange != nil {
+		onChange(hwnd, hidden)
+	}
+}
+
+func (w *winWindowCtrl) isMinimizedHidden() bool {
+	w.mu.Lock()
+	hidden := w.windowHidden
+	w.mu.Unlock()
+	return hidden
 }
 
 func makeSizeLParam(width, height int32) uintptr {
@@ -344,8 +639,12 @@ func (w *winWindowCtrl) scaleWindow(fromScale, toScale float64) {
 
 func (w *winWindowCtrl) cleanup() {
 	w.mu.Lock()
+	w.shuttingDown = true
 	hwnd := w.hwnd
 	w.mu.Unlock()
+	if hwnd != 0 {
+		mainWindowSubclasses.Delete(hwnd)
+	}
 	cleanupWindowsNotifyIcon(hwnd)
 }
 

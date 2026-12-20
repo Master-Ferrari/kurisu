@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -15,7 +16,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const viewMessage = 0x8000 + 71
+const (
+	viewMessage         = 0x8000 + 71
+	viewHostSyncMessage = 0x8000 + 72
+)
 
 var (
 	viewClassName = syscall.StringToUTF16Ptr("AmadeusPluginView")
@@ -50,14 +54,19 @@ type viewRequest struct {
 	result chan error
 }
 type winView struct {
-	closing          bool
-	hwnd, parent     uintptr
-	address          string
-	commands         chan viewRequest
-	ready            chan error
-	done, cancel     chan struct{}
-	controller, core *viewCOM
-	onFailure        func(int32)
+	closing            bool
+	hwnd, parent       uintptr
+	address            string
+	commands           chan viewRequest
+	ready              chan error
+	done, cancel       chan struct{}
+	controller, core   *viewCOM
+	onFailure          func(int32)
+	logicalVisible     bool
+	hostMinimized      bool
+	controllerVisible  bool
+	controllerVisKnown bool
+	parentHidden       atomic.Bool
 }
 
 func viewWndProc(hwnd, msg, wp, lp uintptr) uintptr {
@@ -68,7 +77,28 @@ func viewWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			v.closing = true
 			return 0
 		case 5: // WM_SIZE
+			if v.parent == 0 {
+				if wp == sizeMinimized {
+					_ = v.setHostMinimized(true)
+					return 0
+				}
+				if wp == sizeRestored || wp == sizeMaximized {
+					_ = v.setHostMinimized(false)
+				}
+			}
 			v.resize()
+			return 0
+		case wmActivate:
+			if v.parent == 0 && wp&0xffff != waInactive && v.hostMinimized {
+				iconic, _, _ := procIsIconic.Call(hwnd)
+				if iconic == 0 {
+					_ = v.setHostMinimized(false)
+				}
+			}
+		case viewHostSyncMessage:
+			if v.parent != 0 {
+				_ = v.setHostMinimized(v.parentHidden.Load())
+			}
 			return 0
 		case viewMessage:
 			select {
@@ -93,12 +123,14 @@ func (a *App) openPluginView(key, id, mode, address string) (viewDriver, error) 
 	// Cache the Wails HWND before another top-level window can be discovered.
 	a.winCtrl.mu.Lock()
 	main := a.winCtrl.findHWND()
+	mainHidden := a.winCtrl.windowHidden
 	a.winCtrl.mu.Unlock()
 	if mode == "embedded" {
 		v.parent = main
 		if v.parent == 0 {
 			return nil, errors.New("главное окно не найдено")
 		}
+		v.parentHidden.Store(mainHidden)
 	}
 	go v.loop(key, id)
 	select {
@@ -287,23 +319,70 @@ func (v *winView) run(cmd viewCommand) error {
 	return nil
 }
 
+func (v *winView) syncControllerVisibility(resizeOnShow bool) error {
+	if v.controller == nil {
+		return nil
+	}
+	want := v.logicalVisible && !v.hostMinimized
+	if v.controllerVisKnown && want == v.controllerVisible {
+		return nil
+	}
+	var flag uintptr
+	if want {
+		flag = 1
+	}
+	if err := v.controller.call(4, flag); err != nil { // put_IsVisible
+		return err
+	}
+	v.controllerVisible = want
+	v.controllerVisKnown = true
+	if want && resizeOnShow {
+		_ = v.resize()
+	}
+	return nil
+}
+
+func (v *winView) setHostMinimized(minimized bool) error {
+	if v.hostMinimized == minimized {
+		return nil
+	}
+	v.hostMinimized = minimized
+	return v.syncControllerVisibility(!minimized)
+}
+
 // WebView2 has a visibility flag independent of its host HWND. Both hosts
 // start hidden, so showing the HWND alone can leave the renderer suspended.
 func (v *winView) setVisible(visible bool) error {
+	v.logicalVisible = visible
 	if !visible {
-		viewShow.Call(v.hwnd, 0)       // SW_HIDE
-		return v.controller.call(4, 0) // put_IsVisible(FALSE)
+		viewShow.Call(v.hwnd, 0) // SW_HIDE
+		return v.syncControllerVisibility(false)
 	}
 	show := uintptr(8) // SW_SHOWNA for an embedded pane
 	if v.parent == 0 {
 		show = 5 // SW_SHOW
 	}
 	viewShow.Call(v.hwnd, show)
-	if err := v.controller.call(4, 1); err != nil { // put_IsVisible(TRUE)
+	if err := v.syncControllerVisibility(false); err != nil {
 		viewShow.Call(v.hwnd, 0)
+		v.logicalVisible = false
 		return err
 	}
 	return nil
+}
+
+func setEmbeddedViewsHostHidden(parentHwnd uintptr, hidden bool) {
+	if parentHwnd == 0 {
+		return
+	}
+	viewHosts.Range(func(hwnd, value any) bool {
+		v := value.(*winView)
+		if v.parent == parentHwnd {
+			v.parentHidden.Store(hidden)
+			viewPost.Call(hwnd.(uintptr), viewHostSyncMessage, 0, 0)
+		}
+		return true
+	})
 }
 
 // Only the stable base interfaces of WebView2.h are needed. The generated
@@ -419,6 +498,9 @@ func (v *winView) configure() error {
 	}
 	if err := v.navigate(v.address); err != nil {
 		return err
+	}
+	if v.parent != 0 {
+		v.hostMinimized = v.parentHidden.Load()
 	}
 	return v.setVisible(v.parent == 0)
 }
