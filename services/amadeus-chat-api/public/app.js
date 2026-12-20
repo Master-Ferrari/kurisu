@@ -21,7 +21,7 @@ import {
 } from './modules/composer-attachments.js';
 import { selectedEffort } from './modules/model-selection.js';
 import { layoutSidebarNavigation } from './modules/sidebar-navigation.js';
-import { MIN_WINDOW_WIDTH, PaneLayout } from './modules/pane-layout.js';
+import { MIN_WINDOW_WIDTH, PaneLayout, resolveSidebarDrag } from './modules/pane-layout.js';
 import { deliverPcApproval } from './modules/pc-approval.js';
 import { buildPaneSheet } from './modules/pane-sheet.js';
 import { PaneHistory } from './modules/pane-history.js';
@@ -218,6 +218,7 @@ const sharedState = {
   sidebarCols: Number(loadPref(SIDEBAR_PREF_KEY, '34')) || 34,
   sidebarManuallyCollapsed: loadPref(SIDEBAR_COLLAPSED_KEY, isMobileClient() ? '1' : '0') === '1',
   sidebarCollapsed: false,
+  sidebarDragging: false,
   narrowSidebarOpen: false,
   screen: 'splash', // 'splash' | 'main'
   artifacts: [],
@@ -1155,6 +1156,7 @@ function isNarrowWindow() {
 }
 
 function showFullscreenChatList() {
+  state.sidebarDragging = false;
   state.narrowSidebarOpen = true;
   draw();
 }
@@ -4292,6 +4294,45 @@ function buildMainItems() {
 
   const items = [...buildTitlebarItems()];
 
+  const buildSidebarSplitter = ({ x, hitOnly = false }) => ({
+    id: 'sidebar-splitter',
+    type: 'splitter',
+    x,
+    y: panelTop + 1,
+    height: Math.max(2, panelH - 2),
+    color: PALETTE.dim,
+    hitOnly,
+    onDragStart: () => {
+      state.sidebarDragging = true;
+    },
+    onDrag: (colX) => {
+      const res = resolveSidebarDrag({
+        colX,
+        collapsed: state.sidebarManuallyCollapsed,
+        currentCols: state.sidebarCols,
+        computeDockedWidth: (preferred) => dockedSidebarWidth(preferred),
+      });
+      let changed = false;
+      if (res.sidebarCols !== state.sidebarCols) {
+        state.sidebarCols = res.sidebarCols;
+        savePref(SIDEBAR_PREF_KEY, res.sidebarCols);
+        changed = true;
+      }
+      if (res.collapsed !== state.sidebarManuallyCollapsed) {
+        state.narrowSidebarOpen = false;
+        state.sidebarManuallyCollapsed = res.collapsed;
+        savePref(SIDEBAR_COLLAPSED_KEY, res.collapsed ? '1' : '0');
+        changed = true;
+      }
+      if (changed) draw();
+    },
+    onDragEnd: () => {
+      if (!state.sidebarDragging) return;
+      state.sidebarDragging = false;
+      if (state.sidebarCollapsed) draw();
+    },
+  });
+
   if (collapsed && !narrowSwap) {
     // 1-char vertical strip of '>' — on narrow windows swaps full-screen to dialog list without resizing window
     items.push({
@@ -4308,6 +4349,10 @@ function buildMainItems() {
       label: 'развернуть панель диалогов',
       onActivate: () => isNarrowWindow() ? showFullscreenChatList() : setSidebarCollapsed(false),
     });
+    if (state.sidebarDragging) {
+      // Keep the splitter mounted during an active drag so pulling back right expands the sidebar without releasing.
+      items.push(buildSidebarSplitter({ x: 0, hitOnly: true }));
+    }
   } else {
     // 1. Left Rounded Panel (Sidebar — full-width when in narrow-window swap mode)
     const gsOpen = Boolean(state.globalSearch?.open);
@@ -4572,27 +4617,8 @@ function buildMainItems() {
         },
       });
     } else {
-      // 2. Draggable Vertical Splitter (squeezing below 15 cols collapses sidebar into '>' strip)
-      items.push({
-        id: 'sidebar-splitter',
-        type: 'splitter',
-        x: splitterX,
-        y: panelTop + 1,
-        height: Math.max(2, panelH - 2),
-        color: PALETTE.dim,
-        onDrag: (colX) => {
-          if (colX < 15) {
-            setSidebarCollapsed(true);
-            return;
-          }
-          const next = dockedSidebarWidth(colX);
-          if (next !== state.sidebarCols) {
-            state.sidebarCols = next;
-            savePref(SIDEBAR_PREF_KEY, next);
-            draw();
-          }
-        },
-      });
+      // 2. Draggable Vertical Splitter (squeezing below 15 cols collapses sidebar; pulling back right re-expands it)
+      items.push(buildSidebarSplitter({ x: splitterX }));
     }
   }
 
@@ -5668,6 +5694,7 @@ async function logoutApp() {
   state.streamingStatus = '';
   state.rightView = 'chat';
   state.modal = null;
+  state.sidebarDragging = false;
   state.screen = 'splash';
   showNotice('вы вышли из аккаунта');
 }

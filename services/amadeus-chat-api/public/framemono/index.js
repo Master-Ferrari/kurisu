@@ -2232,6 +2232,7 @@ export class FrameMono {
       for (const [id, entry] of this.nodes) {
         if (!ids.has(id)) {
           nodesMutated = true;
+          if (entry.dragging) entry.dragging = false;
           entry.view?.dispose();
           entry.caretMirror?.remove();
           entry.ink?.remove();
@@ -2720,6 +2721,7 @@ export class FrameMono {
         entry.dragging = true;
         entry.grabOffset = pointerCell(e) - entry.item[entry.item.axis || 'x'];
         if (e.isTrusted) el.setPointerCapture(e.pointerId);
+        entry.item.onDragStart?.();
         this.paint();
       });
       el.addEventListener('pointermove', (e) => {
@@ -2729,6 +2731,7 @@ export class FrameMono {
       const stop = () => {
         if (!entry.dragging) return;
         entry.dragging = false;
+        entry.item.onDragEnd?.();
         this.paint();
       };
       el.addEventListener('pointerup', stop);

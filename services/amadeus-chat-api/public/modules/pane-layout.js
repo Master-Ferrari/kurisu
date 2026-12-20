@@ -2,6 +2,22 @@ export const MIN_WINDOW_WIDTH = 420;
 const MIN_DOCKED_WIDTH = 620;
 const MIN_PANE_ROWS = 20;
 const MIN_SIDEBAR_COLS = 21;
+export const SIDEBAR_COLLAPSE_COL = 15;
+export const SIDEBAR_EXPAND_COL = 16;
+
+export function resolveSidebarDrag({ colX, collapsed, currentCols, computeDockedWidth }) {
+  if (colX < SIDEBAR_COLLAPSE_COL) {
+    return { collapsed: true, sidebarCols: currentCols };
+  }
+  if (collapsed && colX < SIDEBAR_EXPAND_COL) {
+    return { collapsed: true, sidebarCols: currentCols };
+  }
+  const next = computeDockedWidth(colX);
+  if (!next) {
+    return { collapsed: true, sidebarCols: currentCols };
+  }
+  return { collapsed: false, sidebarCols: next };
+}
 
 function minPaneCols(cellWidth) {
   // One cell at the edge opens the collapsed sidebar.
