@@ -13,6 +13,10 @@ export const HELP_ITEMS = Object.freeze([
     text: 'в .exe Amadeus вшиты токены под ваш акк. имейте ввиду',
   }),
   Object.freeze({
+    id: 22,
+    text: 'ctrl+enter "отправляет сейчас". alt+вверх/вниз переносит строки.',
+  }),
+  Object.freeze({
     id: 21,
     text: 'плагины офигенные',
   }),
