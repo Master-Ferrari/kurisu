@@ -2,7 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { hub } from "../hub.mjs";
-import { publicOrigin } from "../public-origin.mjs";
+import {
+  isLanEnabled,
+  isLanNodesEnabled,
+  isPrivateOrLocalHost,
+  isValidDomain,
+  lanOrigin,
+  normalizeLanAddress,
+  publicOrigin,
+} from "../public-origin.mjs";
 import {
   readJsonBody,
   resolveAccessRequest,
@@ -12,8 +20,8 @@ import {
   updateAccessRequestAdminMessages,
 } from "./helpers.mjs";
 
-const DOMAIN_RE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$/;
 const BOT_TOKEN_RE = /^[0-9]{5,15}:[A-Za-z0-9_-]{20,}$/;
+const MAX_DOMAINS = 20;
 
 function maskBotToken(token) {
   const s = String(token || "").trim();
@@ -31,6 +39,42 @@ function corePaths() {
   };
 }
 
+function isRfc1918ClassB172(addr) {
+  const m = /^172\.(\d+)\.\d+\.\d+$/.exec(addr);
+  if (!m) return false;
+  const b = Number(m[1]);
+  return b >= 16 && b <= 31;
+}
+
+function detectLanIps() {
+  const out = [];
+  const seen = new Set();
+  const hostLanIp = String(process.env.AMADEUS_HOST_LAN_IP || "").trim();
+  const hasHostLanIp = Boolean(hostLanIp && isPrivateOrLocalHost(hostLanIp));
+  if (hasHostLanIp) {
+    seen.add(hostLanIp);
+    out.push(hostLanIp);
+  }
+  const coreOnly = process.env.AMADEUS_CORE_ONLY === "1";
+  const ifaces = os.networkInterfaces();
+  for (const entries of Object.values(ifaces || {})) {
+    if (!Array.isArray(entries)) continue;
+    for (const info of entries) {
+      if (!info || info.internal) continue;
+      if (info.family !== "IPv4" && info.family !== 4) continue;
+      const addr = String(info.address || "").trim();
+      if (!addr || addr.startsWith("127.") || addr.startsWith("169.254.")) continue;
+      if (!isPrivateOrLocalHost(addr)) continue;
+      if (coreOnly && !hasHostLanIp && isRfc1918ClassB172(addr)) continue;
+      if (!seen.has(addr)) {
+        seen.add(addr);
+        out.push(addr);
+      }
+    }
+  }
+  return out;
+}
+
 function readCoreSettings(botTokenEnv) {
   const supported = process.env.AMADEUS_CORE_ONLY === "1";
   const { settingsPath, tokenPath } = corePaths();
@@ -38,10 +82,80 @@ function readCoreSettings(botTokenEnv) {
   if (supported && fs.existsSync(settingsPath)) {
     try { saved = JSON.parse(fs.readFileSync(settingsPath, "utf8")) || {}; } catch {}
   }
-  let rawDomain = String(saved.domain || "").trim().toLowerCase();
-  if (!rawDomain) {
-    try { rawDomain = new URL(publicOrigin()).hostname.toLowerCase(); } catch { rawDomain = ""; }
+
+  const domains = [];
+  const seenDomains = new Set();
+  const pushDomain = (raw) => {
+    const d = String(raw || "").trim().toLowerCase();
+    if (!d || !isValidDomain(d) || seenDomains.has(d)) return;
+    seenDomains.add(d);
+    domains.push(d);
+  };
+
+  if (Array.isArray(saved.domains)) {
+    for (const item of saved.domains) pushDomain(item);
+  } else if (typeof saved.domain === "string" && saved.domain.trim()) {
+    pushDomain(saved.domain);
+  } else {
+    const pubRaw = String(process.env.AMADEUS_PUBLIC_URL || "").trim();
+    if (pubRaw) {
+      try {
+        const u = new URL(pubRaw);
+        if (u.protocol === "https:" && !u.port) pushDomain(u.hostname);
+      } catch {}
+    } else if (!supported) {
+      try {
+        const u = new URL(publicOrigin());
+        if (u.protocol === "https:" && !u.port) pushDomain(u.hostname);
+      } catch {}
+    }
+    const extra = String(process.env.AMADEUS_EXTRA_ORIGINS || "");
+    for (const part of extra.split(",")) {
+      const item = part.trim();
+      if (!item) continue;
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(item)) {
+        try {
+          const u = new URL(item);
+          if (u.protocol === "https:" && !u.port) pushDomain(u.hostname);
+        } catch {}
+      } else {
+        pushDomain(item);
+      }
+    }
   }
+
+  const listenPort = Number(process.env.AMADEUS_LISTEN_PORT) || 24881;
+  const lanEnabled = typeof saved.lanEnabled === "boolean" ? saved.lanEnabled : isLanEnabled();
+  let lanAddress = "";
+  if (typeof saved.lanAddress === "string") {
+    const rawLan = saved.lanAddress.trim();
+    if (rawLan) {
+      try { lanAddress = normalizeLanAddress(rawLan, { defaultPort: listenPort }); } catch { lanAddress = ""; }
+    }
+  } else {
+    lanAddress = lanOrigin();
+  }
+  const lanNodes = lanEnabled
+    ? (typeof saved.lanNodes === "boolean" ? saved.lanNodes : isLanNodesEnabled())
+    : false;
+  const detectedLanIps = detectLanIps();
+
+  const addresses = domains.map((d, i) => ({
+    kind: "https",
+    origin: `https://${d}`,
+    primary: i === 0,
+  }));
+  if (lanEnabled) {
+    const activeLan =
+      lanAddress ||
+      (detectedLanIps[0] ? `http://${detectedLanIps[0]}:${listenPort}` : `http://localhost:${listenPort}`);
+    addresses.push({
+      kind: "lan",
+      origin: activeLan,
+      primary: domains.length === 0,
+    });
+  }
+
   const poll = typeof saved.poll === "boolean" ? saved.poll : process.env.AMADEUS_TG_POLLER === "1";
   let token = String(botTokenEnv || "").trim();
   if (supported && fs.existsSync(tokenPath)) {
@@ -49,7 +163,14 @@ function readCoreSettings(botTokenEnv) {
   }
   return {
     supported,
-    domain: rawDomain,
+    domains,
+    domain: domains[0] || "",
+    lanEnabled,
+    lanAddress,
+    lanNodes,
+    listenPort,
+    detectedLanIps,
+    addresses,
     adminId: String(process.env.AMADEUS_ADMIN_ID || ""),
     poll,
     botConfigured: Boolean(token),
@@ -273,22 +394,103 @@ export async function handleAdminRoutes({
         sendJson(res, 415, { error: "expected json" });
         return true;
       }
-      const body = (await readJsonBody(req, 4096)) || {};
+      const body = (await readJsonBody(req, 8192)) || {};
       const current = readCoreSettings(botToken);
       const { settingsPath, tokenPath } = corePaths();
-      let nextDomain = current.domain;
+      let nextDomains = [...current.domains];
+      let nextLanEnabled = current.lanEnabled;
+      let nextLanAddress = current.lanAddress;
+      let nextLanNodes = current.lanNodes;
       let nextPoll = current.poll;
       let changed = false;
 
-      if (body.domain !== undefined) {
-        const d = String(body.domain || "").trim().toLowerCase();
-        if (d.length > 253 || !DOMAIN_RE.test(d)) {
-          sendJson(res, 400, { error: "неверный домен core (укажи только хост, например core.example.org)" });
+      if (body.domains !== undefined) {
+        if (!Array.isArray(body.domains)) {
+          sendJson(res, 400, { error: "неверный список доменов core" });
           return true;
         }
-        if (d !== current.domain) changed = true;
-        nextDomain = d;
+        const parsed = [];
+        const seen = new Set();
+        for (const item of body.domains) {
+          if (typeof item !== "string") {
+            sendJson(res, 400, { error: "неверный домен core · укажи только хост, например core.example.org" });
+            return true;
+          }
+          const d = item.trim().toLowerCase();
+          if (!d) continue;
+          if (!isValidDomain(d)) {
+            sendJson(res, 400, { error: `неверный домен core: ${d} · укажи только хост, например core.example.org` });
+            return true;
+          }
+          if (!seen.has(d)) {
+            seen.add(d);
+            parsed.push(d);
+          }
+        }
+        if (parsed.length > MAX_DOMAINS) {
+          sendJson(res, 400, { error: `слишком много доменов core · максимум ${MAX_DOMAINS}` });
+          return true;
+        }
+        if (JSON.stringify(parsed) !== JSON.stringify(current.domains)) changed = true;
+        nextDomains = parsed;
+      } else if (body.domain !== undefined) {
+        const d = String(body.domain || "").trim().toLowerCase();
+        if (d) {
+          if (!isValidDomain(d)) {
+            sendJson(res, 400, { error: "неверный домен core · укажи только хост, например core.example.org" });
+            return true;
+          }
+          nextDomains = [d];
+        } else {
+          nextDomains = [];
+        }
+        if (JSON.stringify(nextDomains) !== JSON.stringify(current.domains)) changed = true;
       }
+
+      if (body.lanEnabled !== undefined) {
+        if (typeof body.lanEnabled !== "boolean") {
+          sendJson(res, 400, { error: "invalid lanEnabled value" });
+          return true;
+        }
+        if (body.lanEnabled !== current.lanEnabled) changed = true;
+        nextLanEnabled = body.lanEnabled;
+      }
+
+      if (body.lanAddress !== undefined) {
+        if (typeof body.lanAddress !== "string") {
+          sendJson(res, 400, { error: "invalid lanAddress value" });
+          return true;
+        }
+        const rawLan = body.lanAddress.trim();
+        let normLan = "";
+        if (rawLan) {
+          try {
+            normLan = normalizeLanAddress(rawLan, { defaultPort: current.listenPort });
+          } catch {
+            sendJson(res, 400, {
+              error: "неверный локальный адрес · разрешены только локальные и приватные адреса, например http://192.168.1.50:24881",
+            });
+            return true;
+          }
+        }
+        if (normLan !== current.lanAddress) changed = true;
+        nextLanAddress = normLan;
+      }
+
+      if (body.lanNodes !== undefined) {
+        if (typeof body.lanNodes !== "boolean") {
+          sendJson(res, 400, { error: "invalid lanNodes value" });
+          return true;
+        }
+        if (body.lanNodes !== current.lanNodes) changed = true;
+        nextLanNodes = body.lanNodes;
+      }
+
+      if (!nextLanEnabled && nextLanNodes) {
+        nextLanNodes = false;
+        if (current.lanNodes) changed = true;
+      }
+
       if (body.poll !== undefined) {
         if (typeof body.poll !== "boolean") {
           sendJson(res, 400, { error: "invalid poll value" });
@@ -297,12 +499,18 @@ export async function handleAdminRoutes({
         if (body.poll !== current.poll) changed = true;
         nextPoll = body.poll;
       }
+
+      if (nextDomains.length === 0 && !nextLanEnabled) {
+        sendJson(res, 400, { error: "нужен хотя бы один домен или включённый локальный доступ" });
+        return true;
+      }
+
       let tokenChanged = false;
       if (body.botToken !== undefined) {
         const tok = String(body.botToken || "").trim();
         if (tok) {
           if (!BOT_TOKEN_RE.test(tok)) {
-            sendJson(res, 400, { error: "неверный формат токена бота (<digits>:<secret>)" });
+            sendJson(res, 400, { error: "неверный формат токена бота · формат <digits>:<secret>" });
             return true;
           }
           fs.mkdirSync(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
@@ -314,7 +522,18 @@ export async function handleAdminRoutes({
       }
 
       fs.mkdirSync(path.dirname(settingsPath), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(settingsPath + ".tmp", JSON.stringify({ domain: nextDomain, poll: nextPoll }), { mode: 0o600 });
+      fs.writeFileSync(
+        settingsPath + ".tmp",
+        JSON.stringify({
+          domains: nextDomains,
+          domain: nextDomains[0] || "",
+          lanEnabled: nextLanEnabled,
+          lanAddress: nextLanAddress,
+          lanNodes: nextLanNodes,
+          poll: nextPoll,
+        }),
+        { mode: 0o600 }
+      );
       fs.renameSync(settingsPath + ".tmp", settingsPath);
 
       let restart = null;
@@ -341,35 +560,84 @@ export async function handleAdminRoutes({
         sendJson(res, 415, { error: "expected json" });
         return true;
       }
-      const body = (await readJsonBody(req, 1024)) || {};
+      const body = (await readJsonBody(req, 4096)) || {};
       const current = readCoreSettings(botToken);
-      const domain = String(body.domain || current.domain || "").trim().toLowerCase();
-      if (!domain || domain.length > 253 || !DOMAIN_RE.test(domain)) {
-        sendJson(res, 400, { error: "неверный домен core" });
+      let list = [];
+      if (body.domains !== undefined) {
+        if (!Array.isArray(body.domains)) {
+          sendJson(res, 400, { error: "неверный список доменов core" });
+          return true;
+        }
+        const seen = new Set();
+        for (const item of body.domains) {
+          if (typeof item !== "string") {
+            sendJson(res, 400, { error: "неверный домен core" });
+            return true;
+          }
+          const d = item.trim().toLowerCase();
+          if (!d) continue;
+          if (!isValidDomain(d)) {
+            sendJson(res, 400, { error: `неверный домен core: ${d}` });
+            return true;
+          }
+          if (!seen.has(d)) {
+            seen.add(d);
+            list.push(d);
+          }
+        }
+        if (list.length > MAX_DOMAINS) {
+          sendJson(res, 400, { error: `слишком много доменов core · максимум ${MAX_DOMAINS}` });
+          return true;
+        }
+      } else if (body.domain !== undefined) {
+        const d = String(body.domain || "").trim().toLowerCase();
+        if (!d || !isValidDomain(d)) {
+          sendJson(res, 400, { error: "неверный домен core" });
+          return true;
+        }
+        list = [d];
+      } else {
+        list = [...current.domains];
+      }
+      if (!list.length) {
+        sendJson(res, 400, { error: "нет доменов для проверки" });
         return true;
       }
-      try {
-        const resp = await fetchImpl(`https://${domain}/app/`, {
-          method: "GET",
-          redirect: "manual",
-          signal: AbortSignal.timeout(5000),
-        });
-        sendJson(res, 200, {
-          ok: true,
-          domain,
-          reachable: resp.status >= 200 && resp.status < 400,
-          status: resp.status,
-          error: "",
-        });
-      } catch (err) {
-        sendJson(res, 200, {
-          ok: true,
-          domain,
-          reachable: false,
-          status: 0,
-          error: err?.cause?.code || err?.name || "unreachable",
-        });
-      }
+      const results = await Promise.all(
+        list.map(async (domain) => {
+          try {
+            const resp = await fetchImpl(`https://${domain}/app/`, {
+              method: "GET",
+              redirect: "manual",
+              signal: AbortSignal.timeout(5000),
+            });
+            const status = resp.status;
+            resp.body?.cancel?.().catch(() => {});
+            return {
+              domain,
+              reachable: status >= 200 && status < 400,
+              status,
+              error: "",
+            };
+          } catch (err) {
+            return {
+              domain,
+              reachable: false,
+              status: 0,
+              error: err?.cause?.code || err?.name || "unreachable",
+            };
+          }
+        })
+      );
+      const first = results[0];
+      sendJson(res, 200, {
+        ok: true,
+        domain: first.domain,
+        reachable: first.reachable,
+        status: first.status,
+        error: first.error,
+        results,
+      });
       return true;
     }
     if (req.method === "POST" && pathname === "/admin/api/core/restart") {
@@ -403,7 +671,17 @@ export async function handleAdminRoutes({
         sendJson(res, 415, { error: "нужен json" });
         return true;
       }
-      sendJson(res, 200, nodes.enrollment.admin((await readJsonBody(req, 2048)) || {}));
+      const body = (await readJsonBody(req, 2048)) || {};
+      sendJson(
+        res,
+        200,
+        nodes.enrollment.admin({
+          owner: body.owner,
+          action: body.action,
+          id: body.id,
+          ...(body.origin !== undefined ? { origin: body.origin } : {}),
+        })
+      );
       return true;
     }
     if (req.method === "GET" && pathname === "/admin/api/users") {

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import net from 'node:net';
 import { randomBytes, randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { appendFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -98,6 +99,292 @@ function parseCookies(header) {
   return out;
 }
 
+const SINGLE_LABEL_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const LOCAL_SUFFIX_RE = /\.(?:local|lan|home\.arpa|internal|localhost)$/;
+const IPV4_RE = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/;
+const IPV4_MAPPED_HEX_RE = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/;
+const IPV4_MAPPED_DOT_RE = /^::ffff:(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/;
+
+function isPrivateIPv4Octets(a, b, c, d) {
+  if ([a, b, c, d].some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 10) return true; // 10.0.0.0/8 RFC1918
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC1918
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC1918
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT / Tailscale
+  return false;
+}
+
+export function isUnspecifiedHost(rawHost) {
+  let h = String(rawHost || '').trim().toLowerCase();
+  if (!h) return false;
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  if (h === '0.0.0.0' || h === '::' || h === '::ffff:0:0' || h === '::ffff:0.0.0.0') return true;
+  if (net.isIPv6(h)) {
+    const mappedHex = IPV4_MAPPED_HEX_RE.exec(h);
+    if (mappedHex) {
+      return parseInt(mappedHex[1], 16) === 0 && parseInt(mappedHex[2], 16) === 0;
+    }
+    const mappedDot = IPV4_MAPPED_DOT_RE.exec(h);
+    if (mappedDot) {
+      return Number(mappedDot[1]) === 0 && Number(mappedDot[2]) === 0 && Number(mappedDot[3]) === 0 && Number(mappedDot[4]) === 0;
+    }
+    if (/^[0:]+$/.test(h)) return true;
+  }
+  return false;
+}
+
+export function isPrivateOrLocalHost(rawHost) {
+  let h = String(rawHost || '').trim().toLowerCase();
+  if (!h) return false;
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  if (!h || /[\s/?#@%]/.test(h)) return false;
+  if (isUnspecifiedHost(h)) return false;
+
+  if (h === 'localhost') return true;
+
+  const v4 = IPV4_RE.exec(h);
+  if (v4) {
+    return isPrivateIPv4Octets(Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4]));
+  }
+
+  if (h.includes(':')) {
+    if (!net.isIPv6(h)) return false;
+    if (h === '::1' || h === '0:0:0:0:0:0:0:1') return true;
+    const mappedHex = IPV4_MAPPED_HEX_RE.exec(h);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      return isPrivateIPv4Octets((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff);
+    }
+    const mappedDot = IPV4_MAPPED_DOT_RE.exec(h);
+    if (mappedDot) {
+      return isPrivateIPv4Octets(
+        Number(mappedDot[1]),
+        Number(mappedDot[2]),
+        Number(mappedDot[3]),
+        Number(mappedDot[4])
+      );
+    }
+    const first = h.split(':')[0];
+    if (first && /^[0-9a-f]{1,4}$/.test(first)) {
+      const n = parseInt(first, 16);
+      if (n >= 0xfc00 && n <= 0xfdff) return true; // fc00::/7 ULA
+      if (n >= 0xfe80 && n <= 0xfebf) return true; // fe80::/10 link-local
+    }
+    return false;
+  }
+
+  if (LOCAL_SUFFIX_RE.test(h)) {
+    const labels = h.split('.');
+    return labels.every((lbl) => SINGLE_LABEL_HOST_RE.test(lbl));
+  }
+
+  if (!h.includes('.') && SINGLE_LABEL_HOST_RE.test(h) && !/^\d+$/.test(h) && !/^0x[0-9a-f]+$/.test(h)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isLoopbackRemote(req) {
+  const addr = String(req?.socket?.remoteAddress || '').trim().toLowerCase();
+  if (!addr) return false;
+  if (addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1') return true;
+  if (addr.startsWith('127.')) {
+    const m = IPV4_RE.exec(addr);
+    if (m && [m[1], m[2], m[3], m[4]].every((x) => Number(x) <= 255)) return true;
+  }
+  if (addr.startsWith('::ffff:127.')) {
+    const m = IPV4_MAPPED_DOT_RE.exec(addr);
+    if (m && [m[1], m[2], m[3], m[4]].every((x) => Number(x) <= 255)) return true;
+  }
+  return false;
+}
+
+function normalizeRemoteIp(rawAddr) {
+  let addr = String(rawAddr || '').trim().toLowerCase();
+  if (!addr) return '';
+  if (addr.startsWith('[') && addr.endsWith(']')) addr = addr.slice(1, -1);
+  if (addr.startsWith('::ffff:')) {
+    const rest = addr.slice('::ffff:'.length);
+    if (IPV4_RE.test(rest)) return rest;
+  }
+  return addr;
+}
+
+export function isTrustedProxyRequest(req, env = process.env) {
+  if (env.AMADEUS_CORE_ONLY !== '1') return true;
+  if (req?.socket?.encrypted) return true;
+  const proxyToken = String(env.AMADEUS_PROXY_TOKEN || '');
+  const rawProvided = req?.headers?.['x-amadeus-proxy-token'];
+  if (proxyToken) {
+    if (typeof rawProvided === 'string' && rawProvided.length > 0) {
+      return timingSafeEqual(digest(rawProvided), digest(proxyToken));
+    }
+    if (Array.isArray(rawProvided)) return false;
+  }
+  if (isLoopbackRemote(req)) return true;
+  const remote = normalizeRemoteIp(req?.socket?.remoteAddress);
+  const trustedRaw = String(env.AMADEUS_TRUSTED_PROXIES || '').trim();
+  if (trustedRaw) {
+    if (remote) {
+      for (const part of trustedRaw.split(',')) {
+        const ip = normalizeRemoteIp(part);
+        if (ip && ip === remote) return true;
+      }
+    }
+    return false;
+  }
+  // In external reverse proxy / tunnel mode (proxy=0), Docker forwards host loopback
+  // connections into the container via the bridge gateway IP (e.g. 172.17.0.1 / 192.168.65.1).
+  if (String(env.AMADEUS_PROXY_MODE || '').toLowerCase() === 'external' && remote && isPrivateOrLocalHost(remote)) {
+    return true;
+  }
+  return false;
+}
+
+export function isCoreLanEnabled(env = process.env) {
+  return env.AMADEUS_CORE_ONLY === '1' && env.AMADEUS_LAN_ENABLED !== '0';
+}
+
+export function isHttpsRequest(req, env = process.env) {
+  if (req?.socket?.encrypted) return true;
+  if (!isTrustedProxyRequest(req, env)) return false;
+  const xfpRaw = req?.headers?.['x-forwarded-proto'];
+  const xfpStr = Array.isArray(xfpRaw) ? xfpRaw.join(',') : String(xfpRaw || '');
+  const xfpParts = xfpStr.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (xfpParts.length > 0 && xfpParts.at(-1) === 'https') return true;
+  const cfvRaw = req?.headers?.['cf-visitor'];
+  if (typeof cfvRaw === 'string' && cfvRaw.trim()) {
+    try {
+      const parsed = JSON.parse(cfvRaw);
+      if (parsed && typeof parsed === 'object' && String(parsed.scheme || '').toLowerCase() === 'https') {
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
+export function cookieSecureAttr(req, env = process.env) {
+  if (isCoreLanEnabled(env) && req && !isHttpsRequest(req, env)) return '';
+  return '; Secure';
+}
+
+function extractRequestHost(rawHostHeader) {
+  const raw = String(rawHostHeader || '').trim().toLowerCase();
+  if (!raw) return '';
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']');
+    if (end <= 1) return '';
+    const rest = raw.slice(end + 1);
+    if (rest && !/^:\d+$/.test(rest)) return '';
+    return raw.slice(1, end);
+  }
+  const colon = raw.indexOf(':');
+  if (colon >= 0) {
+    const rest = raw.slice(colon + 1);
+    if (!/^\d+$/.test(rest)) return '';
+    return raw.slice(0, colon);
+  }
+  return raw;
+}
+
+function parseHostEntry(raw, { allowLocalHttp = false, defaultScheme = 'https', requirePrivate = false } = {}) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
+  const candidate = hasScheme ? text : `${defaultScheme}://${text}`;
+  try {
+    const u = new URL(candidate);
+    if (u.username || u.password || u.href !== u.origin + '/') return '';
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    let hostname = u.hostname.toLowerCase();
+    if (hostname.startsWith('[') && hostname.endsWith(']')) hostname = hostname.slice(1, -1);
+    if (!hostname || isUnspecifiedHost(hostname)) return '';
+    if (requirePrivate && !isPrivateOrLocalHost(hostname)) return '';
+    if (u.protocol === 'http:' && !(allowLocalHttp && isPrivateOrLocalHost(hostname))) {
+      return '';
+    }
+    return hostname;
+  } catch {
+    return '';
+  }
+}
+
+function parsePublicOrigin(env = process.env) {
+  const raw = String(env.AMADEUS_PUBLIC_URL || '').trim();
+  if (raw) {
+    try {
+      const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+      const u = new URL(candidate);
+      let hostname = u.hostname.toLowerCase();
+      if (hostname.startsWith('[') && hostname.endsWith(']')) hostname = hostname.slice(1, -1);
+      if ((u.protocol === 'https:' || u.protocol === 'http:') && hostname && !isUnspecifiedHost(hostname)) return u;
+    } catch {}
+  }
+  return new URL('https://amadeus.master-ferrari.com');
+}
+
+export function getAllowedPublicHosts(env = process.env) {
+  const lanEnabled = isCoreLanEnabled(env);
+  const hosts = new Set();
+  const addEntry = (raw, opts) => {
+    const h = parseHostEntry(raw, opts);
+    if (h) hosts.add(h);
+  };
+
+  const primaryRaw = String(env.AMADEUS_PUBLIC_URL || '').trim() || 'https://amadeus.master-ferrari.com';
+  addEntry(primaryRaw, { allowLocalHttp: lanEnabled, defaultScheme: 'https' });
+
+  const extraRaw = String(env.AMADEUS_EXTRA_ORIGINS || '');
+  for (const part of extraRaw.split(',')) {
+    const item = part.trim();
+    if (!item) continue;
+    addEntry(item, { allowLocalHttp: lanEnabled, defaultScheme: 'https' });
+  }
+
+  if (lanEnabled) {
+    const lanRaw = String(env.AMADEUS_LAN_ORIGIN || '').trim();
+    if (lanRaw) {
+      addEntry(lanRaw, { allowLocalHttp: true, defaultScheme: 'http', requirePrivate: true });
+    }
+  }
+
+  return hosts;
+}
+
+export function isAllowedPublicHost(host, env = process.env) {
+  let h = String(host || '').trim().toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  if (!h) return false;
+  if (getAllowedPublicHosts(env).has(h)) return true;
+  if (isCoreLanEnabled(env) && isPrivateOrLocalHost(h)) return true;
+  return false;
+}
+
+function getAdminHosts(env = process.env) {
+  const raw = String(env.AMADEUS_ADMIN_HOST || '').trim();
+  if (!raw) return null;
+  const hosts = new Set();
+  for (const part of raw.split(',')) {
+    const item = part.trim();
+    if (!item) continue;
+    const h = parseHostEntry(item, { allowLocalHttp: true, defaultScheme: 'https' });
+    if (h) hosts.add(h);
+  }
+  return hosts;
+}
+
+function isAdminRequestHost(host, env = process.env) {
+  if (!host) return false;
+  const adminHosts = getAdminHosts(env);
+  if (adminHosts) return adminHosts.has(host);
+  return !env.AMADEUS_PUBLIC_URL && host.startsWith('kurisu-admin.');
+}
+
 export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowedUsers, chatApiKey = '', chatApiPort = 24785, chatApiRetryAttempts = 16, chatApiRetryDelayMs = 350}) {
   if (typeof adminKey !== 'string' || adminKey.length < 32) throw new Error('A private control key of at least 32 characters is required');
   const sessions=deviceSessions(dataDir,clock,allowedUsers),{devices}=sessions;
@@ -133,30 +420,16 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     return owner;
   }
 
-  function isHttpsRequest(req) {
-    if (req?.socket?.encrypted) return true;
-    const xfp = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-    if (xfp === 'https') return true;
-    const cfv = String(req?.headers?.['cf-visitor'] || '');
-    if (cfv.includes('"https"')) return true;
-    return false;
-  }
-
-  function adminCookieSecureAttr(req) {
-    if (process.env.AMADEUS_CORE_ONLY === '1' && req && !isHttpsRequest(req)) return '';
-    return '; Secure';
-  }
-
-  function makeAppCookieHeader(owner) {
+  function makeAppCookieHeader(owner, req = null) {
     const expSec = Math.floor(clock() / 1000) + 30 * 24 * 3600;
     const sig = signAppCookie(owner, expSec);
-    return `amadeus_app=${owner}.${expSec}.${sig}; Path=/app; HttpOnly; Secure; SameSite=Strict; Max-Age=${30 * 24 * 3600}`;
+    return `amadeus_app=${owner}.${expSec}.${sig}; Path=/app; HttpOnly${cookieSecureAttr(req)}; SameSite=Strict; Max-Age=${30 * 24 * 3600}`;
   }
 
   function makeAdminCookieHeader(owner, req = null) {
     const expSec = Math.floor(clock() / 1000) + 7 * 24 * 3600;
     const sig = signAppCookie(owner, expSec);
-    return `amadeus_admin=${owner}.${expSec}.${sig}; Path=/; HttpOnly${adminCookieSecureAttr(req)}; SameSite=Lax; Max-Age=${7 * 24 * 3600}`;
+    return `amadeus_admin=${owner}.${expSec}.${sig}; Path=/; HttpOnly${cookieSecureAttr(req)}; SameSite=Lax; Max-Age=${7 * 24 * 3600}`;
   }
 
   function verifySignedCookieValue(raw) {
@@ -171,14 +444,14 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     return owner;
   }
 
-  function makePageCookieHeader(owner) {
+  function makePageCookieHeader(owner, req = null) {
     const expSec = Math.floor(clock() / 1000) + 30 * 24 * 3600;
     const sig = signPageCookie(owner, expSec);
-    return `amadeus_page=${owner}.${expSec}.${sig}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${30 * 24 * 3600}`;
+    return `amadeus_page=${owner}.${expSec}.${sig}; Path=/; HttpOnly${cookieSecureAttr(req)}; SameSite=Lax; Max-Age=${30 * 24 * 3600}`;
   }
 
-  function clearPageCookieHeader() {
-    return 'amadeus_page=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0';
+  function clearPageCookieHeader(req = null) {
+    return `amadeus_page=; Path=/; HttpOnly${cookieSecureAttr(req)}; SameSite=Lax; Max-Age=0`;
   }
 
   function verifyPageCookie(req) {
@@ -293,7 +566,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     const headers = {};
     for (const [k, v] of Object.entries(req.headers)) {
       const kl = k.toLowerCase();
-      if (['host', 'connection', 'x-amadeus-owner', 'x-amadeus-page-user', 'x-amadeus-internal-key', 'cookie'].includes(kl)) continue;
+      if (['host', 'connection', 'x-amadeus-owner', 'x-amadeus-page-user', 'x-amadeus-internal-key', 'x-amadeus-proxy-token', 'cookie'].includes(kl)) continue;
       headers[kl] = v;
     }
     headers['x-amadeus-internal-key'] = chatApiKey;
@@ -454,9 +727,27 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     const rawUrl = req.url || '/';
     const urlPath = rawUrl.split('?')[0];
     const queryStr = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : '';
-    const host = String(req.headers.host || '').toLowerCase().split(':')[0];
-    const origin = new URL(process.env.AMADEUS_PUBLIC_URL || 'https://amadeus.master-ferrari.com');
-    const isAdminHost = process.env.AMADEUS_PUBLIC_URL ? host === process.env.AMADEUS_ADMIN_HOST : host.startsWith('kurisu-admin.');
+    const host = extractRequestHost(req.headers.host);
+    const origin = parsePublicOrigin();
+    const isAdminHost = isAdminRequestHost(host);
+
+    if (process.env.AMADEUS_CORE_ONLY === '1' && process.env.AMADEUS_LAN_ENABLED === '0' && !isHttpsRequest(req)) {
+      const isLoopbackHealthcheck =
+        (req.method === 'GET' || req.method === 'HEAD') &&
+        (urlPath === '/app' || urlPath === '/app/') &&
+        isLoopbackRemote(req);
+      if (!isLoopbackHealthcheck) {
+        res.writeHead(403, {'Content-Type':'application/json','Cache-Control':'no-store'})
+          .end(JSON.stringify({ error: 'локальный http-доступ отключён в настройках core' }));
+        return;
+      }
+    }
+
+    if (urlPath.startsWith('/app/node/v4/') && process.env.AMADEUS_CORE_ONLY === '1' && process.env.AMADEUS_LAN_NODES === '0' && !isHttpsRequest(req)) {
+      res.writeHead(403, {'Content-Type':'application/json','Cache-Control':'no-store'})
+        .end(JSON.stringify({ error: 'подключение нод по http отключено в настройках core' }));
+      return;
+    }
 
     if (!isAdminHost && req.method === 'POST' && ['/app/node/v4/pair', '/app/node/v4/connect', '/app/node/v4/data'].includes(rawUrl)) {
       return proxyToChatApi(req, res, null);
@@ -529,7 +820,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': `amadeus_admin=; Path=/; HttpOnly${adminCookieSecureAttr(req)}; SameSite=Lax; Max-Age=0`,
+            'Set-Cookie': `amadeus_admin=; Path=/; HttpOnly${cookieSecureAttr(req)}; SameSite=Lax; Max-Age=0`,
           }).end(JSON.stringify({ ok: true }));
           return;
         }
@@ -587,19 +878,20 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': makeAppCookieHeader(owner),
+            'Set-Cookie': makeAppCookieHeader(owner, req),
           }).end(JSON.stringify({ ok: true, owner }));
           return;
         }
         if (urlPath === '/app/logout' && req.method === 'POST') {
+          const sec = cookieSecureAttr(req);
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
             'Set-Cookie': [
-              'amadeus_app=; Path=/app; HttpOnly; Secure; SameSite=Strict; Max-Age=0',
-              'amadeus_controller=; Path=/app/api/console; HttpOnly; Secure; SameSite=Strict; Max-Age=0',
-              'amadeus_admin=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0',
-              clearPageCookieHeader(),
+              `amadeus_app=; Path=/app; HttpOnly${sec}; SameSite=Strict; Max-Age=0`,
+              `amadeus_controller=; Path=/app/api/console; HttpOnly${sec}; SameSite=Strict; Max-Age=0`,
+              `amadeus_admin=; Path=/; HttpOnly${sec}; SameSite=Lax; Max-Age=0`,
+              clearPageCookieHeader(req),
             ],
           }).end(JSON.stringify({ ok: true }));
           return;
@@ -615,7 +907,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             res.writeHead(302, {
               Location: safeNext,
               'Cache-Control': 'no-store',
-              'Set-Cookie': makePageCookieHeader(owner),
+              'Set-Cookie': makePageCookieHeader(owner, req),
             }).end();
           } else {
             res.writeHead(302, {
@@ -659,7 +951,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': makeAppCookieHeader(owner),
+            'Set-Cookie': makeAppCookieHeader(owner, req),
           }).end(JSON.stringify({ ok: true, owner, invite }));
           return;
         }
@@ -738,7 +1030,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': makeAppCookieHeader(d.owner),
+            'Set-Cookie': makeAppCookieHeader(d.owner, req),
           }).end(JSON.stringify({ ok: true, owner: d.owner }));
           return;
         }
@@ -817,13 +1109,13 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     }
 
     // Public read-only chat snapshots (/snapshots/<id>, /snapshots/<id>/data, /snapshots/<id>/media/<fileId>)
-    if (host === origin.hostname && ['GET', 'HEAD'].includes(req.method) &&
+    if (isAllowedPublicHost(host) && ['GET', 'HEAD'].includes(req.method) &&
         /^\/snapshots\/[a-zA-Z0-9_-]{1,64}(?:\/(?:data|media\/[a-zA-Z0-9_-]{1,32}))?\/?$/.test(urlPath)) {
       return proxyToChatApi(req, res, null, urlPath + queryStr);
     }
 
     // Amadeus Web Pages auth endpoints (separate amadeus_page cookie; never touches amadeus_app)
-    if (host === origin.hostname && req.method === 'POST' && urlPath.startsWith('/_page-api/auth/')) {
+    if (isAllowedPublicHost(host) && req.method === 'POST' && urlPath.startsWith('/_page-api/auth/')) {
       try {
         if (urlPath === '/_page-api/auth/request-code') {
           const data = await body(req);
@@ -849,7 +1141,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': makePageCookieHeader(pageOwner),
+            'Set-Cookie': makePageCookieHeader(pageOwner, req),
           }).end(JSON.stringify({ ok: true, owner: pageOwner }));
           return;
         }
@@ -857,7 +1149,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': clearPageCookieHeader(),
+            'Set-Cookie': clearPageCookieHeader(req),
           }).end(JSON.stringify({ ok: true }));
           return;
         }
@@ -872,7 +1164,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     }
 
     // Amadeus Web Pages SDK assets, sandboxed frame, runtime API, and /<username>/<pagename>
-    if (host === origin.hostname) {
+    if (isAllowedPublicHost(host)) {
       if (['GET', 'HEAD'].includes(req.method) && (urlPath === '/_page-sdk/bridge.js' || urlPath === '/_page-sdk/shell.js')) {
         return proxyToChatApi(req, res, null, urlPath);
       }
@@ -951,6 +1243,10 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
   });
 
   publicApi.on('upgrade',(req,socket,head)=>{
+    if (process.env.AMADEUS_CORE_ONLY === '1' && process.env.AMADEUS_LAN_ENABLED === '0' && !isHttpsRequest(req)) {
+      socket.destroy();
+      return;
+    }
     expire();
     const d=devices.get(req.headers['x-amadeus-device']);
     if(req.url!=='/device/next'||req.method!=='GET'||!d?.binding||!(d.fullWorkspace||d.consoleOnly)||d.tunnel||

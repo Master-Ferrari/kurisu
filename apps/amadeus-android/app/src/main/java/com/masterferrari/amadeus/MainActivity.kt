@@ -22,11 +22,14 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -45,29 +48,371 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
 
-        private const val DEFAULT_HOST = "amadeus.master-ferrari.com"
+        private const val DEFAULT_ORIGIN = "https://amadeus.master-ferrari.com"
         private const val APP_VERSION = "2.3.1"
         private const val DEFAULT_BG = "#130E20"
         private const val NOTIF_CHANNEL_ID = "amadeus_alerts"
+
+        private val DOMAIN_RE = Regex(
+            "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$"
+        )
+        private val SINGLE_LABEL_HOST_RE = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+        private val LOCAL_SUFFIX_RE = Regex("\\.(?:local|lan|home\\.arpa|internal|localhost)$")
+        private val IPV4_RE = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+        private val DIGITS_ONLY_RE = Regex("^\\d+$")
+        private val HEX_ONLY_RE = Regex("^0x[0-9a-f]+$")
+        private val SCHEME_PREFIX_RE = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
+        private val HEX_GROUP_RE = Regex("^[0-9a-f]{1,4}$")
+
+        private fun stripBrackets(host: String): String =
+            if (host.startsWith("[") && host.endsWith("]") && host.length > 2) {
+                host.substring(1, host.length - 1)
+            } else {
+                host
+            }
+
+        private fun parseIPv4Octets(host: String): IntArray? {
+            val m = IPV4_RE.matchEntire(host) ?: return null
+            val out = IntArray(4)
+            for (i in 0..3) {
+                val part = m.groupValues[i + 1]
+                if (part.length > 1 && part.startsWith('0')) return null
+                val n = part.toIntOrNull() ?: return null
+                if (n !in 0..255) return null
+                out[i] = n
+            }
+            return out
+        }
+
+        private fun isPrivateIPv4Octets(a: Int, b: Int, c: Int, d: Int): Boolean {
+            if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+            if (a == 127) return true // 127.0.0.0/8 loopback
+            if (a == 10) return true // 10.0.0.0/8 RFC1918
+            if (a == 172 && b in 16..31) return true // 172.16.0.0/12 RFC1918
+            if (a == 192 && b == 168) return true // 192.168.0.0/16 RFC1918
+            if (a == 169 && b == 254) return true // 169.254.0.0/16 link-local
+            if (a == 100 && b in 64..127) return true // 100.64.0.0/10 CGNAT / Tailscale
+            return false
+        }
+
+        private fun parseIPv6Bytes(addr: String): ByteArray? {
+            if (!addr.contains(':') || addr.any { it !in "0123456789abcdef:." }) return null
+            val dblIndex = addr.indexOf("::")
+            if (dblIndex != -1 && addr.indexOf("::", dblIndex + 2) != -1) return null
+
+            fun parseGroups(segment: String, allowIPv4Tail: Boolean): List<Int>? {
+                if (segment.isEmpty()) return emptyList()
+                val parts = segment.split(':')
+                val out = mutableListOf<Int>()
+                for ((idx, part) in parts.withIndex()) {
+                    if (part.isEmpty()) return null
+                    if (part.contains('.')) {
+                        if (!allowIPv4Tail || idx != parts.lastIndex) return null
+                        val v4 = parseIPv4Octets(part) ?: return null
+                        out.add((v4[0] shl 8) or v4[1])
+                        out.add((v4[2] shl 8) or v4[3])
+                    } else {
+                        if (!HEX_GROUP_RE.matches(part)) return null
+                        out.add(part.toInt(16))
+                    }
+                }
+                return out
+            }
+
+            val words: List<Int> = if (dblIndex != -1) {
+                val left = parseGroups(addr.substring(0, dblIndex), false) ?: return null
+                val right = parseGroups(addr.substring(dblIndex + 2), true) ?: return null
+                val missing = 8 - (left.size + right.size)
+                if (missing < 1) return null
+                buildList(8) {
+                    addAll(left)
+                    repeat(missing) { add(0) }
+                    addAll(right)
+                }
+            } else {
+                val groups = parseGroups(addr, true) ?: return null
+                if (groups.size != 8) return null
+                groups
+            }
+
+            val bytes = ByteArray(16)
+            for (i in 0..7) {
+                bytes[i * 2] = ((words[i] ushr 8) and 0xff).toByte()
+                bytes[i * 2 + 1] = (words[i] and 0xff).toByte()
+            }
+            return bytes
+        }
+
+        internal fun isPrivateOrLocalHost(rawHost: String?): Boolean {
+            val h = stripBrackets(rawHost?.trim()?.lowercase() ?: return false)
+            if (h.isEmpty() || h.any { it.isWhitespace() || it in "/?#@\\" }) return false
+            if (h == "localhost") return true
+
+            val v4 = parseIPv4Octets(h)
+            if (v4 != null) {
+                return isPrivateIPv4Octets(v4[0], v4[1], v4[2], v4[3])
+            }
+
+            if (h.contains(':')) {
+                val b = parseIPv6Bytes(h) ?: return false
+                // IPv4-mapped IPv6 ::ffff:a.b.c.d
+                val isMapped = (0..9).all { b[it].toInt() == 0 } &&
+                    (b[10].toInt() and 0xff) == 0xff &&
+                    (b[11].toInt() and 0xff) == 0xff
+                if (isMapped) {
+                    return isPrivateIPv4Octets(
+                        b[12].toInt() and 0xff,
+                        b[13].toInt() and 0xff,
+                        b[14].toInt() and 0xff,
+                        b[15].toInt() and 0xff
+                    )
+                }
+                // ::1 loopback
+                if ((0..14).all { b[it].toInt() == 0 } && (b[15].toInt() and 0xff) == 1) return true
+                val b0 = b[0].toInt() and 0xff
+                val b1 = b[1].toInt() and 0xff
+                // fc00::/7 ULA
+                if ((b0 and 0xfe) == 0xfc) return true
+                // fe80::/10 link-local
+                if (b0 == 0xfe && (b1 and 0xc0) == 0x80) return true
+                return false
+            }
+
+            if (LOCAL_SUFFIX_RE.containsMatchIn(h)) {
+                return h.split('.').all { SINGLE_LABEL_HOST_RE.matches(it) }
+            }
+
+            if (!h.contains('.') && SINGLE_LABEL_HOST_RE.matches(h) &&
+                !DIGITS_ONLY_RE.matches(h) && !HEX_ONLY_RE.matches(h)) {
+                return true
+            }
+
+            return false
+        }
+
+        private fun formatCanonicalIPv6(bytes: ByteArray): String {
+            val words = IntArray(8) { i ->
+                ((bytes[i * 2].toInt() and 0xff) shl 8) or (bytes[i * 2 + 1].toInt() and 0xff)
+            }
+            val isMapped = (0..4).all { words[it] == 0 } && words[5] == 0xffff
+            if (isMapped) {
+                val a = bytes[12].toInt() and 0xff
+                val b = bytes[13].toInt() and 0xff
+                val c = bytes[14].toInt() and 0xff
+                val d = bytes[15].toInt() and 0xff
+                return "::ffff:$a.$b.$c.$d"
+            }
+            var bestStart = -1
+            var bestLen = 0
+            var curStart = -1
+            for (i in 0..7) {
+                if (words[i] == 0) {
+                    if (curStart == -1) curStart = i
+                } else if (curStart != -1) {
+                    val len = i - curStart
+                    if (len > bestLen) {
+                        bestStart = curStart
+                        bestLen = len
+                    }
+                    curStart = -1
+                }
+            }
+            if (curStart != -1) {
+                val len = 8 - curStart
+                if (len > bestLen) {
+                    bestStart = curStart
+                    bestLen = len
+                }
+            }
+            if (bestLen < 2) {
+                return words.joinToString(":") { it.toString(16) }
+            }
+            val sb = StringBuilder()
+            for (i in 0 until bestStart) {
+                if (i > 0) sb.append(':')
+                sb.append(words[i].toString(16))
+            }
+            sb.append("::")
+            for (i in (bestStart + bestLen) until 8) {
+                if (i > bestStart + bestLen) sb.append(':')
+                sb.append(words[i].toString(16))
+            }
+            return sb.toString()
+        }
+
+        private fun canonicalizeHost(host: String): String =
+            if (host.contains(':')) parseIPv6Bytes(host)?.let(::formatCanonicalIPv6) ?: host else host
+
+        private fun isValidCoreHost(host: String): Boolean {
+            if (host.isEmpty() || host.length > 253 || host.any { it.isWhitespace() || it in "/?#@\\" }) {
+                return false
+            }
+            val v4 = parseIPv4Octets(host)
+            if (v4 != null) {
+                return !(v4[0] == 0 && v4[1] == 0 && v4[2] == 0 && v4[3] == 0)
+            }
+            if (host.contains(':')) {
+                val b = parseIPv6Bytes(host) ?: return false
+                val allZero = b.all { it.toInt() == 0 }
+                val mappedZero = (0..9).all { b[it].toInt() == 0 } &&
+                    (b[10].toInt() and 0xff) == 0xff &&
+                    (b[11].toInt() and 0xff) == 0xff &&
+                    (12..15).all { b[it].toInt() == 0 }
+                return !allZero && !mappedZero
+            }
+            if (isPrivateOrLocalHost(host)) return true
+            return DOMAIN_RE.matches(host)
+        }
+
+        private fun parseAuthority(authority: String, allowBareIPv6: Boolean): Pair<String, Int>? {
+            if (authority.isEmpty() || authority.any { it.isWhitespace() || it in "/?#@\\" }) {
+                return null
+            }
+            if (authority.startsWith("[")) {
+                val close = authority.indexOf(']')
+                if (close <= 1) return null
+                val host = authority.substring(1, close).lowercase()
+                if (!host.contains(':') || parseIPv6Bytes(host) == null) return null
+                val rest = authority.substring(close + 1)
+                if (rest.isEmpty()) return host to -1
+                if (!rest.startsWith(":")) return null
+                val portStr = rest.substring(1)
+                val port = portStr.toIntOrNull() ?: return null
+                if (port !in 1..65535 || port.toString() != portStr) return null
+                return host to port
+            }
+            if (authority.contains('[') || authority.contains(']')) return null
+            val firstColon = authority.indexOf(':')
+            if (firstColon == -1) {
+                return authority.lowercase() to -1
+            }
+            val lastColon = authority.lastIndexOf(':')
+            if (firstColon != lastColon) {
+                if (!allowBareIPv6) return null
+                val host = authority.lowercase()
+                if (parseIPv6Bytes(host) == null) return null
+                return host to -1
+            }
+            val host = authority.substring(0, firstColon).lowercase()
+            val portStr = authority.substring(firstColon + 1)
+            val port = portStr.toIntOrNull() ?: return null
+            if (port !in 1..65535 || port.toString() != portStr) return null
+            return host to port
+        }
+
+        private fun parseCoreOriginWithError(raw: String?): Pair<String?, String?> {
+            val text = raw?.trim() ?: return null to "некорректный адрес сервера"
+            if (text.isEmpty() || text.any { it.isWhitespace() || it in "?#@\\" }) {
+                return null to "некорректный адрес сервера"
+            }
+
+            val explicitScheme: String?
+            val remainder: String
+            val schemeMatch = SCHEME_PREFIX_RE.find(text)
+            if (schemeMatch != null) {
+                explicitScheme = schemeMatch.value.removeSuffix("://").lowercase()
+                if (explicitScheme != "https" && explicitScheme != "http") {
+                    return null to "некорректный адрес сервера"
+                }
+                remainder = text.substring(schemeMatch.value.length)
+            } else {
+                if (text.contains("://")) return null to "некорректный адрес сервера"
+                explicitScheme = null
+                remainder = text
+            }
+
+            val authority = if (remainder.endsWith("/")) remainder.dropLast(1) else remainder
+            if (authority.isEmpty() || authority.contains('/')) {
+                return null to "некорректный адрес сервера"
+            }
+
+            val (rawHost, parsedPort) = parseAuthority(authority, allowBareIPv6 = explicitScheme == null)
+                ?: return null to "некорректный адрес сервера"
+            if (!isValidCoreHost(rawHost)) return null to "некорректный адрес сервера"
+
+            val host = canonicalizeHost(rawHost)
+            val scheme = explicitScheme ?: if (isPrivateOrLocalHost(host)) "http" else "https"
+            if (scheme == "http" && !isPrivateOrLocalHost(host)) {
+                return null to "http:// разрешён только для локальной сети"
+            }
+
+            val port = when {
+                parsedPort == -1 -> -1
+                scheme == "https" && parsedPort == 443 -> -1
+                scheme == "http" && parsedPort == 80 -> -1
+                else -> parsedPort
+            }
+            val hostPart = if (host.contains(':')) "[$host]" else host
+            val portPart = if (port > 0) ":$port" else ""
+            return "$scheme://$hostPart$portPart" to null
+        }
+
+        internal fun normalizeCoreOrigin(raw: String?): String? = parseCoreOriginWithError(raw).first
+
+        private fun effectivePort(scheme: String, port: Int): Int =
+            if (port > 0) port else if (scheme == "https") 443 else if (scheme == "http") 80 else -1
+
+        internal fun isSameCoreOrigin(uri: Uri?, coreOrigin: String): Boolean {
+            if (uri == null || uri.userInfo != null) return false
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme != "https" && scheme != "http") return false
+            val host = canonicalizeHost(stripBrackets(uri.host?.lowercase() ?: return false))
+            val port = effectivePort(scheme, uri.port)
+
+            val coreSchemeEnd = coreOrigin.indexOf("://")
+            if (coreSchemeEnd <= 0) return false
+            val coreScheme = coreOrigin.substring(0, coreSchemeEnd).lowercase()
+            val (coreRawHost, coreParsedPort) = parseAuthority(
+                coreOrigin.substring(coreSchemeEnd + 3),
+                allowBareIPv6 = false
+            ) ?: return false
+            val coreHost = canonicalizeHost(coreRawHost)
+            val corePort = effectivePort(coreScheme, coreParsedPort)
+
+            return scheme == coreScheme && host == coreHost && port == corePort
+        }
+
+        internal fun blockedCleartextResponse(): WebResourceResponse =
+            WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                403,
+                "Blocked",
+                emptyMap(),
+                ByteArrayInputStream(ByteArray(0))
+            )
     }
 
-    private val APP_HOST by lazy { getPreferences(MODE_PRIVATE).getString("core", DEFAULT_HOST) ?: DEFAULT_HOST }
-    private val APP_URL get() = "https://$APP_HOST/app/"
+    private val APP_ORIGIN by lazy {
+        normalizeCoreOrigin(getPreferences(MODE_PRIVATE).getString("core", DEFAULT_ORIGIN))
+            ?: DEFAULT_ORIGIN
+    }
+    private val APP_URL get() = "$APP_ORIGIN/app/"
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN && event.pointerCount == 3) {
-            val field = android.widget.EditText(this).apply { setText(APP_HOST) }
-            android.app.AlertDialog.Builder(this).setTitle("домен доверенного сервера").setView(field)
+            val field = android.widget.EditText(this).apply {
+                setText(APP_ORIGIN)
+                hint = "https://... или 192.168.1.50:24881"
+                isSingleLine = true
+            }
+            android.app.AlertDialog.Builder(this).setTitle("адрес доверенного сервера").setView(field)
                 .setNegativeButton("отмена", null).setPositiveButton("открыть") { _, _ ->
-                    val host = field.text.toString().trim().lowercase().removePrefix("https://").trimEnd('/')
-                    if (android.util.Patterns.DOMAIN_NAME.matcher(host).matches() && host != APP_HOST) {
-                        getPreferences(MODE_PRIVATE).edit().putString("core", host).apply()
+                    val raw = field.text.toString().trim()
+                    val (origin, errMsg) = parseCoreOriginWithError(raw)
+                    if (origin == null) {
+                        Toast.makeText(this, errMsg ?: "некорректный адрес сервера", Toast.LENGTH_SHORT).show()
+                        return@setPositiveButton
+                    }
+                    if (origin != APP_ORIGIN) {
+                        getPreferences(MODE_PRIVATE).edit().putString("core", origin).apply()
                         recreate()
                     }
                 }.show()
@@ -77,7 +422,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var rootLayout: FrameLayout
-    private val pluginViews by lazy { PluginViews(this, rootLayout, "https://$APP_HOST") }
+    private val pluginViews by lazy { PluginViews(this, rootLayout, APP_ORIGIN) }
     private lateinit var webView: WebView
     private lateinit var offlineOverlay: LinearLayout
     private val showVpnHint = Runnable { offlineOverlay.visibility = View.VISIBLE }
@@ -196,11 +541,20 @@ class MainActivity : AppCompatActivity() {
         applySystemBarColors(DEFAULT_BG, false)
         ensureNotificationChannel()
         ensureNotificationPermission()
+        ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
+            override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
+                val uri = request.url
+                if (uri?.scheme.equals("http", ignoreCase = true) && !isPrivateOrLocalHost(uri?.host)) {
+                    return blockedCleartextResponse()
+                }
+                return super.shouldInterceptRequest(request)
+            }
+        })
         configureWebView(webView)
         setupBackHandler()
 
         webView.postDelayed(showVpnHint, 3000)
-        if (savedInstanceState == null || savedInstanceState.getString("coreHost") != APP_HOST || webView.restoreState(savedInstanceState) == null) {
+        if (savedInstanceState == null || savedInstanceState.getString("coreOrigin") != APP_ORIGIN || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(APP_URL)
         }
     }
@@ -282,16 +636,26 @@ class MainActivity : AppCompatActivity() {
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
-                val scheme = uri.scheme?.lowercase() ?: ""
-                if (scheme == "https" && uri.port in listOf(-1, 443) && uri.host.equals(APP_HOST, ignoreCase = true)) {
+                if (isSameCoreOrigin(uri, APP_ORIGIN)) {
                     return false
                 }
                 return try {
                     startActivity(Intent(Intent.ACTION_VIEW, uri))
                     true
                 } catch (_: Exception) {
-                    false
+                    true
                 }
+            }
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val uri = request?.url
+                if (uri?.scheme.equals("http", ignoreCase = true) && !isPrivateOrLocalHost(uri?.host)) {
+                    return blockedCleartextResponse()
+                }
+                return super.shouldInterceptRequest(view, request)
             }
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
@@ -328,9 +692,8 @@ class MainActivity : AppCompatActivity() {
         wv.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request == null) return
-                val originHost = request.origin?.host ?: ""
                 val wantsAudio = request.resources?.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) == true
-                if (!wantsAudio || !originHost.equals(APP_HOST, ignoreCase = true)) {
+                if (!wantsAudio || !isSameCoreOrigin(request.origin, APP_ORIGIN)) {
                     request.deny()
                     return
                 }
@@ -383,8 +746,13 @@ class MainActivity : AppCompatActivity() {
 
         wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             try {
+                val dlUri = Uri.parse(url)
+                if (dlUri.scheme.equals("http", ignoreCase = true) && !isPrivateOrLocalHost(dlUri.host)) {
+                    Toast.makeText(this, "небезопасный http:// запрещён", Toast.LENGTH_SHORT).show()
+                    return@setDownloadListener
+                }
                 val filename = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                val req = DownloadManager.Request(Uri.parse(url)).apply {
+                val req = DownloadManager.Request(dlUri).apply {
                     if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
                     val cookies = CookieManager.getInstance().getCookie(url)
                     if (!cookies.isNullOrBlank()) addRequestHeader("Cookie", cookies)
@@ -536,7 +904,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString("coreHost", APP_HOST)
+        outState.putString("coreOrigin", APP_ORIGIN)
         webView.saveState(outState)
     }
 

@@ -1,5 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
-import { publicOrigin } from "./public-origin.mjs";
+import {
+  allowedOrigins,
+  isLanNodesEnabled,
+  isPrivateOrLocalHost,
+  lanOrigin,
+  normalizeOrigin,
+  publicOrigin,
+} from "./public-origin.mjs";
 import { Duplex } from "node:stream";
 import { readJsonBody, sendJson } from "./routes/helpers.mjs";
 
@@ -55,13 +62,100 @@ export function createEnrollment({ db, routes, attach, adminService, access }) {
     routes.delete(id);
     route?.socket?.destroy();
   }
-  function admin({ owner, action, id }) {
+  function getAvailableOrigins() {
+    const lanNodes = isLanNodesEnabled();
+    const out = [];
+    const seen = new Set();
+    const push = (raw) => {
+      if (!raw) return;
+      try {
+        const u = new URL(raw);
+        if (u.protocol === "https:") {
+          if (!seen.has(u.origin)) {
+            seen.add(u.origin);
+            out.push(u.origin);
+          }
+        } else if (u.protocol === "http:" && lanNodes && isPrivateOrLocalHost(u.hostname)) {
+          if (!seen.has(u.origin)) {
+            seen.add(u.origin);
+            out.push(u.origin);
+          }
+        }
+      } catch {}
+    };
+    for (const orig of allowedOrigins()) push(orig);
+    if (lanNodes) push(lanOrigin());
+    return out;
+  }
+
+  function admin({ owner, action, id, origin: requestedOrigin }) {
     owner = String(owner);
     if (!allowed(owner)) fail(400, "аккаунт недоступен");
+    const lanNodes = isLanNodesEnabled();
+    const availableOrigins = getAvailableOrigins();
     let invitation;
     if (action === "issue") {
-      const origin = new URL(publicOrigin());
-      if (origin.protocol !== "https:") fail(500, "для подключения нужен https");
+      let targetOrigin = "";
+      const hasRequested =
+        requestedOrigin !== undefined &&
+        requestedOrigin !== null &&
+        String(requestedOrigin).trim() !== "";
+      if (hasRequested) {
+        if (typeof requestedOrigin !== "string") {
+          fail(400, "неверный адрес приглашения");
+        }
+        const rawReq = requestedOrigin.trim();
+        let reqUrl;
+        try {
+          reqUrl = new URL(rawReq);
+        } catch {
+          fail(400, "неверный адрес приглашения");
+        }
+        if (reqUrl.protocol === "http:") {
+          if (!isPrivateOrLocalHost(reqUrl.hostname)) {
+            fail(400, "для внешнего подключения нужен https");
+          }
+          if (!lanNodes) {
+            fail(400, "подключение нод по http отключено в настройках core");
+          }
+        } else if (reqUrl.protocol !== "https:") {
+          fail(400, "неверный адрес приглашения");
+        }
+        let normalized;
+        try {
+          normalized = normalizeOrigin(rawReq, { allowLocalHttp: lanNodes });
+        } catch {
+          fail(400, "неверный адрес приглашения");
+        }
+        const normUrl = new URL(normalized);
+        const inAvailable = availableOrigins.includes(normalized);
+        const isCustomLan =
+          lanNodes &&
+          normUrl.protocol === "http:" &&
+          isPrivateOrLocalHost(normUrl.hostname);
+        if (!inAvailable && !isCustomLan) {
+          fail(400, "адрес не входит в разрешённые адреса core");
+        }
+        targetOrigin = normalized;
+      } else {
+        let pubUrl;
+        try {
+          pubUrl = new URL(publicOrigin());
+        } catch {
+          fail(500, "неверный адрес core");
+        }
+        if (pubUrl.protocol === "http:") {
+          if (!isPrivateOrLocalHost(pubUrl.hostname)) {
+            fail(400, "для внешнего подключения нужен https");
+          }
+          if (!lanNodes) {
+            fail(400, "подключение нод по http отключено в настройках core");
+          }
+        } else if (pubUrl.protocol !== "https:") {
+          fail(400, "для внешнего подключения нужен https");
+        }
+        targetOrigin = pubUrl.origin;
+      }
       const token = "node_" + random();
       let num = db.prepare("SELECT coalesce(max(num),1)+1 AS next FROM node_enrollments").get().next;
       while (routes.has("nd" + num)) num++;
@@ -69,10 +163,10 @@ export function createEnrollment({ db, routes, attach, adminService, access }) {
       db.prepare("INSERT INTO node_enrollments (num,owner,invite,expires) VALUES (?,?,?,?)")
         .run(num, owner, hash(token), Date.now() + ttl);
       // A fragment stays out of HTTP access logs if the invitation is opened in a browser.
-      invitation = origin.origin + "/#" + token;
+      invitation = targetOrigin + "/#" + token;
     } else if (action === "revoke") revoke(owner, String(id));
     else if (action !== "list") fail(400, "неизвестное действие");
-    return { nodes: list(owner), invitation };
+    return { nodes: list(owner), invitation, availableOrigins, lanNodesEnabled: lanNodes };
   }
 
   async function http(req, res, path) {

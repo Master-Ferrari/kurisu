@@ -1654,10 +1654,12 @@ async function copyTextToClipboard(text) {
   try {
     ta = document.createElement('textarea');
     ta.value = val;
+    ta.setAttribute('readonly', '');
     ta.style.position = 'fixed';
     ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
+    ta.setSelectionRange(0, val.length);
     return document.execCommand('copy');
   } catch {
     return false;
@@ -3188,17 +3190,17 @@ async function openExplorerLink(link) {
       await native.openInExplorer(targetPath);
       showNotice(`открыто в проводнике: ${link.label}`);
     } catch (err) {
-      navigator.clipboard?.writeText(targetPath).catch(() => {});
+      copyTextToClipboard(targetPath);
       showNotice(`не удалось открыть (${err.message || err}) — путь скопирован`);
     }
   } else {
-    navigator.clipboard?.writeText(targetPath).catch(() => {});
+    copyTextToClipboard(targetPath);
     showNotice(`путь скопирован: ${targetPath}`);
   }
 }
 
 function copyCode(copyKey, content) {
-  navigator.clipboard?.writeText(content).catch(() => {});
+  copyTextToClipboard(content);
   state.copiedCodeKey = copyKey;
   draw();
   setTimeout(() => {
@@ -7775,8 +7777,19 @@ function selectMicDevice(deviceId, label) {
 }
 
 async function refreshAudioInputDevices(requestPermission = false) {
-  if (!navigator.mediaDevices?.enumerateDevices) return;
-  if (requestPermission && navigator.mediaDevices.getUserMedia) {
+  if (!navigator.mediaDevices?.enumerateDevices) {
+    if (requestPermission && typeof window !== 'undefined' && !window.isSecureContext && !navigator.mediaDevices?.getUserMedia) {
+      showNotice('микрофон недоступен по http в локальной сети · нужен https или localhost');
+    }
+    return;
+  }
+  if (requestPermission) {
+    if (!navigator.mediaDevices.getUserMedia) {
+      if (typeof window !== 'undefined' && !window.isSecureContext) {
+        showNotice('микрофон недоступен по http в локальной сети · нужен https или localhost');
+      }
+      return;
+    }
     try {
       const s = await navigator.mediaDevices.getUserMedia({ audio: true });
       s.getTracks().forEach((t) => t.stop());
@@ -7834,7 +7847,15 @@ async function startVoiceRecording() {
   const epoch = state.authEpoch;
   const vr = state.voiceRec;
   if (vr.status !== 'idle' || !state.activeKey || isLegacyActive()) return;
-  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showNotice(
+      typeof window !== 'undefined' && !window.isSecureContext
+        ? 'микрофон недоступен по http в локальной сети · нужен https или localhost'
+        : 'запись голоса недоступна в этом браузере'
+    );
+    return;
+  }
+  if (typeof MediaRecorder === 'undefined') {
     showNotice('запись голоса недоступна в этом браузере');
     return;
   }

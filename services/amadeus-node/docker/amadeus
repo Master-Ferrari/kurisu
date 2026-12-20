@@ -5,6 +5,21 @@ export MSYS_NO_PATHCONV=1
 if [[ -f .amadeus-apparmor ]]; then export COMPOSE_FILE=compose.yaml:compose.apparmor.yaml; fi
 docker compose up -d --wait </dev/null || exit 1
 
+clean_input() {
+  local s="${1-}"
+  s="${s//$'\e'\[200~/}"
+  s="${s//$'\e'\[201~/}"
+  s="${s//$'\r'/}"
+  s="${s//$'\xc2\xa0'/}"
+  s="${s//$'\xe2\x80\x8b'/}"
+  s="${s//$'\xe2\x80\x8c'/}"
+  s="${s//$'\xe2\x80\x8d'/}"
+  s="${s//$'\xef\xbb\xbf'/}"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
 status() {
   docker compose exec -T -u node node sh -c '
     for name in agy codex; do
@@ -20,6 +35,7 @@ status() {
 login() {
   if docker compose exec -T -u link node test -f /identity/node.json </dev/null; then
     read -rp 'после входа нода перезапустится. продолжить? [y/n] ' answer
+    answer=$(clean_input "$answer")
     [[ "$answer" == y ]] || return
   fi
   if docker compose exec -u node node bash /usr/local/bin/amadeus-login "$1"; then
@@ -40,9 +56,12 @@ pair() {
     echo 'сначала выполните вход хотя бы в один движок'
     return
   fi
+  echo 'поддерживается https://... и локальный http://<lan-ip>:<port>/#...'
+  echo '(или http://host.docker.internal:<port>/#..., если core на этой же машине)'
   local invitation
   read -rsp 'вставьте ссылку из админки и нажмите enter ' invitation
   echo
+  invitation=$(clean_input "$invitation")
   printf '%s\n' "$invitation" | docker compose exec -T -u link node node /opt/amadeus/amadeus-node/docker/link.mjs pair || return
   for i in {1..15}; do
     if docker compose exec -T -u node node test -f /tmp/registered </dev/null 2>/dev/null; then return; fi
@@ -56,6 +75,7 @@ while true; do
   status
   printf '\n  1  войти в agy\n  2  войти в codex\n  3  подключиться к core\n  0  выход\n'
   read -rp '> ' choice || break
+  choice=$(clean_input "$choice")
   case "$choice" in
     1) login agy ;;
     2) login codex ;;

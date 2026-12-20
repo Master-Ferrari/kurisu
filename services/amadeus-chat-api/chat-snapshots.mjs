@@ -5,8 +5,16 @@ import path from "node:path";
 
 import { readJsonBody, sendJson } from "./routes/helpers.mjs";
 
-import { publicOrigin } from "./public-origin.mjs";
-const DEFAULT_ORIGIN = publicOrigin();
+import { allowedHostnames, isLanEnabled, isPrivateOrLocalHost, publicOrigin } from "./public-origin.mjs";
+
+function resolveDefaultOrigin() {
+  try {
+    return publicOrigin();
+  } catch {
+    return "https://amadeus.master-ferrari.com";
+  }
+}
+
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const ID_LENGTH = 16;
 const ID_RE = /^[a-z0-9]{16}$/;
@@ -26,16 +34,37 @@ export function isValidSnapshotId(id) {
   return typeof id === "string" && ID_RE.test(id);
 }
 
-export function parseSnapshotRef(rawRef, origin = DEFAULT_ORIGIN) {
+export function parseSnapshotRef(rawRef, origin = undefined) {
   const s = String(rawRef || "").trim();
   if (!s) return null;
-  const match = s.match(
-    /^(?:(?:https?:\/\/)?(?:amadeus\.master-ferrari\.com)?\/snapshots\/|amadeus:\/\/snapshot\/)([a-z0-9]{16})(?:\/([^/?#\s]+)|#(?:msg-?)?([^/?#\s]+))?\/?$/i
+  const effectiveOrigin = origin || resolveDefaultOrigin();
+  let match = s.match(
+    /^(?:amadeus:\/\/snapshot\/|\/snapshots\/)([a-z0-9]{16})(?:\/([^/?#\s]+)|#(?:msg-?)?([^/?#\s]+))?\/?$/i
   );
+  if (!match && /^(?:https?:\/\/)?[^/\s]+\/snapshots\//i.test(s)) {
+    const candidate = /^https?:\/\//i.test(s) ? s : `https://${s}`;
+    try {
+      const u = new URL(candidate);
+      const host = u.hostname.toLowerCase();
+      const allowed = allowedHostnames();
+      allowed.add("amadeus.master-ferrari.com");
+      try {
+        allowed.add(new URL(effectiveOrigin).hostname.toLowerCase());
+      } catch {}
+      const hostAllowed =
+        allowed.has(host) || (isLanEnabled() && isPrivateOrLocalHost(host));
+      if (!u.username && !u.password && hostAllowed && !u.search) {
+        const pathMatch = (u.pathname + u.hash).match(
+          /^\/snapshots\/([a-z0-9]{16})(?:\/([^/?#\s]+)|#(?:msg-?)?([^/?#\s]+))?\/?$/i
+        );
+        if (pathMatch) match = pathMatch;
+      }
+    } catch {}
+  }
   if (match) {
     const snapshotId = match[1].toLowerCase();
     const tail = match[2] !== undefined ? match[2] : match[3];
-    const baseRef = `${origin}/snapshots/${snapshotId}`;
+    const baseRef = `${effectiveOrigin}/snapshots/${snapshotId}`;
     if (tail !== undefined) {
       if (!/^[1-9]\d*$/.test(tail)) {
         return {
@@ -174,11 +203,12 @@ function renderNotFoundHtml(assetVersion = "") {
 export function createChatSnapshots({
   db,
   mediaStore,
-  origin = DEFAULT_ORIGIN,
+  origin = undefined,
   assetVersion = "",
   maxPerOwner = MAX_SNAPSHOTS_PER_OWNER,
   clock = Date.now,
 }) {
+  const currentOrigin = () => origin || resolveDefaultOrigin();
   const rawDb = db.rawDb;
   rawDb.exec(`
     CREATE TABLE IF NOT EXISTS chat_snapshots (
@@ -219,7 +249,7 @@ export function createChatSnapshots({
     engine: row.engine || "",
     messageCount: Number(row.message_count || 0),
     createdAt: Number(row.created_at || 0),
-    url: `${origin}/snapshots/${row.id}`,
+    url: `${currentOrigin()}/snapshots/${row.id}`,
   });
 
   function countBySessionForOwner(owner) {
@@ -478,7 +508,7 @@ export function createChatSnapshots({
   function loadForAgent(snapshotId) {
     const snap = getPublic(snapshotId);
     if (!snap) return null;
-    const ref = `${origin}/snapshots/${snap.id}`;
+    const ref = `${currentOrigin()}/snapshots/${snap.id}`;
     const activeModel =
       String(snap.model || "snapshot").replace(/^(?:agy|codex|openai-codex|antigravity)\//i, "") || "snapshot";
     const chatSummary = {

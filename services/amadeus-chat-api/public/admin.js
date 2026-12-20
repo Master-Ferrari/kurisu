@@ -391,14 +391,41 @@ async function loginByToken() {
   }
 }
 
+async function copyTextToClipboard(text) {
+  const val = String(text ?? '');
+  if (!val) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(val);
+      return true;
+    }
+  } catch {}
+  let ta;
+  try {
+    ta = document.createElement('textarea');
+    ta.value = val;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, val.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    ta?.remove();
+  }
+}
+
 async function issueTokenForAdmin(id) {
   try {
     const res = await api('/admin/api/tokens/issue', { method: 'POST', body: JSON.stringify({ id }) });
     if (res.token) {
-      navigator.clipboard?.writeText(res.token).catch(() => {});
+      const copied = await copyTextToClipboard(res.token);
       state.modal = { kind: 'issued-token', owner: res.owner, token: res.token };
       draw();
-      showNotice('новый токен выдан и скопирован в буфер');
+      showNotice(copied ? 'новый токен выдан и скопирован в буфер' : 'новый токен выдан');
     }
   } catch (err) {
     showNotice('ошибка выдачи токена: ' + err.message, 5000);
@@ -1436,18 +1463,27 @@ function nodeOwnersModal(m) {
   };
 }
 
-async function nodeAction(m, action, { id, user = m.user } = {}) {
+async function nodeAction(m, action, { id, origin, user = m.user } = {}) {
   if (m.busy || state.modal !== m) return;
   m.busy = true;
   try {
+    const payload = { owner: user.id, action, id };
+    if (origin) payload.origin = origin;
     const result = await api('/admin/api/nodes', {
-      method: 'POST', body: JSON.stringify({ owner: user.id, action, id }),
+      method: 'POST', body: JSON.stringify(payload),
     });
     if (state.modal !== m) return;
     if (user.id === state.me.baseOwner) result.nodes.push({ id: 'nd1', name: state.me.baseName, online: true, base: true });
     const target = state.users.find(u => u.id === user.id);
     if (target) target.nodesCount = result.nodes.length;
-    state.modal = { kind: 'nodes', user, parent: m.parent || m, ...result };
+    state.modal = {
+      kind: 'nodes',
+      user,
+      parent: m.parent || m,
+      selectedOrigin: m.selectedOrigin || '',
+      customOrigin: m.customOrigin,
+      ...result,
+    };
     draw();
   } catch (err) {
     showNotice(err.message, 5000);
@@ -1459,13 +1495,36 @@ async function nodeAction(m, action, { id, user = m.user } = {}) {
 function nodeModal(m) {
   const w = nodeWindowWidth(64);
   const inner = w - 6;
-  const count = Math.max(1, Math.min(7, state.rows - 11));
+  const availableOrigins = Array.isArray(m.availableOrigins) ? m.availableOrigins : [];
+  const lanNodesEnabled = Boolean(m.lanNodesEnabled);
+  const showOriginPicker = !m.invitation && (availableOrigins.length > 1 || lanNodesEnabled);
+  const lanPort = (() => {
+    for (const orig of availableOrigins) {
+      try {
+        const u = new URL(orig);
+        if (u.protocol === 'http:' && u.port) return u.port;
+      } catch {}
+    }
+    if (typeof location !== 'undefined' && location.protocol === 'http:' && location.port) {
+      return location.port;
+    }
+    return '24881';
+  })();
+  const defaultCustomLan = `http://host.docker.internal:${lanPort}`;
+  const selectedOrigin =
+    m.selectedOrigin &&
+    (availableOrigins.includes(m.selectedOrigin) || (lanNodesEnabled && m.selectedOrigin === '__custom__'))
+      ? m.selectedOrigin
+      : availableOrigins[0] || (lanNodesEnabled ? '__custom__' : '');
+  const isCustomOrigin = showOriginPicker && selectedOrigin === '__custom__';
+  const extraRows = showOriginPicker ? (isCustomOrigin ? 3 : 2) : 0;
+  const count = Math.max(1, Math.min(7, state.rows - 11 - extraRows));
   const offset = m.offset || 0;
   const page = m.nodes.slice(offset, offset + count);
   const lines = m.invitation?.match(new RegExp('.{1,' + inner + '}', 'g')) || [];
   const hasPaging = !m.invitation && (offset > 0 || offset + count < m.nodes.length);
   const listTop = hasPaging ? 4 : 2;
-  const h = m.invitation ? 7 + (lines.length || 1) : listTop + (page.length || 1) + 2;
+  const h = m.invitation ? 7 + (lines.length || 1) : listTop + (page.length || 1) + extraRows + 2;
   const refresh = () => nodeAction(m, 'list');
   const refText = w < 38 ? '[↻]' : '[обновить]';
   const refX = Math.max(2, w - 8 - textWidth(refText));
@@ -1490,10 +1549,8 @@ function nodeModal(m) {
     items.push(...modalFooterPair(w, h,
       { id: 'nd-done', text: '[готово]', onActivate: refresh },
       { id: 'nd-copy', text: '[скопировать]', color: PALETTE.positive, onActivate: async () => {
-        try {
-          await navigator.clipboard.writeText(m.invitation);
-          showNotice('ссылка скопирована');
-        } catch { showNotice('не удалось скопировать ссылку'); }
+        const ok = await copyTextToClipboard(m.invitation);
+        showNotice(ok ? 'ссылка скопирована' : 'не удалось скопировать ссылку');
       } }));
   } else {
     if (offset) button('nd-prev', w - 11, 2, '[←]', () => { m.offset = offset - count; draw(); });
@@ -1515,9 +1572,66 @@ function nodeModal(m) {
         draw();
       });
     });
+    const issueWithOrigin = () => {
+      if (!showOriginPicker) return nodeAction(m, 'issue');
+      const chosen = selectedOrigin === '__custom__'
+        ? String(m.customOrigin ?? defaultCustomLan).trim()
+        : selectedOrigin;
+      return nodeAction(m, 'issue', chosen ? { origin: chosen } : {});
+    };
+    if (showOriginPicker) {
+      const pickerY = listTop + (page.length || 1) + 1;
+      const prefix = 'адрес ';
+      const menuX = 3 + textWidth(prefix);
+      const maxBtnInner = Math.max(8, w - 3 - menuX - 2);
+      const currentLabel = selectedOrigin === '__custom__' ? 'свой локальный http' : selectedOrigin;
+      const options = availableOrigins.map((orig) => ({
+        text: (selectedOrigin === orig ? '● ' : '  ') + orig,
+        onActivate: () => {
+          m.selectedOrigin = orig;
+          draw();
+        },
+      }));
+      if (lanNodesEnabled) {
+        options.push({
+          text: (selectedOrigin === '__custom__' ? '● ' : '  ') + 'свой локальный http',
+          onActivate: () => {
+            m.selectedOrigin = '__custom__';
+            if (m.customOrigin === undefined) m.customOrigin = defaultCustomLan;
+            draw();
+          },
+        });
+      }
+      label('nd-orig-lbl', pickerY, prefix, PALETTE.muted, textWidth(prefix));
+      items.push({
+        id: 'nd-orig-menu',
+        type: 'menu',
+        compact: true,
+        x: menuX,
+        y: pickerY,
+        label: 'адрес приглашения',
+        text: '[' + fitText(currentLabel, maxBtnInner, true) + ']',
+        color: PALETTE.muted,
+        options,
+      });
+      if (isCustomOrigin) {
+        items.push({
+          id: 'nd-orig-custom',
+          type: 'input',
+          x: 3,
+          y: pickerY + 1,
+          width: inner,
+          label: 'локальный http адрес',
+          placeholder: defaultCustomLan,
+          value: m.customOrigin ?? defaultCustomLan,
+          onInput: (v) => { m.customOrigin = v; },
+          onSubmit: issueWithOrigin,
+        });
+      }
+    }
     items.push(...modalFooterPair(w, h,
       { id: 'nd-back', text: '[назад]', onActivate: () => { state.modal = m.parent; draw(); } },
-      { id: 'nd-add', text: '[выдать новый токен]', color: PALETTE.positive, onActivate: () => nodeAction(m, 'issue') }));
+      { id: 'nd-add', text: '[выдать новый токен]', color: PALETTE.positive, onActivate: issueWithOrigin }));
   }
   return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 0,
     x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
@@ -1668,9 +1782,9 @@ function buildModalOverlay() {
           {
             id: 'it-copy',
             text: '[копировать]',
-            onActivate: () => {
-              navigator.clipboard?.writeText(m.token).catch(() => {});
-              showNotice('токен скопирован');
+            onActivate: async () => {
+              const ok = await copyTextToClipboard(m.token);
+              showNotice(ok ? 'токен скопирован' : 'не удалось скопировать токен');
             },
           },
           { id: 'it-done', text: '[готово]', intent: 'success', onActivate: () => { state.modal = null; draw(); } },
@@ -2483,23 +2597,43 @@ async function openHub() {
   try {
     let settings = await api('/admin/api/core/settings');
     let cfg = settings.hub || await api('/admin/api/hub');
+    const DOMAIN_RE_UI = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$/;
+    const LOCAL_SUFFIX_RE_UI = /\.(?:local|lan|home\.arpa|internal|localhost)$/;
     const dialog = document.createElement('dialog');
-    dialog.style.cssText = 'background:#171324;color:inherit;border:1px solid currentColor;padding:1.4em;font:inherit;max-width:92vw;width:38em;max-height:88vh;overflow:auto';
+    dialog.style.cssText = 'background:#171324;color:inherit;border:1px solid currentColor;padding:1.4em;font:inherit;max-width:92vw;width:40em;max-height:88vh;overflow:auto';
     dialog.innerHTML = `<form method="dialog" style="display:grid;gap:0.9em">
       <strong>настройки</strong>
 
-      <div data-core-cfg style="display:none;border-top:1px solid currentColor;padding-top:0.8em;gap:0.6em">
-        <strong>домен и бот</strong>
-        <label style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">домен core
-          <input name="coreDomain" type="text" placeholder="core.example.org" size="28">
-          <button type="button" data-action="check-domain">(проверить домен)</button>
-        </label>
-        <div data-domain-status style="opacity:0.85"></div>
-        <label style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">токен бота
-          <input name="botToken" type="password" autocomplete="new-password" placeholder="оставить пустым чтобы не менять" size="30">
-        </label>
-        <div data-bot-status style="opacity:0.85"></div>
-        <label><input type="checkbox" name="corePoll"> telegram poller</label>
+      <div data-core-cfg style="display:none;border-top:1px solid currentColor;padding-top:0.8em;gap:0.65em">
+        <strong>адреса и доступ</strong>
+        <div style="display:grid;gap:0.4em">
+          <div style="opacity:0.85">домены core · https</div>
+          <div data-domains-list style="display:grid;gap:0.25em"></div>
+          <div style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">
+            <input name="newDomain" type="text" placeholder="core.example.org" size="26">
+            <button type="button" data-action="add-domain">(добавить)</button>
+            <button type="button" data-action="check-domain">(проверить домены)</button>
+          </div>
+          <div data-domain-status style="opacity:0.85;white-space:pre-wrap"></div>
+        </div>
+
+        <label><input type="checkbox" name="lanEnabled"> локальный доступ · http / lan</label>
+        <div data-lan-warn style="display:none;opacity:0.9"></div>
+        <div data-lan-box style="display:grid;gap:0.45em;padding-left:1.2em">
+          <label style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">локальный адрес
+            <input name="lanAddress" type="text" placeholder="http://192.168.1.50:24881" size="28">
+          </label>
+          <div data-lan-ips style="display:none;gap:0.5em;align-items:center;flex-wrap:wrap;opacity:0.85"></div>
+          <label><input type="checkbox" name="lanNodes"> подключение нод по http в локалке</label>
+        </div>
+
+        <div style="border-top:1px solid rgba(255,255,255,0.16);padding-top:0.6em;display:grid;gap:0.5em">
+          <label style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">токен бота
+            <input name="botToken" type="password" autocomplete="new-password" placeholder="оставить пустым чтобы не менять" size="30">
+          </label>
+          <div data-bot-status style="opacity:0.85"></div>
+          <label><input type="checkbox" name="corePoll"> telegram poller</label>
+        </div>
       </div>
 
       <div style="border-top:1px solid currentColor;padding-top:0.8em;display:grid;gap:0.55em">
@@ -2537,7 +2671,15 @@ async function openHub() {
     </form>`;
 
     const q = sel => dialog.querySelector(sel);
-    const domainInput = q('input[name="coreDomain"]');
+    const newDomainInput = q('input[name="newDomain"]');
+    const domainsListEl = q('[data-domains-list]');
+    const addDomainBtn = q('[data-action="add-domain"]');
+    const lanEnabledInput = q('input[name="lanEnabled"]');
+    const lanWarnEl = q('[data-lan-warn]');
+    const lanBoxEl = q('[data-lan-box]');
+    const lanAddressInput = q('input[name="lanAddress"]');
+    const lanIpsEl = q('[data-lan-ips]');
+    const lanNodesInput = q('input[name="lanNodes"]');
     const botInput = q('input[name="botToken"]');
     const pollInput = q('input[name="corePoll"]');
     const coreCfgBox = q('[data-core-cfg]');
@@ -2553,6 +2695,12 @@ async function openHub() {
     const logsBtn = q('[data-action="logs"]');
     const restartBtn = q('[data-action="restart-core"]');
     const logsPre = q('[data-core-logs]');
+    const saveBtn = q('button[value="save"]');
+
+    const styleBtn = (el, isPositive = false) => {
+      el.style.cssText = 'font:inherit;background:none;border:none;cursor:pointer;padding:0';
+      el.style.color = isPositive ? PALETTE.positive : PALETTE.muted;
+    };
 
     const hubFields = ['enabled', 'url', 'web', 'core', 'autoCore', 'native', 'catalog'];
     for (const name of hubFields) {
@@ -2563,13 +2711,101 @@ async function openHub() {
       else el.checked = cfg[name] !== false && Boolean(cfg[name]);
     }
     for (const el of dialog.querySelectorAll('button')) {
-      el.style.cssText = 'font:inherit;background:none;border:none;cursor:pointer;padding:0';
       const isPositive = el.value === 'save' || el.dataset.action === 'update';
-      el.style.color = isPositive ? PALETTE.positive : PALETTE.muted;
+      styleBtn(el, isPositive);
     }
 
+    let domainList = [];
+
+    const syncLanState = () => {
+      const on = lanEnabledInput.checked;
+      lanBoxEl.style.opacity = on ? '1' : '0.6';
+      lanNodesInput.disabled = !on;
+      const isHttpPage = typeof location !== 'undefined' && location.protocol === 'http:';
+      if (isHttpPage && !on && domainList.length > 0) {
+        lanWarnEl.textContent = 'после сохранения открой админку по https · убедись что прокси передаёт x-forwarded-proto: https';
+        lanWarnEl.style.display = 'block';
+      } else {
+        lanWarnEl.textContent = '';
+        lanWarnEl.style.display = 'none';
+      }
+    };
+
+    const renderDomainsList = () => {
+      domainsListEl.innerHTML = '';
+      if (!domainList.length) {
+        const empty = document.createElement('div');
+        empty.style.opacity = '0.7';
+        empty.textContent = lanEnabledInput.checked
+          ? 'домены не заданы · режим только lan'
+          : 'домены не заданы · включи локальный доступ или добавь домен';
+        domainsListEl.append(empty);
+        syncLanState();
+        return;
+      }
+      domainList.forEach((d, idx) => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:0.6em;align-items:center;flex-wrap:wrap';
+        const label = document.createElement('span');
+        label.textContent = idx === 0 ? `${d} · основной` : d;
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.textContent = '(убрать)';
+        styleBtn(removeBtn, false);
+        removeBtn.onclick = () => {
+          domainList.splice(idx, 1);
+          renderDomainsList();
+        };
+        if (idx > 0) {
+          const primaryBtn = document.createElement('button');
+          primaryBtn.type = 'button';
+          primaryBtn.textContent = '(основной)';
+          styleBtn(primaryBtn, false);
+          primaryBtn.onclick = () => {
+            const [moved] = domainList.splice(idx, 1);
+            domainList.unshift(moved);
+            renderDomainsList();
+          };
+          row.append(label, primaryBtn, removeBtn);
+        } else {
+          row.append(label, removeBtn);
+        }
+        domainsListEl.append(row);
+      });
+      syncLanState();
+    };
+
+    const tryAddPendingDomain = (targetStatusEl = domainStatusEl) => {
+      const raw = newDomainInput.value.trim().toLowerCase();
+      if (!raw) return true;
+      if (raw.length > 253 || !DOMAIN_RE_UI.test(raw) || LOCAL_SUFFIX_RE_UI.test(raw)) {
+        targetStatusEl.textContent = 'неверный домен · укажи только хост, например core.example.org';
+        return false;
+      }
+      if (domainList.includes(raw)) {
+        newDomainInput.value = '';
+        targetStatusEl.textContent = 'домен уже в списке';
+        return true;
+      }
+      if (domainList.length >= 20) {
+        targetStatusEl.textContent = 'слишком много доменов · максимум 20';
+        return false;
+      }
+      domainList.push(raw);
+      newDomainInput.value = '';
+      targetStatusEl.textContent = '';
+      renderDomainsList();
+      return true;
+    };
+
+    lanEnabledInput.onchange = () => {
+      syncLanState();
+      if (!domainList.length) renderDomainsList();
+    };
+
     const renderCoreSettings = (s) => {
-      settings = s;
+      const prevSafeRestart = settings?.safeRestart || null;
+      settings = { ...s, safeRestart: s?.safeRestart || s?.restart || prevSafeRestart };
       if (!s?.supported) {
         coreCfgBox.style.display = 'none';
         logsBtn.style.display = 'none';
@@ -2579,7 +2815,55 @@ async function openHub() {
       coreCfgBox.style.display = 'grid';
       logsBtn.style.display = '';
       restartBtn.style.display = '';
-      domainInput.value = s.domain || '';
+      domainList = Array.isArray(s.domains) ? [...s.domains] : (s.domain ? [s.domain] : []);
+      lanEnabledInput.checked = Boolean(s.lanEnabled);
+      lanAddressInput.value = s.lanAddress || '';
+      const port = Number(s.listenPort) || 24881;
+      const ips = Array.isArray(s.detectedLanIps) ? s.detectedLanIps : [];
+      lanAddressInput.placeholder = ips[0] ? `http://${ips[0]}:${port}` : `http://192.168.1.50:${port}`;
+      lanNodesInput.checked = Boolean(s.lanEnabled && s.lanNodes);
+      renderDomainsList();
+
+      const suggestions = [];
+      const seenSuggestions = new Set();
+      const addSuggestion = (label, value) => {
+        if (!value || seenSuggestions.has(value)) return;
+        seenSuggestions.add(value);
+        suggestions.push({ label, value });
+      };
+      if (typeof location !== 'undefined' && location.protocol === 'http:') {
+        const h = String(location.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+        const isLoopback = h === 'localhost' || h === '::1' || h.startsWith('127.');
+        if (h && !isLoopback && location.origin) {
+          addSuggestion(location.origin, location.origin);
+        }
+      }
+      for (const ip of ips) {
+        addSuggestion(ip, `http://${ip}:${port}`);
+      }
+
+      lanIpsEl.innerHTML = '';
+      if (suggestions.length) {
+        lanIpsEl.style.display = 'flex';
+        const lbl = document.createElement('span');
+        lbl.textContent = 'найденные ip:';
+        lanIpsEl.append(lbl);
+        for (const item of suggestions) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = `(${item.label})`;
+          styleBtn(btn, false);
+          btn.onclick = () => {
+            lanAddressInput.value = item.value;
+            lanEnabledInput.checked = true;
+            syncLanState();
+            if (!domainList.length) renderDomainsList();
+          };
+          lanIpsEl.append(btn);
+        }
+      } else {
+        lanIpsEl.style.display = 'none';
+      }
       pollInput.checked = Boolean(s.poll);
       botStatusEl.textContent = s.botConfigured
         ? `бот настроен · ${s.botMasked || 'ok'}`
@@ -2615,17 +2899,39 @@ async function openHub() {
     renderCoreSettings(settings);
     renderHubStatus({ ...cfg, safeRestart: settings.safeRestart });
 
+    addDomainBtn.onclick = () => {
+      tryAddPendingDomain(domainStatusEl);
+    };
+    newDomainInput.onkeydown = (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        tryAddPendingDomain(domainStatusEl);
+      }
+    };
+
     checkDomainBtn.onclick = async () => {
+      if (!tryAddPendingDomain(domainStatusEl)) return;
+      if (!domainList.length) {
+        domainStatusEl.textContent = 'нет доменов для проверки';
+        return;
+      }
       checkDomainBtn.disabled = true;
-      domainStatusEl.textContent = 'проверка домена...';
+      domainStatusEl.textContent = domainList.length > 1 ? 'проверка доменов...' : 'проверка домена...';
       try {
         const res = await api('/admin/api/core/check-domain', {
           method: 'POST',
-          body: JSON.stringify({ domain: domainInput.value.trim() }),
+          body: JSON.stringify({ domains: domainList }),
         });
-        domainStatusEl.textContent = res.reachable
-          ? `домен доступен · https://${res.domain}/app/`
-          : `домен пока недоступен · направь https://${res.domain} на порт core и сохрани заголовок host`;
+        const list = Array.isArray(res.results) && res.results.length
+          ? res.results
+          : [{ domain: res.domain, reachable: res.reachable, status: res.status, error: res.error }];
+        domainStatusEl.textContent = list
+          .map((r) =>
+            r.reachable
+              ? `${r.domain} · доступен · https://${r.domain}/app/`
+              : `${r.domain} · недоступен · направь https://${r.domain} на порт core и сохрани заголовок host${r.error ? ' · ' + r.error : ''}`
+          )
+          .join('\n');
       } catch (err) {
         domainStatusEl.textContent = err.message;
       } finally {
@@ -2718,12 +3024,20 @@ async function openHub() {
     dialog.onsubmit = async e => {
       if (e.submitter?.value !== 'save') return;
       e.preventDefault();
+      if (settings?.supported) {
+        if (!tryAddPendingDomain(output)) return;
+        if (domainList.length === 0 && !lanEnabledInput.checked) {
+          output.textContent = 'нужен хотя бы один домен или включённый локальный доступ';
+          return;
+        }
+      }
       const hubBody = {};
       for (const name of hubFields) {
         const el = q(`input[name="${name}"]`);
         if (!el) continue;
         hubBody[name] = el.type === 'url' ? el.value : el.checked;
       }
+      saveBtn.disabled = true;
       try {
         const savedHub = await api('/admin/api/hub', { method: 'POST', body: JSON.stringify(hubBody) });
         let restarted = false;
@@ -2731,7 +3045,10 @@ async function openHub() {
           const coreRes = await api('/admin/api/core/settings', {
             method: 'POST',
             body: JSON.stringify({
-              domain: domainInput.value.trim(),
+              domains: domainList,
+              lanEnabled: lanEnabledInput.checked,
+              lanAddress: lanAddressInput.value.trim(),
+              lanNodes: lanEnabledInput.checked && lanNodesInput.checked,
               poll: pollInput.checked,
               botToken: botInput.value.trim(),
             }),
@@ -2740,13 +3057,17 @@ async function openHub() {
           botInput.value = '';
           renderCoreSettings(coreRes);
         }
-        renderHubStatus(savedHub);
+        renderHubStatus({ ...savedHub, safeRestart: settings?.safeRestart || savedHub.safeRestart || null });
         if (restarted) {
           output.textContent = 'настройки сохранены · core перезапускается...';
         } else {
           dialog.close();
         }
-      } catch (err) { output.textContent = err.message; }
+      } catch (err) {
+        output.textContent = err.message;
+      } finally {
+        saveBtn.disabled = false;
+      }
     };
     dialog.onclose = () => dialog.remove();
     document.body.append(dialog);

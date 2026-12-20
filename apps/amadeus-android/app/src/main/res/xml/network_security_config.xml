@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android Network Security Config does not support wildcard/CIDR patterns for
+  private LAN ranges (192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10,
+  *.local, etc.) in <domain-config>. We therefore permit cleartext in base-config
+  with system CAs only, keep the default public domain strictly HTTPS-only here,
+  and enforce in MainActivity and PluginViews that http:// is allowed exclusively
+  for verified local/private hosts (isPrivateOrLocalHost).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">amadeus.master-ferrari.com</domain>
+    </domain-config>
+</network-security-config>

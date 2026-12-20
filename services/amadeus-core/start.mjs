@@ -2,10 +2,18 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { publicOrigin } from "./api/public-origin.mjs";
+import {
+  isLanEnabled,
+  isLanNodesEnabled,
+  isValidDomain,
+  normalizeLanAddress,
+  publicOrigin,
+} from "./api/public-origin.mjs";
 
-if (!process.env.AMADEUS_PUBLIC_URL || !process.env.AMADEUS_ADMIN_ID) throw Error("missing Core settings");
-publicOrigin();
+if (!process.env.AMADEUS_ADMIN_ID) throw Error("missing Core settings");
+if (process.env.AMADEUS_PUBLIC_URL) {
+  publicOrigin(process.env);
+}
 const DATA_DIR = "/data";
 const BUNDLED_ROOT = "/srv";
 const STATE_FILE = process.env.AMADEUS_CORE_RELEASE_STATE || path.join(DATA_DIR, "core-release.json");
@@ -13,7 +21,10 @@ const RELEASES_DIR = process.env.AMADEUS_CORE_RELEASES_DIR || path.join(DATA_DIR
 const SETTINGS_FILE = process.env.AMADEUS_CORE_SETTINGS_PATH || path.join(DATA_DIR, "core-settings.json");
 const TOKEN_FILE = process.env.AMADEUS_TELEGRAM_TOKEN_PATH || path.join(DATA_DIR, "telegram.token");
 const LOG_FILE = process.env.AMADEUS_CORE_LOG_PATH || path.join(DATA_DIR, "core.log");
-const DOMAIN_RE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$/;
+const CADDY_CONFIG_PATH =
+  process.env.AMADEUS_CADDY_CONFIG_PATH !== undefined
+    ? String(process.env.AMADEUS_CADDY_CONFIG_PATH).trim()
+    : "/caddy-cfg/Caddyfile";
 
 function secret(file) {
   if (!fs.existsSync(file)) fs.writeFileSync(file, randomBytes(32).toString("hex"), { mode: 0o600, flag: "wx" });
@@ -21,31 +32,191 @@ function secret(file) {
 }
 secret(path.join(DATA_DIR, "chat_api_key"));
 process.env.KURISU_CONTROL_KEY = secret(path.join(DATA_DIR, "control_key"));
+const proxyToken = secret(path.join(DATA_DIR, "proxy_token"));
+process.env.AMADEUS_PROXY_TOKEN = proxyToken;
 process.env.KURISU_TELEGRAM_USERS = process.env.AMADEUS_ADMIN_ID;
 process.env.AMADEUS_CORE_RELEASE_STATE = STATE_FILE;
 process.env.AMADEUS_CORE_RELEASES_DIR = RELEASES_DIR;
 process.env.AMADEUS_CORE_SETTINGS_PATH = SETTINGS_FILE;
 process.env.AMADEUS_TELEGRAM_TOKEN_PATH = TOKEN_FILE;
 process.env.AMADEUS_CORE_LOG_PATH = LOG_FILE;
+process.env.AMADEUS_CADDY_CONFIG_PATH = CADDY_CONFIG_PATH;
 
-const basePublicUrl = process.env.AMADEUS_PUBLIC_URL;
+function parseDomainList(raw) {
+  const items = Array.isArray(raw) ? raw : String(raw || "").split(",");
+  const out = [];
+  const seen = new Set();
+  for (const item of items) {
+    const d = String(item || "").trim().toLowerCase();
+    if (!d || !isValidDomain(d) || seen.has(d)) continue;
+    seen.add(d);
+    out.push(d);
+  }
+  return out;
+}
+
+function safeListenPort(raw) {
+  const s = String(raw || "").trim();
+  if (/^[1-9]\d{0,4}$/.test(s) && Number(s) <= 65535) return s;
+  return "24881";
+}
+
+function safeNormalizeLan(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  try {
+    return normalizeLanAddress(s);
+  } catch {
+    return "";
+  }
+}
+
+const basePublicUrl = String(process.env.AMADEUS_PUBLIC_URL || "").trim();
+const baseDomainsEnv = parseDomainList(process.env.AMADEUS_DOMAINS || "");
+const baseExtraOriginsEnv = String(process.env.AMADEUS_EXTRA_ORIGINS || "").trim();
+const baseLanEnabledEnv = process.env.AMADEUS_LAN_ENABLED;
+const baseLanOriginEnv = safeNormalizeLan(process.env.AMADEUS_LAN_ORIGIN || "");
+const baseLanNodesEnv = process.env.AMADEUS_LAN_NODES;
+const baseListenPort = safeListenPort(process.env.AMADEUS_LISTEN_PORT);
 const basePoll = process.env.AMADEUS_TG_POLLER || "0";
 const baseBotToken = process.env.AMADEUS_TELEGRAM_BOT_TOKEN || "";
 
-function loadRuntimeEnv() {
-  const env = { ...process.env, AMADEUS_PUBLIC_URL: basePublicUrl, AMADEUS_TG_POLLER: basePoll };
-  if (fs.existsSync(SETTINGS_FILE)) {
+function computeBaseConfig() {
+  const domains = [...baseDomainsEnv];
+  const seen = new Set(domains);
+  const addDomain = (d) => {
+    const norm = String(d || "").trim().toLowerCase();
+    if (norm && isValidDomain(norm) && !seen.has(norm)) {
+      seen.add(norm);
+      domains.push(norm);
+    }
+  };
+
+  let lanAddress = baseLanOriginEnv;
+  let customHttpsPublicUrl = "";
+
+  if (basePublicUrl) {
     try {
-      const saved = JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8")) || {};
-      const domain = String(saved.domain || "").trim().toLowerCase();
-      if (domain && domain.length <= 253 && DOMAIN_RE.test(domain)) {
-        env.AMADEUS_PUBLIC_URL = `https://${domain}`;
-      }
-      if (typeof saved.poll === "boolean") {
-        env.AMADEUS_TG_POLLER = saved.poll ? "1" : "0";
+      const u = new URL(basePublicUrl);
+      if (u.protocol === "https:") {
+        if (!u.port && isValidDomain(u.hostname)) {
+          if (domains.length === 0) addDomain(u.hostname);
+        } else {
+          customHttpsPublicUrl = u.origin;
+        }
+      } else if (u.protocol === "http:" && !lanAddress) {
+        lanAddress = safeNormalizeLan(basePublicUrl);
       }
     } catch {}
   }
+
+  if (baseDomainsEnv.length === 0 && baseExtraOriginsEnv) {
+    for (const part of baseExtraOriginsEnv.split(",")) {
+      const item = part.trim();
+      if (!item) continue;
+      try {
+        const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(item) ? item : `https://${item}`);
+        if (u.protocol === "https:" && !u.port && isValidDomain(u.hostname)) {
+          addDomain(u.hostname);
+        } else if (u.protocol === "http:" && !lanAddress) {
+          lanAddress = safeNormalizeLan(u.origin);
+        }
+      } catch {}
+    }
+  }
+
+  const baseEnvView = {
+    AMADEUS_CORE_ONLY: process.env.AMADEUS_CORE_ONLY,
+    AMADEUS_LAN_ENABLED: baseLanEnabledEnv,
+    AMADEUS_LAN_NODES: baseLanNodesEnv,
+  };
+  return {
+    domains,
+    lanEnabled: isLanEnabled(baseEnvView),
+    lanAddress,
+    lanNodes: isLanNodesEnabled(baseEnvView),
+    customHttpsPublicUrl,
+  };
+}
+
+function loadRuntimeEnv() {
+  const base = computeBaseConfig();
+  let domains = [...base.domains];
+  let lanEnabled = base.lanEnabled;
+  let lanAddress = base.lanAddress;
+  let lanNodes = base.lanNodes;
+  let poll = basePoll === "1";
+  let hasSavedDomains = false;
+
+  if (fs.existsSync(SETTINGS_FILE)) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8")) || {};
+      if (Array.isArray(saved.domains)) {
+        domains = parseDomainList(saved.domains);
+        hasSavedDomains = true;
+      } else if (typeof saved.domain === "string") {
+        const d = saved.domain.trim().toLowerCase();
+        if (d && isValidDomain(d)) {
+          domains = [d];
+          hasSavedDomains = true;
+        }
+      }
+      if (typeof saved.lanEnabled === "boolean") {
+        lanEnabled = saved.lanEnabled;
+      }
+      if (typeof saved.lanAddress === "string") {
+        const trimmed = saved.lanAddress.trim();
+        if (!trimmed) {
+          lanAddress = "";
+        } else {
+          const norm = safeNormalizeLan(trimmed);
+          if (norm) lanAddress = norm;
+        }
+      }
+      if (typeof saved.lanNodes === "boolean") {
+        lanNodes = saved.lanNodes;
+      }
+      if (typeof saved.poll === "boolean") {
+        poll = saved.poll;
+      }
+    } catch {}
+  }
+
+  const hasHttpsOrigin = domains.length > 0 || (!hasSavedDomains && Boolean(base.customHttpsPublicUrl));
+  if (!hasHttpsOrigin) {
+    lanEnabled = true;
+  }
+  if (!lanEnabled) {
+    lanNodes = false;
+  }
+
+  const fallbackLocalOrigin = `http://127.0.0.1:${baseListenPort}`;
+  const env = {
+    ...process.env,
+    AMADEUS_PROXY_TOKEN: proxyToken,
+    AMADEUS_LISTEN_PORT: baseListenPort,
+    AMADEUS_LAN_ENABLED: lanEnabled ? "1" : "0",
+    AMADEUS_LAN_ORIGIN: lanAddress,
+    AMADEUS_LAN_NODES: lanNodes ? "1" : "0",
+    AMADEUS_TG_POLLER: poll ? "1" : "0",
+  };
+
+  if (domains.length > 0) {
+    env.AMADEUS_PUBLIC_URL = `https://${domains[0]}`;
+    env.AMADEUS_DOMAINS = domains.join(",");
+    const extra = domains.slice(1).map((d) => `https://${d}`);
+    if (lanEnabled && lanAddress) extra.push(lanAddress);
+    env.AMADEUS_EXTRA_ORIGINS = extra.join(",");
+  } else if (!hasSavedDomains && base.customHttpsPublicUrl) {
+    env.AMADEUS_PUBLIC_URL = base.customHttpsPublicUrl;
+    env.AMADEUS_DOMAINS = "";
+    env.AMADEUS_EXTRA_ORIGINS = lanEnabled && lanAddress ? lanAddress : "";
+  } else {
+    env.AMADEUS_PUBLIC_URL = lanAddress || fallbackLocalOrigin;
+    env.AMADEUS_DOMAINS = "";
+    env.AMADEUS_EXTRA_ORIGINS = "";
+  }
+
   if (fs.existsSync(TOKEN_FILE)) {
     try {
       const tok = fs.readFileSync(TOKEN_FILE, "utf8").trim();
@@ -54,14 +225,65 @@ function loadRuntimeEnv() {
   } else if (baseBotToken) {
     env.AMADEUS_TELEGRAM_BOT_TOKEN = baseBotToken;
   }
-  return env;
+
+  publicOrigin(env);
+  return { env, domains };
 }
 
 function activeOrigin(env) {
   try {
-    return new URL(env.AMADEUS_PUBLIC_URL).origin;
+    return publicOrigin(env);
   } catch {
-    return publicOrigin();
+    return `http://127.0.0.1:${env?.AMADEUS_LISTEN_PORT || baseListenPort}`;
+  }
+}
+
+function safeUpstream(raw) {
+  const s = String(raw || "").trim();
+  const m = /^([a-zA-Z0-9._-]+):([1-9][0-9]{0,4})$/.exec(s);
+  if (!m) return "amadeus-core:24781";
+  const port = Number(m[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return "amadeus-core:24781";
+  return `${m[1]}:${port}`;
+}
+
+function syncCaddyfile(env, domains) {
+  if (!CADDY_CONFIG_PATH) return;
+  const dir = path.dirname(CADDY_CONFIG_PATH);
+  try {
+    fs.accessSync(dir, fs.constants.W_OK);
+  } catch {
+    return;
+  }
+  const safeDomains = parseDomainList(domains);
+  const upstream = safeUpstream(env.AMADEUS_CORE_UPSTREAM);
+  const globalBlock = ["{", "    admin off", "}"];
+  const content =
+    safeDomains.length > 0
+      ? [
+          ...globalBlock,
+          "",
+          `${safeDomains.join(", ")} {`,
+          `    reverse_proxy ${upstream} {`,
+          "        flush_interval -1",
+          `        header_up X-Amadeus-Proxy-Token ${proxyToken}`,
+          "    }",
+          "}",
+          "",
+        ].join("\n")
+      : [...globalBlock, ""].join("\n");
+  try {
+    if (fs.existsSync(CADDY_CONFIG_PATH)) {
+      const current = fs.readFileSync(CADDY_CONFIG_PATH, "utf8");
+      if (current === content) return;
+    }
+    const tmp = `${CADDY_CONFIG_PATH}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, content, { mode: 0o600 });
+    fs.renameSync(tmp, CADDY_CONFIG_PATH);
+  } catch (err) {
+    const msg = `core caddyfile sync failed: ${err?.message || "write error"}\n`;
+    process.stderr.write(msg);
+    appendLog(Buffer.from(msg));
   }
 }
 
@@ -218,7 +440,8 @@ let lastRestartHandledAt = readState().restartRequestedAt || 0;
 
 async function supervise() {
   while (!stopping) {
-    const env = loadRuntimeEnv();
+    const { env, domains } = loadRuntimeEnv();
+    syncCaddyfile(env, domains);
     const origin = activeOrigin(env);
     const state = readState();
     lastRestartHandledAt = Math.max(lastRestartHandledAt, state.restartRequestedAt || 0);

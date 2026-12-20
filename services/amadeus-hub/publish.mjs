@@ -40,7 +40,7 @@ const web = { version, minCoreProtocol: 1, ...blob(gzipSync(JSON.stringify(files
 const skipCoreFile = name => {
   const parts = name.split("/");
   const base = parts.at(-1);
-  if (parts.some(p => p === "node_modules" || p === ".git")) return true;
+  if (parts.some(p => p === "node_modules" || p === ".git" || p.startsWith("."))) return true;
   if (/^\.env/.test(base) || /\.(key|pem|db|db-wal|db-shm|sqlite)$/.test(base)) return true;
   if (/^test.*\.mjs$/.test(base) || /\.test\.mjs$/.test(base)) return true;
   return base === "rules.mjs";

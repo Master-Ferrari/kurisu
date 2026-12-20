@@ -1,10 +1,275 @@
+import Darwin
 import SwiftUI
 import UIKit
 import UserNotifications
 import WebKit
 
-var APP_HOST: String { UserDefaults.standard.string(forKey: "core") ?? "amadeus.master-ferrari.com" }
-private var APP_URL: URL { URL(string: "https://\(APP_HOST)/app/")! }
+private let DEFAULT_CORE_ORIGIN = "https://amadeus.master-ferrari.com"
+private let DOMAIN_HOST_PATTERN = #"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$"#
+private let SINGLE_LABEL_HOST_PATTERN = #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"#
+private let HEX_ONLY_PATTERN = #"^0x[0-9a-f]+$"#
+private let LOCAL_SUFFIX_PATTERN = #"(\.local|\.lan|\.home\.arpa|\.internal|\.localhost)$"#
+private let SCHEME_PREFIX_PATTERN = #"^[a-zA-Z][a-zA-Z0-9+.-]*://"#
+
+private func stripBrackets(_ host: String) -> String {
+    if host.hasPrefix("["), host.hasSuffix("]"), host.count > 2 {
+        return String(host.dropFirst().dropLast())
+    }
+    return host
+}
+
+private func isASCIIDigits(_ s: Substring) -> Bool {
+    !s.isEmpty && s.utf8.allSatisfy { $0 >= 48 && $0 <= 57 }
+}
+
+private func parseIPv4Octets(_ host: String) -> [Int]? {
+    let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 4 else { return nil }
+    var out: [Int] = []
+    out.reserveCapacity(4)
+    for part in parts {
+        guard !(part.count > 1 && part.hasPrefix("0")),
+              part.count <= 3, isASCIIDigits(part), let n = Int(part), (0...255).contains(n) else {
+            return nil
+        }
+        out.append(n)
+    }
+    return out
+}
+
+private func isPrivateIPv4Octets(_ a: Int, _ b: Int, _ c: Int, _ d: Int) -> Bool {
+    guard (0...255).contains(a), (0...255).contains(b),
+          (0...255).contains(c), (0...255).contains(d) else { return false }
+    if a == 127 { return true } // 127.0.0.0/8 loopback
+    if a == 10 { return true } // 10.0.0.0/8 RFC1918
+    if a == 172 && (16...31).contains(b) { return true } // 172.16.0.0/12 RFC1918
+    if a == 192 && b == 168 { return true } // 192.168.0.0/16 RFC1918
+    if a == 169 && b == 254 { return true } // 169.254.0.0/16 link-local
+    if a == 100 && (64...127).contains(b) { return true } // 100.64.0.0/10 CGNAT / Tailscale
+    return false
+}
+
+private func parseIPv6Bytes(_ addr: String) -> [UInt8]? {
+    guard addr.contains(":"), !addr.contains("%") else { return nil }
+    if addr.contains(".") {
+        guard let lastColon = addr.lastIndex(of: ":") else { return nil }
+        let tail = String(addr[addr.index(after: lastColon)...])
+        guard parseIPv4Octets(tail) != nil else { return nil }
+    }
+    var raw = in6_addr()
+    let ok = addr.withCString { inet_pton(AF_INET6, $0, &raw) }
+    guard ok == 1 else { return nil }
+    return withUnsafeBytes(of: &raw) { Array($0) }
+}
+
+private func formatCanonicalIPv6(_ bytes: [UInt8]) -> String? {
+    guard bytes.count == 16 else { return nil }
+    var raw = in6_addr()
+    withUnsafeMutableBytes(of: &raw) { dst in
+        bytes.withUnsafeBytes { src in
+            dst.copyMemory(from: src)
+        }
+    }
+    var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+    guard inet_ntop(AF_INET6, &raw, &buf, socklen_t(INET6_ADDRSTRLEN)) != nil else {
+        return nil
+    }
+    return String(cString: buf).lowercased()
+}
+
+private func canonicalizeHost(_ host: String) -> String {
+    guard host.contains(":"), let bytes = parseIPv6Bytes(host),
+          let formatted = formatCanonicalIPv6(bytes) else {
+        return host
+    }
+    return formatted
+}
+
+func isPrivateOrLocalHost(_ rawHost: String) -> Bool {
+    let h = stripBrackets(rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    guard !h.isEmpty,
+          h.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+          !h.contains("/"), !h.contains("?"), !h.contains("#"), !h.contains("@"), !h.contains("\\") else {
+        return false
+    }
+    if h == "localhost" { return true }
+
+    if let v4 = parseIPv4Octets(h) {
+        return isPrivateIPv4Octets(v4[0], v4[1], v4[2], v4[3])
+    }
+
+    if h.contains(":") {
+        guard let b = parseIPv6Bytes(h), b.count == 16 else { return false }
+        let isMapped = b[0..<10].allSatisfy { $0 == 0 } && b[10] == 0xff && b[11] == 0xff
+        if isMapped {
+            return isPrivateIPv4Octets(Int(b[12]), Int(b[13]), Int(b[14]), Int(b[15]))
+        }
+        if b[0..<15].allSatisfy({ $0 == 0 }) && b[15] == 1 { return true } // ::1 loopback
+        if (b[0] & 0xfe) == 0xfc { return true } // fc00::/7 ULA
+        if b[0] == 0xfe && (b[1] & 0xc0) == 0x80 { return true } // fe80::/10 link-local
+        return false
+    }
+
+    if h.range(of: LOCAL_SUFFIX_PATTERN, options: .regularExpression) != nil {
+        return h.split(separator: ".", omittingEmptySubsequences: false).allSatisfy {
+            String($0).range(of: SINGLE_LABEL_HOST_PATTERN, options: .regularExpression) != nil
+        }
+    }
+
+    if !h.contains("."),
+       h.range(of: SINGLE_LABEL_HOST_PATTERN, options: .regularExpression) != nil,
+       !isASCIIDigits(h[...]),
+       h.range(of: HEX_ONLY_PATTERN, options: .regularExpression) == nil {
+        return true
+    }
+
+    return false
+}
+
+private func isValidCoreHost(_ host: String) -> Bool {
+    guard !host.isEmpty, host.count <= 253,
+          host.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+          !host.contains("/"), !host.contains("?"), !host.contains("#"), !host.contains("@"), !host.contains("\\") else {
+        return false
+    }
+    if let v4 = parseIPv4Octets(host) {
+        return !(v4[0] == 0 && v4[1] == 0 && v4[2] == 0 && v4[3] == 0)
+    }
+    if host.contains(":") {
+        guard let b = parseIPv6Bytes(host), b.count == 16 else { return false }
+        let allZero = b.allSatisfy { $0 == 0 }
+        let mappedZero = b[0..<10].allSatisfy { $0 == 0 } && b[10] == 0xff && b[11] == 0xff &&
+            b[12..<16].allSatisfy { $0 == 0 }
+        return !allZero && !mappedZero
+    }
+    if isPrivateOrLocalHost(host) { return true }
+    return host.range(of: DOMAIN_HOST_PATTERN, options: .regularExpression) != nil
+}
+
+private func parseAuthority(_ authority: String, allowBareIPv6: Bool) -> (host: String, port: Int?)? {
+    guard !authority.isEmpty,
+          authority.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+          !authority.contains("/"), !authority.contains("?"), !authority.contains("#"),
+          !authority.contains("@"), !authority.contains("\\") else {
+        return nil
+    }
+    if authority.hasPrefix("[") {
+        guard let close = authority.firstIndex(of: "]") else { return nil }
+        let host = String(authority[authority.index(after: authority.startIndex)..<close]).lowercased()
+        guard host.contains(":"), parseIPv6Bytes(host) != nil else { return nil }
+        let rest = authority[authority.index(after: close)...]
+        if rest.isEmpty { return (host, nil) }
+        guard rest.hasPrefix(":") else { return nil }
+        let portStr = rest.dropFirst()
+        guard isASCIIDigits(portStr), let port = Int(portStr), (1...65535).contains(port),
+              String(port) == String(portStr) else {
+            return nil
+        }
+        return (host, port)
+    }
+    if authority.contains("[") || authority.contains("]") { return nil }
+    guard let firstColon = authority.firstIndex(of: ":") else {
+        return (authority.lowercased(), nil)
+    }
+    if let lastColon = authority.lastIndex(of: ":"), firstColon != lastColon {
+        guard allowBareIPv6 else { return nil }
+        let host = authority.lowercased()
+        guard parseIPv6Bytes(host) != nil else { return nil }
+        return (host, nil)
+    }
+    let host = String(authority[..<firstColon]).lowercased()
+    let portStr = authority[authority.index(after: firstColon)...]
+    guard isASCIIDigits(portStr), let port = Int(portStr), (1...65535).contains(port),
+          String(port) == String(portStr) else {
+        return nil
+    }
+    return (host, port)
+}
+
+private func parseCoreOriginWithError(_ raw: String) -> (origin: String?, error: String?) {
+    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty,
+          text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+          !text.contains("?"), !text.contains("#"), !text.contains("@"), !text.contains("\\") else {
+        return (nil, "некорректный адрес сервера")
+    }
+
+    let explicitScheme: String?
+    let remainder: String
+    if let match = text.range(of: SCHEME_PREFIX_PATTERN, options: .regularExpression) {
+        let s = String(text[match]).replacingOccurrences(of: "://", with: "").lowercased()
+        guard s == "https" || s == "http" else { return (nil, "некорректный адрес сервера") }
+        explicitScheme = s
+        remainder = String(text[match.upperBound...])
+    } else {
+        guard !text.contains("://") else { return (nil, "некорректный адрес сервера") }
+        explicitScheme = nil
+        remainder = text
+    }
+
+    let authority = remainder.hasSuffix("/") ? String(remainder.dropLast()) : remainder
+    guard !authority.isEmpty, !authority.contains("/") else {
+        return (nil, "некорректный адрес сервера")
+    }
+
+    guard let parsed = parseAuthority(authority, allowBareIPv6: explicitScheme == nil),
+          isValidCoreHost(parsed.host) else {
+        return (nil, "некорректный адрес сервера")
+    }
+
+    let host = canonicalizeHost(parsed.host)
+    let scheme = explicitScheme ?? (isPrivateOrLocalHost(host) ? "http" : "https")
+    if scheme == "http" && !isPrivateOrLocalHost(host) {
+        return (nil, "http:// разрешён только для локальной сети")
+    }
+
+    let port: Int?
+    if let p = parsed.port {
+        if (scheme == "https" && p == 443) || (scheme == "http" && p == 80) {
+            port = nil
+        } else {
+            port = p
+        }
+    } else {
+        port = nil
+    }
+
+    let hostPart = host.contains(":") ? "[\(host)]" : host
+    let portPart = port.map { ":\($0)" } ?? ""
+    return ("\(scheme)://\(hostPart)\(portPart)", nil)
+}
+
+func normalizeCoreOrigin(_ raw: String) -> String? {
+    parseCoreOriginWithError(raw).origin
+}
+
+private func effectivePort(scheme: String, port: Int?) -> Int {
+    if let p = port, p > 0 { return p }
+    return scheme == "https" ? 443 : (scheme == "http" ? 80 : -1)
+}
+
+func matchesCoreOrigin(scheme: String?, host: String?, port: Int?, coreOrigin: String = APP_ORIGIN) -> Bool {
+    guard let rawScheme = scheme?.lowercased(), rawScheme == "https" || rawScheme == "http",
+          let rawHost = host, !rawHost.isEmpty else {
+        return false
+    }
+    let normHost = canonicalizeHost(stripBrackets(rawHost.lowercased()))
+    let normPort = effectivePort(scheme: rawScheme, port: port)
+
+    guard let sep = coreOrigin.range(of: "://") else { return false }
+    let coreScheme = String(coreOrigin[..<sep.lowerBound]).lowercased()
+    guard let parsed = parseAuthority(String(coreOrigin[sep.upperBound...]), allowBareIPv6: false) else {
+        return false
+    }
+    let coreHost = canonicalizeHost(parsed.host)
+    let corePort = effectivePort(scheme: coreScheme, port: parsed.port)
+    return rawScheme == coreScheme && normHost == coreHost && normPort == corePort
+}
+
+var APP_ORIGIN: String {
+    normalizeCoreOrigin(UserDefaults.standard.string(forKey: "core") ?? DEFAULT_CORE_ORIGIN) ?? DEFAULT_CORE_ORIGIN
+}
+private var APP_URL: URL { URL(string: "\(APP_ORIGIN)/app/")! }
 private let DEFAULT_BG_HEX = "#130e20"
 
 extension UIColor {
@@ -71,15 +336,29 @@ struct AmadeusWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         @objc func chooseCore() {
-            let panel = UIAlertController(title: "домен доверенного сервера", message: nil, preferredStyle: .alert)
-            panel.addTextField { $0.text = APP_HOST }
+            let panel = UIAlertController(title: "адрес доверенного сервера", message: nil, preferredStyle: .alert)
+            panel.addTextField {
+                $0.text = APP_ORIGIN
+                $0.placeholder = "https://... или 192.168.1.50:24881"
+                $0.autocapitalizationType = .none
+                $0.autocorrectionType = .no
+                $0.keyboardType = .URL
+            }
             panel.addAction(UIAlertAction(title: "отмена", style: .cancel))
             panel.addAction(UIAlertAction(title: "открыть", style: .default) { [weak self, weak panel] _ in
-                guard let host = panel?.textFields?.first?.text?.lowercased(),
-                      host.range(of: #"^[a-z0-9-]+(\.[a-z0-9-]+)+$"#, options: .regularExpression) != nil,
-                      URL(string: "https://\(host)/app/")?.host == host else { return }
-                UserDefaults.standard.set(host, forKey: "core")
-                self?.state.reload()
+                let raw = panel?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let parsed = parseCoreOriginWithError(raw)
+                guard let origin = parsed.origin else {
+                    let reason = parsed.error ?? "некорректный адрес сервера"
+                    let errAlert = UIAlertController(title: "неверный адрес", message: reason, preferredStyle: .alert)
+                    errAlert.addAction(UIAlertAction(title: "ок", style: .default))
+                    self?.state.webView?.window?.rootViewController?.present(errAlert, animated: true)
+                    return
+                }
+                if origin != APP_ORIGIN {
+                    UserDefaults.standard.set(origin, forKey: "core")
+                    self?.state.reload()
+                }
             })
             state.webView?.window?.rootViewController?.present(panel, animated: true)
         }
@@ -139,8 +418,8 @@ struct AmadeusWebView: UIViewRepresentable {
                 return
             }
             let scheme = url.scheme?.lowercased() ?? ""
-            if scheme == "https", (url.port ?? 443) == 443,
-               url.host?.lowercased() == APP_HOST {
+            if url.user == nil, url.password == nil,
+               matchesCoreOrigin(scheme: url.scheme, host: url.host, port: url.port) {
                 decisionHandler(.allow)
                 return
             }
@@ -218,7 +497,7 @@ struct AmadeusWebView: UIViewRepresentable {
             type: WKMediaCaptureType,
             decisionHandler: @escaping (WKPermissionDecision) -> Void
         ) {
-            if origin.host.lowercased() == APP_HOST && type == .microphone {
+            if matchesCoreOrigin(scheme: origin.protocol, host: origin.host, port: origin.port) && type == .microphone {
                 decisionHandler(.grant)
             } else {
                 decisionHandler(.deny)

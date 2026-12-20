@@ -24,6 +24,13 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Amadeus использует локальную сеть для подключения к вашему серверу Amadeus Core.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Amadeus использует микрофон для записи голосовых сообщений.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

@@ -47,11 +47,214 @@ read_input() {
 
 valid_domain() {
   local d=$1 LC_ALL=C
-  [[ ${#d} -le 253 && $d =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$ ]]
+  [[ ${#d} -le 253 && $d =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$ ]] || return 1
+  [[ ! $d =~ \.(local|lan|home\.arpa|internal|localhost)$ ]]
+}
+parse_domains() {
+  local raw item d out=''
+  local -a parts=()
+  raw=$(clean_input "$1")
+  [[ -n $raw && $raw != ,* && $raw != *, ]] || return 1
+  IFS=',' read -r -a parts <<<"$raw" || :
+  (( ${#parts[@]} > 0 )) || return 1
+  for item in "${parts[@]}"; do
+    d=$(printf '%s' "$(clean_input "$item")" | tr '[:upper:]' '[:lower:]')
+    [[ -n $d ]] && valid_domain "$d" || return 1
+    if [[ ",$out," != *",$d,"* ]]; then
+      if [[ -n $out ]]; then out="$out,$d"; else out=$d; fi
+    fi
+  done
+  [[ -n $out ]] || return 1
+  printf '%s' "$out"
 }
 valid_admin() { local LC_ALL=C; [[ $1 =~ ^[1-9][0-9]{4,18}$ ]]; }
 valid_port() { local LC_ALL=C; [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 valid_token() { local LC_ALL=C; [[ $1 =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{20,}$ ]]; }
+
+valid_private_ipv4() {
+  local ip=$1 a b c d LC_ALL=C
+  [[ $ip =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || return 1
+  a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]} c=${BASH_REMATCH[3]} d=${BASH_REMATCH[4]}
+  (( a <= 255 && b <= 255 && c <= 255 && d <= 255 )) || return 1
+  (( a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) || (a == 100 && b >= 64 && b <= 127) ))
+}
+
+valid_ipv6() {
+  local ip=$1 head tail left right seg count=0 LC_ALL=C
+  local -a parts=()
+  [[ -n $ip && $ip =~ ^[0-9a-f:.]+$ ]] || return 1
+  [[ $ip != *:::* ]] || return 1
+  if [[ $ip == :* && $ip != ::* ]]; then return 1; fi
+  if [[ $ip == *: && $ip != *:: ]]; then return 1; fi
+  if [[ $ip == *.* ]]; then
+    [[ $ip == *:* ]] || return 1
+    head=${ip%:*}
+    tail=${ip##*:}
+    [[ $tail =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || return 1
+    (( BASH_REMATCH[1] <= 255 && BASH_REMATCH[2] <= 255 && BASH_REMATCH[3] <= 255 && BASH_REMATCH[4] <= 255 )) || return 1
+    ip="${head}:0:0"
+  fi
+  if [[ $ip == *::* ]]; then
+    left=${ip%%::*}
+    right=${ip#*::}
+    [[ $right != *::* ]] || return 1
+    if [[ -n $left ]]; then
+      IFS=':' read -r -a parts <<<"$left" || :
+      for seg in "${parts[@]}"; do
+        [[ $seg =~ ^[0-9a-f]{1,4}$ ]] || return 1
+        count=$((count + 1))
+      done
+    fi
+    if [[ -n $right ]]; then
+      IFS=':' read -r -a parts <<<"$right" || :
+      for seg in "${parts[@]}"; do
+        [[ $seg =~ ^[0-9a-f]{1,4}$ ]] || return 1
+        count=$((count + 1))
+      done
+    fi
+    (( count < 8 ))
+  else
+    IFS=':' read -r -a parts <<<"$ip" || :
+    for seg in "${parts[@]}"; do
+      [[ $seg =~ ^[0-9a-f]{1,4}$ ]] || return 1
+      count=$((count + 1))
+    done
+    (( count == 8 ))
+  fi
+}
+
+valid_local_host() {
+  local h=$1 first hex hi lo LC_ALL=C
+  h=$(printf '%s' "$h" | tr '[:upper:]' '[:lower:]')
+  [[ -n $h ]] || return 1
+  if [[ $h == '['*']' ]]; then
+    h=${h#\[}
+    h=${h%\]}
+  fi
+  [[ -n $h && $h != *[[:space:]/?#@%]* ]] || return 1
+  [[ $h == localhost ]] && return 0
+  if [[ $h =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    valid_private_ipv4 "$h"
+    return $?
+  fi
+  if [[ $h == *:* ]]; then
+    valid_ipv6 "$h" || return 1
+    [[ $h == '::1' || $h == '0:0:0:0:0:0:0:1' ]] && return 0
+    if [[ $h =~ ^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$ ]]; then
+      hi=$((16#${BASH_REMATCH[1]}))
+      lo=$((16#${BASH_REMATCH[2]}))
+      valid_private_ipv4 "$(( (hi >> 8) & 255 )).$(( hi & 255 )).$(( (lo >> 8) & 255 )).$(( lo & 255 ))"
+      return $?
+    fi
+    if [[ $h =~ ^::ffff:(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+      valid_private_ipv4 "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.${BASH_REMATCH[4]}"
+      return $?
+    fi
+    first=${h%%:*}
+    if [[ $first =~ ^[0-9a-f]{1,4}$ ]]; then
+      hex=$((16#$first))
+      (( (hex >= 0xfc00 && hex <= 0xfdff) || (hex >= 0xfe80 && hex <= 0xfebf) )) && return 0
+    fi
+    return 1
+  fi
+  if [[ $h =~ \.(local|lan|home\.arpa|internal|localhost)$ ]]; then
+    local lbl
+    local -a labels=()
+    IFS='.' read -r -a labels <<<"$h" || :
+    for lbl in "${labels[@]}"; do
+      [[ $lbl =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || return 1
+    done
+    return 0
+  fi
+  if [[ $h != *.* && $h =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ && ! $h =~ ^[0-9]+$ && ! $h =~ ^0x[0-9a-f]+$ ]]; then
+    return 0
+  fi
+  return 1
+}
+
+normalize_lan_address() {
+  local raw default_port=${2:-} has_scheme=0 scheme='http' rest host port_part='' LC_ALL=C
+  raw=$(clean_input "$1")
+  [[ -n $raw ]] || return 1
+  if [[ $raw =~ ^([a-zA-Z][a-zA-Z0-9+.-]*)://(.*)$ ]]; then
+    has_scheme=1
+    scheme=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+    rest=${BASH_REMATCH[2]}
+    [[ $scheme == http || $scheme == https ]] || return 1
+  else
+    rest=$raw
+  fi
+  rest=${rest%/}
+  [[ -n $rest && $rest != *[[:space:]/?#@%]* ]] || return 1
+  if [[ $rest == '['* ]]; then
+    if [[ $rest =~ ^(\[[0-9a-fA-F:.]+\])(:([0-9]+))?$ ]]; then
+      host=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+      port_part=${BASH_REMATCH[3]:-}
+    else
+      return 1
+    fi
+  elif [[ $rest == *:* ]]; then
+    host=$(printf '%s' "${rest%:*}" | tr '[:upper:]' '[:lower:]')
+    port_part=${rest##*:}
+    [[ $host != *:* && -n $port_part ]] || return 1
+  else
+    host=$(printf '%s' "$rest" | tr '[:upper:]' '[:lower:]')
+  fi
+  valid_local_host "$host" || return 1
+  if [[ -n $port_part ]]; then
+    valid_port "$port_part" || return 1
+  elif [[ $has_scheme == 0 && -n $default_port && $default_port != 80 ]]; then
+    port_part=$default_port
+  fi
+  if [[ ( $scheme == http && $port_part == 80 ) || ( $scheme == https && $port_part == 443 ) ]]; then
+    port_part=''
+  fi
+  if [[ -n $port_part ]]; then
+    printf '%s://%s:%s' "$scheme" "$host" "$port_part"
+  else
+    printf '%s://%s' "$scheme" "$host"
+  fi
+}
+
+lan_ip() {
+  local ip='' os=''
+  if command -v ip >/dev/null 2>&1; then
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)
+  fi
+  if [[ -z $ip ]] && command -v hostname >/dev/null 2>&1; then
+    ip=$(hostname -I 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i !~ /^127\./ && $i !~ /^169\.254\./){print $i; exit}}' || true)
+  fi
+  if [[ -z $ip ]]; then
+    os=$(uname -s 2>/dev/null || true)
+    case "$os" in
+      Darwin)
+        if command -v ipconfig >/dev/null 2>&1; then
+          ip=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)
+        fi
+        if [[ -z $ip ]] && command -v ifconfig >/dev/null 2>&1; then
+          ip=$(ifconfig 2>/dev/null | awk '/inet / && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $2 !~ /^127\./ && $2 !~ /^169\.254\./ {print $2; exit}' || true)
+        fi
+        ;;
+      MINGW*|MSYS*|CYGWIN*)
+        if command -v powershell.exe >/dev/null 2>&1; then
+          ip=$(powershell.exe -NoProfile -NonInteractive -Command 'try { $s = New-Object Net.Sockets.UdpClient; $s.Connect("1.1.1.1", 80); $s.Client.LocalEndPoint.Address.IPAddressToString; $s.Close() } catch {}' 2>/dev/null | tr -d '\r\n' || true)
+        fi
+        if [[ -z $ip ]] && command -v ipconfig >/dev/null 2>&1; then
+          ip=$(ipconfig 2>/dev/null | tr -d '\r' | awk '/IPv4/ {for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i !~ /^127\./ && $i !~ /^169\.254\./) {print $i; exit}}' || true)
+        fi
+        ;;
+      *)
+        if command -v ifconfig >/dev/null 2>&1; then
+          ip=$(ifconfig 2>/dev/null | awk '/inet / {for(i=1;i<=NF;i++) {v=$i; sub(/^addr:/,"",v); if(v ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && v !~ /^127\./ && v !~ /^169\.254\./){print v; exit}}}' || true)
+        fi
+        ;;
+    esac
+  fi
+  ip=${ip%$'\r'}
+  if valid_private_ipv4 "$ip" && [[ $ip != 127.* ]]; then
+    printf '%s' "$ip"
+  fi
+}
 
 bot() {
   local allow_cancel=${1:-0} token
@@ -92,39 +295,97 @@ bot() {
 }
 
 setup() {
-  local choice
+  local choice raw_domains='' lip='' hint='' lan_input=''
   name=${NAME:-amadeus-core}
   [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die 'invalid core container name'
-  domain=${DOMAIN:-}
+  domain=''
+  domains=''
   admin=${ADMIN_ID:-}
   port=${PORT:-}
   proxy=${CADDY:-}
   poll=${POLL:-0}
+  lan_enabled=${LAN_ENABLED:-1}
+  lan_address=${LAN_ADDRESS:-}
+  lan_nodes=${LAN_NODES:-$lan_enabled}
   hub=${AMADEUS_HUB_URL-https://amadeus-hub.master-ferrari.com}
   mirror=${AMADEUS_HUB_MIRROR:-}
   key=${AMADEUS_HUB_KEY:-}
   net=${HUB_NETWORK:-}
 
-  if [[ ${NONINTERACTIVE:-0} != 1 && -z ${DOMAIN:-} ]]; then
+  if [[ -n ${DOMAIN:-} && -n ${DOMAINS:-} ]]; then
+    raw_domains="${DOMAIN},${DOMAINS}"
+  elif [[ -n ${DOMAINS:-} ]]; then
+    raw_domains=${DOMAINS}
+  elif [[ -n ${DOMAIN:-} ]]; then
+    raw_domains=${DOMAIN}
+  fi
+
+  if [[ ${NONINTERACTIVE:-0} != 1 && -z $raw_domains ]]; then
     header 'Amadeus / core setup'
   fi
 
-  if [[ -n $domain ]]; then
-    domain=$(printf '%s' "$(clean_input "$domain")" | tr '[:upper:]' '[:lower:]')
-    valid_domain "$domain" || die 'invalid DOMAIN — enter core hostname only, e.g. core.example.org'
+  if [[ ${LAN_ONLY:-0} == 1 ]]; then
+    if [[ -n $proxy && $proxy != 2 ]]; then
+      die 'LAN_ONLY=1 conflicts with CADDY=0/1'
+    fi
+    proxy=2
+  elif [[ -n $proxy ]]; then
+    [[ $proxy =~ ^[012]$ ]] || die 'invalid CADDY value — expected 0, 1, or 2'
+  elif [[ -n $raw_domains ]]; then
+    proxy=0
+  elif [[ ${NONINTERACTIVE:-0} == 1 ]]; then
+    die 'DOMAIN/DOMAINS or LAN_ONLY=1 (CADDY=2) is required in non-interactive mode'
   else
-    [[ ${NONINTERACTIVE:-0} != 1 ]] || die 'DOMAIN is required in non-interactive mode'
-    printf '\n%score domain%s %s(e.g. core.example.org)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
+    printf '\n%score access mode%s\n' "$c_bold" "$c_reset"
+    printf '  %s1%s  local network only (http, no domain)\n' "$c_bold" "$c_reset"
+    printf '  %s2%s  automatic caddy (https, ports 80 and 443)\n' "$c_bold" "$c_reset"
+    printf '  %s3%s  external reverse proxy or tunnel (https)\n' "$c_bold" "$c_reset"
     while true; do
-      read_input domain || exit 1
-      domain=$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')
-      if valid_domain "$domain"; then break; fi
-      if [[ -z $domain ]]; then
-        err 'core domain is required'
-      else
-        err 'invalid core domain — enter hostname only, e.g. core.example.org (no protocol, port, or path)'
-      fi
+      read_input choice || exit 1
+      case "$choice" in
+        1) proxy=2; break ;;
+        2)
+          if [[ ${TEST_ONLY:-0} == 1 ]]; then
+            err 'TEST_ONLY=1 is not compatible with automatic caddy — choose 1 or 3'
+            continue
+          fi
+          proxy=1; break ;;
+        3) proxy=0; break ;;
+        '') err 'choice is required — enter 1, 2, or 3' ;;
+        *) err 'invalid choice — enter 1, 2, or 3' ;;
+      esac
     done
+  fi
+
+  if [[ $proxy == 2 ]]; then
+    [[ -z $raw_domains ]] || die 'DOMAIN/DOMAINS cannot be used with local network only mode'
+    domain=''
+    domains=''
+    lan_enabled=1
+    lan_nodes=1
+  else
+    if [[ -n $raw_domains ]]; then
+      domains=$(parse_domains "$raw_domains") || die 'invalid DOMAIN/DOMAINS — enter hostname(s) only, e.g. core.example.org or a.example.org,b.example.org'
+    else
+      [[ ${NONINTERACTIVE:-0} != 1 ]] || die 'DOMAIN or DOMAINS is required in non-interactive mode'
+      printf '\n%score domain(s)%s %s(e.g. core.example.org or a.example.org,b.example.org)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
+      while true; do
+        read_input raw_domains || exit 1
+        if [[ -z $raw_domains ]]; then
+          err 'core domain is required'
+        elif domains=$(parse_domains "$raw_domains"); then
+          break
+        else
+          err 'invalid core domain(s) — enter hostname(s) only, comma-separated, e.g. core.example.org (no protocol, port, or path)'
+        fi
+      done
+    fi
+    domain=${domains%%,*}
+    [[ $lan_enabled =~ ^[01]$ ]] || die 'invalid LAN_ENABLED value — expected 0 or 1'
+    [[ $lan_nodes =~ ^[01]$ ]] || die 'invalid LAN_NODES value — expected 0 or 1'
+    if [[ $lan_enabled == 0 ]]; then
+      lan_nodes=0
+    fi
   fi
 
   if [[ -n $admin ]]; then
@@ -144,38 +405,18 @@ setup() {
     done
   fi
 
-  if [[ -n $proxy ]]; then
-    [[ $proxy =~ ^[01]$ ]] || die 'invalid CADDY value — expected 0 or 1'
-  elif [[ -n ${DOMAIN:-} || ${NONINTERACTIVE:-0} == 1 ]]; then
-    proxy=0
-  else
-    printf '\n%shttps mode for core%s\n' "$c_bold" "$c_reset"
-    printf '  %s1%s  automatic caddy (ports 80 and 443)\n' "$c_bold" "$c_reset"
-    printf '  %s2%s  external reverse proxy or tunnel\n' "$c_bold" "$c_reset"
-    while true; do
-      read_input choice || exit 1
-      case "$choice" in
-        1)
-          if [[ ${TEST_ONLY:-0} == 1 ]]; then
-            err 'TEST_ONLY=1 requires option 2 (external reverse proxy or tunnel)'
-            continue
-          fi
-          proxy=1; break ;;
-        2) proxy=0; break ;;
-        '') err 'choice is required — enter 1 or 2' ;;
-        *) err 'invalid choice — enter 1 or 2' ;;
-      esac
-    done
-  fi
-
-  if [[ $proxy == 0 ]]; then
+  if [[ $proxy == 0 || $proxy == 2 ]]; then
     if [[ -n $port ]]; then
       port=$(clean_input "$port")
       valid_port "$port" || die 'invalid PORT — enter a number from 1 to 65535'
-    elif [[ -n ${DOMAIN:-} || ${NONINTERACTIVE:-0} == 1 ]]; then
+    elif [[ -n ${DOMAIN:-} || -n ${DOMAINS:-} || ${NONINTERACTIVE:-0} == 1 ]]; then
       port=24881
     else
-      printf '\n%slocal port for core upstream%s %s(1-65535)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
+      if [[ $proxy == 2 ]]; then
+        printf '\n%slocal port for core%s %s(1-65535)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
+      else
+        printf '\n%slocal port for core upstream%s %s(1-65535)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
+      fi
       while true; do
         read_input port || exit 1
         if valid_port "$port"; then break; fi
@@ -187,13 +428,40 @@ setup() {
       done
     fi
   else
-    port=${port:-24881}
+    if [[ -n $port ]]; then
+      port=$(clean_input "$port")
+      valid_port "$port" || die 'invalid PORT — enter a number from 1 to 65535'
+    else
+      port=24881
+    fi
+  fi
+
+  if [[ -n $lan_address ]]; then
+    lan_address=$(normalize_lan_address "$lan_address" "$port") || die 'invalid LAN_ADDRESS — enter a local or private host/IP, e.g. 192.168.1.10:24881'
+  elif [[ $proxy == 2 ]]; then
+    lip=$(lan_ip || true)
+    hint="${lip:-127.0.0.1}:$port"
+    if [[ ${NONINTERACTIVE:-0} == 1 ]]; then
+      lan_address=$(normalize_lan_address "$hint" "$port")
+    else
+      printf '\n%slan address%s %s(e.g. %s)%s\n' "$c_bold" "$c_reset" "$c_dim" "$hint" "$c_reset"
+      while true; do
+        read_input lan_input || exit 1
+        if [[ -z $lan_input ]]; then
+          err "lan address is required — e.g. $hint"
+        elif lan_address=$(normalize_lan_address "$lan_input" "$port"); then
+          break
+        else
+          err "invalid lan address — enter a local or private IP/host (e.g. $hint)"
+        fi
+      done
+    fi
   fi
 
   [[ $poll =~ ^[01]$ ]] || die 'invalid POLL value — expected 0 or 1'
-  [[ ${TEST_ONLY:-0} != 1 || $proxy == 0 ]] || die 'TEST_ONLY=1 requires external proxy mode (CADDY=0)'
+  [[ ${TEST_ONLY:-0} != 1 || $proxy != 1 ]] || die 'TEST_ONLY=1 cannot be used with automatic caddy (CADDY=1)'
 
-  if [[ -z ${AMADEUS_HUB_URL+x} && -z ${DOMAIN:-} && ${NONINTERACTIVE:-0} != 1 ]]; then
+  if [[ -z ${AMADEUS_HUB_URL+x} && -z ${DOMAIN:-} && -z ${DOMAINS:-} && ${NONINTERACTIVE:-0} != 1 ]]; then
     printf '\n%shub connection%s %s(web, core, and client updates)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
     printf '  %s1%s  official hub (recommended)\n' "$c_bold" "$c_reset"
     printf '  %s2%s  standalone (no hub)\n' "$c_bold" "$c_reset"
@@ -208,20 +476,45 @@ setup() {
     done
   fi
 
-  for v in "$hub" "$key" "$mirror" "$net"; do
+  for v in "$hub" "$key" "$mirror" "$net" "$domains" "$lan_address"; do
     [[ $v != *$'\n'* ]] || die 'invalid newline in configuration'
   done
 }
 
 save() {
-  printf '%s\n' "$engine" "$name" "$image" "$domain" "$admin" "$proxy" "$port" "$poll" "$hub" "$key" "$mirror" "$net" >config.new
+  printf '%s\n' \
+    "$engine" "$name" "$image" "$domain" "$admin" "$proxy" "$port" "$poll" \
+    "$hub" "$key" "$mirror" "$net" \
+    "$domains" "$lan_enabled" "$lan_address" "$lan_nodes" >config.new
   mv config.new config
 }
 
 if [[ -f config ]]; then
-  { for field in engine name image domain admin proxy port poll hub key mirror net; do
+  {
+    for field in engine name image domain admin proxy port poll hub key mirror net; do
       IFS= read -r "$field" || die 'corrupted config file'
-    done; } <config
+    done
+    domains='' lan_enabled='' lan_address='' lan_nodes=''
+    IFS= read -r domains || :
+    IFS= read -r lan_enabled || :
+    IFS= read -r lan_address || :
+    IFS= read -r lan_nodes || :
+  } <config
+  if [[ -z $domains && -n $domain ]]; then
+    domains=$domain
+  fi
+  if [[ -z $domain && -n $domains ]]; then
+    domain=${domains%%,*}
+  fi
+  if [[ -z $lan_enabled ]]; then
+    lan_enabled=1
+  fi
+  if [[ -z $lan_nodes ]]; then
+    lan_nodes=$lan_enabled
+  fi
+  if [[ $lan_enabled == 0 ]]; then
+    lan_nodes=0
+  fi
 elif [[ ${1:-} == deploy ]]; then
   engine=$ENGINE
   image=$2
@@ -242,45 +535,69 @@ container_state() {
   s=${s%$'\r'}
   if [[ -n $s ]]; then printf '%s' "$s"; else printf 'stopped'; fi
 }
+core_has_caddy_cfg() {
+  "$engine" inspect --format '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$name" 2>/dev/null \
+    | tr -d '\r' | grep -Fxq '/caddy-cfg'
+}
+caddy_has_cfg() {
+  "$engine" inspect --format '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$name-caddy" 2>/dev/null \
+    | tr -d '\r' | grep -Fxq '/etc/caddy'
+}
 
 domain_guide() {
+  local d list_str=''
+  local -a targets=("$@")
+  if (( ${#targets[@]} == 0 )) && [[ -n $domains ]]; then
+    IFS=',' read -r -a targets <<<"$domains" || :
+  fi
+  (( ${#targets[@]} > 0 )) || return 0
   printf '\n%sdomain setup%s ' "$c_bold" "$c_reset"
   if [[ $proxy == 1 ]]; then
+    list_str=$(IFS=', '; printf '%s' "${targets[*]}")
     printf '%s(automatic caddy)%s\n' "$c_dim" "$c_reset"
-    printf '  1. point DNS A / AAAA record for %s to this machine public IP\n' "$domain"
+    printf '  1. point DNS A / AAAA record for %s to this machine public IP\n' "$list_str"
     printf '  2. allow inbound TCP ports 80 and 443\n'
   else
     printf '%s(external proxy or tunnel)%s\n' "$c_dim" "$c_reset"
-    printf '  1. route https://%s to http://127.0.0.1:%s\n' "$domain" "$port"
-    printf '  2. preserve Host header and disable response buffering (SSE / WebSocket)\n'
+    for d in "${targets[@]}"; do
+      printf '  1. route https://%s to http://127.0.0.1:%s\n' "$d" "$port"
+    done
+    printf '  2. preserve Host and X-Forwarded-Proto: https headers, and disable response buffering (SSE / WebSocket)\n'
   fi
 }
 
 check_domain() {
   [[ ${NONINTERACTIVE:-0} != 1 && ${AMADEUS_SKIP_DOMAIN_CHECK:-0} != 1 ]] || return 0
-  if curl -fsS --connect-timeout 4 --max-time 6 "https://$domain/app/" >/dev/null 2>&1; then
-    printf '%-10s %sreachable%s\n' 'domain' "$c_ok" "$c_reset"
-  else
-    printf '%-10s %snot reachable yet%s\n' 'domain' "$c_warn" "$c_reset"
-    domain_guide
-  fi
-}
-
-lan_ip() {
-  local ip=''
-  if command -v ip >/dev/null 2>&1; then
-    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
-  elif command -v hostname >/dev/null 2>&1; then
-    ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-  fi
-  ip=${ip%$'\r'}
-  if [[ $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ && $ip != 127.* ]]; then
-    printf '%s' "$ip"
+  [[ $proxy != 2 && -n $domains ]] || return 0
+  local d failed=0
+  local -a dom_arr=() failed_list=()
+  IFS=',' read -r -a dom_arr <<<"$domains" || :
+  for d in "${dom_arr[@]}"; do
+    [[ -n $d ]] || continue
+    if curl -fsS --connect-timeout 4 --max-time 6 "https://$d/app/" >/dev/null 2>&1; then
+      if (( ${#dom_arr[@]} == 1 )); then
+        printf '%-10s %sreachable%s\n' 'domain' "$c_ok" "$c_reset"
+      else
+        printf '%-10s %sreachable%s %s(%s)%s\n' 'domain' "$c_ok" "$c_reset" "$c_dim" "$d" "$c_reset"
+      fi
+    else
+      if (( ${#dom_arr[@]} == 1 )); then
+        printf '%-10s %snot reachable yet%s\n' 'domain' "$c_warn" "$c_reset"
+      else
+        printf '%-10s %snot reachable yet%s %s(%s)%s\n' 'domain' "$c_warn" "$c_reset" "$c_dim" "$d" "$c_reset"
+      fi
+      failed=1
+      failed_list+=("$d")
+    fi
+  done
+  if [[ $failed == 1 ]]; then
+    domain_guide "${failed_list[@]}"
   fi
 }
 
 status() {
-  local state cstate badge lip
+  local state cstate badge lip lan_base d idx=0
+  local -a dom_arr=()
   state=$(container_state "$name")
   if [[ $state == running ]]; then
     badge="${c_ok}running${c_reset}"
@@ -288,21 +605,46 @@ status() {
     badge="${c_err}${state}${c_reset}"
   fi
   printf '%-10s %s %s(%s)%s\n' 'status' "$badge" "$c_dim" "$name" "$c_reset"
-  if [[ $proxy == 1 ]]; then
+  if [[ $proxy == 2 ]]; then
+    printf '%-10s local network (http)\n' 'mode'
+  elif [[ $proxy == 1 ]]; then
     cstate=$(container_state "$name-caddy")
     if [[ $cstate == running ]]; then
       printf '%-10s %s %s(%s-caddy)%s\n' 'caddy' "${c_ok}running${c_reset}" "$c_dim" "$name" "$c_reset"
     else
       printf '%-10s %s %s(%s-caddy)%s\n' 'caddy' "${c_err}${cstate}${c_reset}" "$c_dim" "$name" "$c_reset"
     fi
-  fi
-  printf '%-10s https://%s/app/\n' 'web' "$domain"
-  printf '%-10s https://%s/app/admin/\n' 'admin' "$domain"
-  lip=$(lan_ip || true)
-  if [[ -n $lip ]]; then
-    printf '%-10s http://%s:%s/app/admin/\n' 'lan admin' "$lip" "$port"
+    printf '%-10s automatic caddy (https)\n' 'mode'
   else
-    printf '%-10s http://<lan-ip>:%s/app/admin/\n' 'lan admin' "$port"
+    printf '%-10s external proxy (https)\n' 'mode'
+  fi
+  if [[ -n $domains ]]; then
+    IFS=',' read -r -a dom_arr <<<"$domains" || :
+    for d in "${dom_arr[@]}"; do
+      [[ -n $d ]] || continue
+      if [[ $idx == 0 ]]; then
+        printf '%-10s https://%s/app/\n' 'web' "$d"
+        printf '%-10s https://%s/app/admin/\n' 'admin' "$d"
+      else
+        printf '%-10s https://%s/app/\n' 'alt web' "$d"
+        printf '%-10s https://%s/app/admin/\n' 'alt admin' "$d"
+      fi
+      idx=$((idx + 1))
+    done
+  fi
+  if [[ $proxy == 2 || $lan_enabled == 1 ]]; then
+    if [[ -n $lan_address ]]; then
+      lan_base=$lan_address
+    else
+      lip=$(lan_ip || true)
+      if [[ -n $lip ]]; then
+        lan_base="http://$lip:$port"
+      else
+        lan_base="http://<lan-ip>:$port"
+      fi
+    fi
+    printf '%-10s %s/app/\n' 'lan web' "$lan_base"
+    printf '%-10s %s/app/admin/\n' 'lan admin' "$lan_base"
   fi
   if [[ $proxy == 0 ]]; then
     printf '%-10s http://127.0.0.1:%s\n' 'upstream' "$port"
@@ -323,16 +665,52 @@ ready() {
 }
 
 run() {
-  local args=()
+  local args=() public_url='' extra_origins='' host_lan_ip='' proxy_mode='external' d
+  local -a dom_arr=() extra_list=()
+  if [[ $proxy == 1 ]]; then
+    proxy_mode='caddy'
+  elif [[ $proxy == 2 ]]; then
+    proxy_mode='lan'
+  fi
+  if [[ -n $domains ]]; then
+    public_url="https://$domain"
+    IFS=',' read -r -a dom_arr <<<"$domains" || :
+    if (( ${#dom_arr[@]} > 1 )); then
+      for d in "${dom_arr[@]:1}"; do
+        [[ -n $d ]] && extra_list+=("https://$d")
+      done
+    fi
+    if [[ $lan_enabled == 1 && -n $lan_address ]]; then
+      extra_list+=("$lan_address")
+    fi
+  else
+    if [[ -n $lan_address ]]; then
+      public_url=$lan_address
+    else
+      public_url="http://127.0.0.1:$port"
+    fi
+  fi
+  if (( ${#extra_list[@]} > 0 )); then
+    extra_origins=$(IFS=','; printf '%s' "${extra_list[*]}")
+  fi
+  host_lan_ip=$(lan_ip || true)
   if [[ $proxy == 1 ]]; then
     "$engine" network inspect "$name-net" >/dev/null 2>&1 || "$engine" network create "$name-net" >/dev/null || return 1
-    args=(--network "$name-net" -p "$port:24781")
+    args=(--network "$name-net" -p "$port:24781" -v "$name-caddy-cfg:/caddy-cfg")
+  elif [[ $proxy == 0 && $lan_enabled == 0 ]]; then
+    args=(-p "127.0.0.1:$port:24781")
+    if [[ -n $net ]]; then args+=(--network "$net"); fi
   else
     args=(-p "$port:24781")
     if [[ -n $net ]]; then args+=(--network "$net"); fi
   fi
   "$engine" run -d --name "$name" --label "amadeus.install=$PWD" --restart unless-stopped "${args[@]}" \
-    -v "$name-data:/data" -e AMADEUS_ADMIN_ID="$admin" -e AMADEUS_PUBLIC_URL="https://$domain" \
+    -v "$name-data:/data" -e AMADEUS_ADMIN_ID="$admin" -e AMADEUS_PUBLIC_URL="$public_url" \
+    -e AMADEUS_DOMAINS="$domains" -e AMADEUS_EXTRA_ORIGINS="$extra_origins" \
+    -e AMADEUS_LAN_ENABLED="$lan_enabled" -e AMADEUS_LAN_ORIGIN="$lan_address" \
+    -e AMADEUS_LAN_NODES="$lan_nodes" -e AMADEUS_HOST_LAN_IP="$host_lan_ip" \
+    -e AMADEUS_PROXY_MODE="$proxy_mode" \
+    -e AMADEUS_LISTEN_PORT="$port" -e AMADEUS_CORE_UPSTREAM="$name:24781" \
     -e AMADEUS_TG_POLLER="$poll" -e AMADEUS_HUB_URL="$hub" -e AMADEUS_HUB_KEY="$key" \
     -e AMADEUS_HUB_MIRROR="$mirror" "$image" >/dev/null
 }
@@ -379,7 +757,11 @@ start() {
     run
   else
     owned "$name" || die "container $name is not managed by this installation"
-    if [[ $(container_state "$name") != running ]]; then
+    if [[ $proxy == 1 ]] && ! core_has_caddy_cfg; then
+      note 'migrating core container for dynamic caddy config...'
+      "$engine" rm -f "$name" >/dev/null
+      run
+    elif [[ $(container_state "$name") != running ]]; then
       note 'starting core...'
       "$engine" start "$name" >/dev/null
     fi
@@ -388,11 +770,16 @@ start() {
   if [[ $proxy == 1 ]]; then
     if exists "$name-caddy"; then
       owned "$name-caddy" || die "proxy container $name-caddy is not managed by this installation"
-      "$engine" start "$name-caddy" >/dev/null
-    else
+      if ! caddy_has_cfg; then
+        "$engine" rm -f "$name-caddy" >/dev/null
+      elif [[ $(container_state "$name-caddy") != running ]]; then
+        "$engine" start "$name-caddy" >/dev/null
+      fi
+    fi
+    if ! exists "$name-caddy"; then
       "$engine" run -d --name "$name-caddy" --label "amadeus.install=$PWD" --network "$name-net" --restart unless-stopped \
-        -p 80:80 -p 443:443 -v "$name-tls:/data" docker.io/library/caddy:2 \
-        caddy reverse-proxy --from "$domain" --to "$name:24781" >/dev/null
+        -p 80:80 -p 443:443 -v "$name-tls:/data" -v "$name-caddy-cfg:/etc/caddy:ro" docker.io/library/caddy:2 \
+        caddy run --config /etc/caddy/Caddyfile --adapter caddyfile --watch >/dev/null
     fi
   fi
   if [[ ${AMADEUS_IN_MENU:-0} != 1 && ${AMADEUS_OPEN_MENU:-0} != 1 ]]; then

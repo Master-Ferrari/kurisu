@@ -11,8 +11,11 @@ final class PluginViews: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     private var pages: [String: Page] = [:]
 
     private func allowed(_ url: URL?) -> Bool {
-        guard let url, let scheme = url.scheme?.lowercased(), let host = url.host else { return false }
-        return ["http", "https"].contains(scheme) && !host.isEmpty && url.user == nil && url.password == nil
+        guard let url, let scheme = url.scheme?.lowercased(), let host = url.host,
+              !host.isEmpty, url.user == nil, url.password == nil else { return false }
+        if scheme == "https" { return true }
+        if scheme == "http" { return isPrivateOrLocalHost(host) }
+        return false
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -38,8 +41,8 @@ final class PluginViews: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
         let origin = message.frameInfo.securityOrigin
-        guard message.frameInfo.isMainFrame, origin.protocol == "https",
-              origin.host == APP_HOST, [0, 443].contains(origin.port),
+        guard message.frameInfo.isMainFrame,
+              matchesCoreOrigin(scheme: origin.protocol, host: origin.host, port: origin.port),
               let host = message.webView, let request = message.body as? [String: Any],
               let key = request["token"] as? String, key.count == 48, key.allSatisfy({ $0.isHexDigit }),
               let op = request["op"] as? String else {

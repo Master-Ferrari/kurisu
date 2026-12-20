@@ -5,6 +5,8 @@ services:
     restart: unless-stopped
     init: true
     read_only: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, KILL]
     security_opt:

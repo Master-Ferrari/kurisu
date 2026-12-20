@@ -7,6 +7,8 @@ import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -43,8 +45,14 @@ internal class PluginViews(private val activity: Activity, private val root: Fra
         }
     }
 
-    private fun allowed(uri: Uri): Boolean =
-        uri.scheme in setOf("https", "http") && !uri.host.isNullOrEmpty() && uri.userInfo == null
+    private fun allowed(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase() ?: return false
+        val host = uri.host
+        if (host.isNullOrEmpty() || uri.userInfo != null) return false
+        if (scheme == "https") return true
+        if (scheme == "http") return MainActivity.isPrivateOrLocalHost(host)
+        return false
+    }
 
     private fun close(key: String) {
         val page = pages.remove(key) ?: return
@@ -82,10 +90,22 @@ internal class PluginViews(private val activity: Activity, private val root: Fra
                     javaScriptEnabled = true
                     domStorageEnabled = true
                     javaScriptCanOpenWindowsAutomatically = false
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 }
                 view.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
                         r.isForMainFrame && !allowed(r.url)
+
+                    override fun shouldInterceptRequest(
+                        v: WebView?,
+                        r: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        val uri = r?.url
+                        if (uri?.scheme.equals("http", ignoreCase = true) && !MainActivity.isPrivateOrLocalHost(uri?.host)) {
+                            return MainActivity.blockedCleartextResponse()
+                        }
+                        return super.shouldInterceptRequest(v, r)
+                    }
                 }
                 if (dialog == null) {
                     view.visibility = View.INVISIBLE
