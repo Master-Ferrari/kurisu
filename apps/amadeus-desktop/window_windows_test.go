@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestDefaultRestoredRectFitsWorkAreaAcrossDPI(t *testing.T) {
@@ -313,5 +314,97 @@ func TestWindowVisibilityOnMinimizeRestoreAndReentrancy(t *testing.T) {
 	ctrl.handleWindowMessage(0xBEEF, wmSize, sizeRestored, 0)
 	if len(ch.events) != before {
 		t.Fatalf("expected no chromium calls after cleanup(), got %v", ch.events[before:])
+	}
+}
+
+func TestResizeAndMaximizeDoNotDeadlockWithSubclassMessages(t *testing.T) {
+	token := 1
+	ch := &fakeChromiumController{controller: &token}
+	wrk := winRect{Left: 0, Top: 0, Right: 1920, Bottom: 1032}
+	winR := winRect{Left: 100, Top: 80, Right: 1380, Bottom: 920}
+	zoomed := false
+	iconic := false
+
+	var ctrl *winWindowCtrl
+	dispatchSyncOnUIThread := func(hwnd, msg, wp, lp uintptr) {
+		done := make(chan struct{})
+		go func() {
+			ctrl.handleWindowMessage(hwnd, msg, wp, lp)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("deadlock: subclass message (%#x, wp=%d) blocked while winWindowCtrl.mu was held", msg, wp)
+		}
+	}
+
+	ctrl = &winWindowCtrl{
+		hwnd:     0xCAFE,
+		chromium: ch,
+		ops: &win32WindowOps{
+			isZoomed:        func(uintptr) bool { return zoomed },
+			isIconic:        func(uintptr) bool { return iconic },
+			isWindowVisible: func(uintptr) bool { return true },
+			showWindow: func(hwnd uintptr, cmd uintptr) {
+				switch cmd {
+				case swMaximize:
+					zoomed = true
+					iconic = false
+					winR = wrk
+					dispatchSyncOnUIThread(hwnd, wmSize, sizeMaximized, 0)
+				case swRestore, swShowNormal:
+					zoomed = false
+					iconic = false
+					dispatchSyncOnUIThread(hwnd, wmSize, sizeRestored, 0)
+				}
+			},
+			sendSysRestore: func(hwnd uintptr) {
+				zoomed = false
+				iconic = false
+				dispatchSyncOnUIThread(hwnd, wmSize, sizeRestored, 0)
+			},
+			getWindowRect: func(uintptr) winRect { return winR },
+			getClientRect: func(uintptr) winRect {
+				return winRect{Right: winR.Right - winR.Left, Bottom: winR.Bottom - winR.Top}
+			},
+			setWindowPos: func(hwnd uintptr, r winRect, _ uintptr) {
+				winR = r
+				dispatchSyncOnUIThread(hwnd, wmSize, sizeRestored, 0)
+			},
+			postSize:        func(uintptr, uintptr, int32, int32) {},
+			monitorWorkArea: func(uintptr) (winRect, bool) { return wrk, true },
+			dpiScale:        func(uintptr) float64 { return 1.0 },
+		},
+	}
+
+	// Grow (windowed -> maximized) and shrink (maximized -> windowed).
+	if !ctrl.toggleMaximize(context.Background()) {
+		t.Fatalf("expected toggleMaximize to maximize without deadlock")
+	}
+	if ctrl.toggleMaximize(context.Background()) {
+		t.Fatalf("expected toggleMaximize to restore without deadlock")
+	}
+
+	// Manual resize path (beginResize + updateResize -> SetWindowPos -> synchronous WM_SIZE).
+	ctrl.beginResize("e")
+	ctrl.updateResize()
+	ctrl.endResize()
+
+	// Scale and min-size paths.
+	ctrl.setMinSize(700, 500)
+	ctrl.scaleWindow(1.0, 1.1)
+
+	// Minimize, then maximize while windowHidden==true to exercise visMu + Show/Resize while mu is held.
+	iconic = true
+	ctrl.handleWindowMessage(0xCAFE, wmSize, sizeMinimized, 0)
+	if !ctrl.isMinimizedHidden() {
+		t.Fatalf("expected windowHidden=true after minimize")
+	}
+	if !ctrl.toggleMaximize(context.Background()) {
+		t.Fatalf("expected toggleMaximize from minimized to succeed without deadlock")
+	}
+	if ctrl.isMinimizedHidden() {
+		t.Fatalf("expected windowHidden=false after maximize from minimized")
 	}
 }

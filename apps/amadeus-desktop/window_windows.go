@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -170,21 +171,26 @@ var defaultWin32WindowOps = win32WindowOps{
 }
 
 type winWindowCtrl struct {
-	mu                 sync.Mutex
-	hwnd               uintptr
-	maximized          bool
-	savedRect          winRect
-	resizing           bool
-	resizeEdge         string
-	startCursor        winPoint
-	startRect          winRect
-	minWidth           int32
-	minHeight          int32
-	ops                *win32WindowOps
+	mu          sync.Mutex
+	hwnd        uintptr
+	maximized   bool
+	savedRect   winRect
+	resizing    bool
+	resizeEdge  string
+	startCursor winPoint
+	startRect   winRect
+	minWidth    int32
+	minHeight   int32
+	ops         *win32WindowOps
+
+	// Visibility hook state is strictly decoupled from mu: mainWindowSubclassProc
+	// runs on the Win32 UI thread while Wails binding goroutines may hold mu
+	// across synchronous Win32 calls (SetWindowPos, ShowWindow, SendMessageW).
+	visMu              sync.Mutex
 	chromium           webviewVisibilityController
 	subclassInstalled  bool
-	windowHidden       bool
-	shuttingDown       bool
+	visShuttingDown    bool
+	windowHidden       atomic.Bool
 	onVisibilityChange func(hwnd uintptr, hidden bool)
 }
 
@@ -297,10 +303,10 @@ func mainWindowSubclassProc(hwnd, msg, wParam, lParam, uIdSubclass, _ uintptr) u
 		mainWindowSubclasses.Delete(hwnd)
 		if ok {
 			ctrl := val.(*winWindowCtrl)
-			ctrl.mu.Lock()
-			ctrl.shuttingDown = true
+			ctrl.visMu.Lock()
+			ctrl.visShuttingDown = true
 			ctrl.subclassInstalled = false
-			ctrl.mu.Unlock()
+			ctrl.visMu.Unlock()
 		}
 		return ret
 	}
@@ -311,13 +317,24 @@ func mainWindowSubclassProc(hwnd, msg, wParam, lParam, uIdSubclass, _ uintptr) u
 }
 
 func (w *winWindowCtrl) attachVisibilityHook(ctx context.Context) {
-	chromium, invoker, hintHWND := extractWailsWindowsHost(ctx)
+	chromium, invoker, hwnd := extractWailsWindowsHost(ctx)
 	if chromium == nil || invoker == nil {
 		return
 	}
 	w.mu.Lock()
-	if w.shuttingDown {
-		w.mu.Unlock()
+	if hwnd == 0 {
+		hwnd = w.findHWND()
+	} else {
+		w.hwnd = hwnd
+	}
+	w.mu.Unlock()
+	if hwnd == 0 {
+		return
+	}
+
+	w.visMu.Lock()
+	if w.visShuttingDown {
+		w.visMu.Unlock()
 		return
 	}
 	w.chromium = chromium
@@ -325,34 +342,27 @@ func (w *winWindowCtrl) attachVisibilityHook(ctx context.Context) {
 		w.onVisibilityChange = setEmbeddedViewsHostHidden
 	}
 	if w.subclassInstalled {
-		w.mu.Unlock()
+		w.visMu.Unlock()
 		return
 	}
-	w.mu.Unlock()
+	w.visMu.Unlock()
 
 	invoker.Invoke(func() {
-		w.installSubclassOnUIThread(hintHWND)
+		w.installSubclassOnUIThread(hwnd)
 	})
 }
 
-func (w *winWindowCtrl) installSubclassOnUIThread(hintHWND uintptr) {
-	w.mu.Lock()
-	if w.shuttingDown || w.subclassInstalled {
-		w.mu.Unlock()
+func (w *winWindowCtrl) installSubclassOnUIThread(hwnd uintptr) {
+	if hwnd == 0 {
 		return
 	}
-	hwnd := hintHWND
-	if hwnd == 0 {
-		hwnd = w.findHWND()
-	} else {
-		w.hwnd = hwnd
-	}
-	if hwnd == 0 {
-		w.mu.Unlock()
+	w.visMu.Lock()
+	if w.visShuttingDown || w.subclassInstalled {
+		w.visMu.Unlock()
 		return
 	}
 	if procSetWindowSubclass.Find() != nil || procDefSubclassProc.Find() != nil || procRemoveWindowSubclass.Find() != nil {
-		w.mu.Unlock()
+		w.visMu.Unlock()
 		return
 	}
 	mainSubclassProcOnce.Do(func() {
@@ -362,11 +372,11 @@ func (w *winWindowCtrl) installSubclassOnUIThread(hintHWND uintptr) {
 	r, _, _ := procSetWindowSubclass.Call(hwnd, mainSubclassProcPtr, winSubclassID, 0)
 	if r == 0 {
 		mainWindowSubclasses.Delete(hwnd)
-		w.mu.Unlock()
+		w.visMu.Unlock()
 		return
 	}
 	w.subclassInstalled = true
-	w.mu.Unlock()
+	w.visMu.Unlock()
 
 	if w.isIconic(hwnd) || !w.isWindowVisible(hwnd) {
 		w.applyWebViewHidden(hwnd, true)
@@ -380,7 +390,7 @@ func (w *winWindowCtrl) handleWindowMessage(hwnd, msg, wParam, lParam uintptr) {
 		case sizeMinimized:
 			w.applyWebViewHidden(hwnd, true)
 		case sizeRestored, sizeMaximized:
-			if !w.isIconic(hwnd) && w.isWindowVisible(hwnd) {
+			if w.windowHidden.Load() && !w.isIconic(hwnd) && w.isWindowVisible(hwnd) {
 				w.applyWebViewHidden(hwnd, false)
 			}
 		}
@@ -388,45 +398,48 @@ func (w *winWindowCtrl) handleWindowMessage(hwnd, msg, wParam, lParam uintptr) {
 		if lParam == 0 {
 			if wParam == 0 {
 				w.applyWebViewHidden(hwnd, true)
-			} else if !w.isIconic(hwnd) {
+			} else if w.windowHidden.Load() && !w.isIconic(hwnd) {
 				w.applyWebViewHidden(hwnd, false)
 			}
 		}
 	case wmActivate:
-		if wParam&0xffff != waInactive && w.isMinimizedHidden() && !w.isIconic(hwnd) && w.isWindowVisible(hwnd) {
+		if wParam&0xffff != waInactive && w.windowHidden.Load() && !w.isIconic(hwnd) && w.isWindowVisible(hwnd) {
 			w.applyWebViewHidden(hwnd, false)
 		}
 	}
 }
 
 func (w *winWindowCtrl) applyWebViewHidden(hwnd uintptr, hidden bool) {
-	w.mu.Lock()
-	if w.shuttingDown || w.windowHidden == hidden {
-		w.mu.Unlock()
+	if w.windowHidden.Load() == hidden {
 		return
 	}
-	w.windowHidden = hidden
+	w.visMu.Lock()
+	if w.visShuttingDown || w.windowHidden.Load() == hidden {
+		w.visMu.Unlock()
+		return
+	}
+	w.windowHidden.Store(hidden)
 	chromium := w.chromium
 	onChange := w.onVisibilityChange
-	w.mu.Unlock()
+	w.visMu.Unlock()
 
 	if chromium != nil && isChromiumControllerReady(chromium) {
 		if hidden {
 			if err := chromium.Hide(); err != nil {
-				w.mu.Lock()
-				if !w.shuttingDown {
-					w.windowHidden = false
+				w.visMu.Lock()
+				if !w.visShuttingDown {
+					w.windowHidden.Store(false)
 				}
-				w.mu.Unlock()
+				w.visMu.Unlock()
 				return
 			}
 		} else {
 			if err := chromium.Show(); err != nil {
-				w.mu.Lock()
-				if !w.shuttingDown {
-					w.windowHidden = true
+				w.visMu.Lock()
+				if !w.visShuttingDown {
+					w.windowHidden.Store(true)
 				}
-				w.mu.Unlock()
+				w.visMu.Unlock()
 				return
 			}
 			chromium.Resize()
@@ -438,10 +451,7 @@ func (w *winWindowCtrl) applyWebViewHidden(hwnd uintptr, hidden bool) {
 }
 
 func (w *winWindowCtrl) isMinimizedHidden() bool {
-	w.mu.Lock()
-	hidden := w.windowHidden
-	w.mu.Unlock()
-	return hidden
+	return w.windowHidden.Load()
 }
 
 func makeSizeLParam(width, height int32) uintptr {
@@ -638,8 +648,11 @@ func (w *winWindowCtrl) scaleWindow(fromScale, toScale float64) {
 }
 
 func (w *winWindowCtrl) cleanup() {
+	w.visMu.Lock()
+	w.visShuttingDown = true
+	w.visMu.Unlock()
+
 	w.mu.Lock()
-	w.shuttingDown = true
 	hwnd := w.hwnd
 	w.mu.Unlock()
 	if hwnd != 0 {

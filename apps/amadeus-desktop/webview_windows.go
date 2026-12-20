@@ -123,8 +123,8 @@ func (a *App) openPluginView(key, id, mode, address string) (viewDriver, error) 
 	// Cache the Wails HWND before another top-level window can be discovered.
 	a.winCtrl.mu.Lock()
 	main := a.winCtrl.findHWND()
-	mainHidden := a.winCtrl.windowHidden
 	a.winCtrl.mu.Unlock()
+	mainHidden := a.winCtrl.isMinimizedHidden()
 	if mode == "embedded" {
 		v.parent = main
 		if v.parent == 0 {
