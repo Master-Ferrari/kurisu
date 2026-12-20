@@ -1,4 +1,5 @@
-import { openWebLink } from './web-links.js';
+import { buildMessageTrayPlan, emitMessageTrayItems } from './message-tray.js';
+import { getWebLinkOpenersVersion, hasCustomWebLinkOpener, openWebLink, openWebLinkExternal } from './web-links.js';
 import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatCountdownCompact, formatElapsed, formatShortTime, formatTokensShort, resolveMessageBubbleBodyWidth, resolveMessageTrackLayout } from './formatters.js';
@@ -592,7 +593,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
   };
   const selfChatForCache = isSelfChatActive();
   const deviceOnlineSig = getNative() ? 'N' : state.me?.devices?.some(d => d.online || d.mcpOnline) ? '1' : '0';
-  const cacheEnvPrefix = `${trackW}|${selfChatForCache ? 1 : 0}|${myNick}|${state.snapshotMode ? 1 : 0}|${state.me?.owner || ''}|${capsForCache.fork ? 1 : 0}${capsForCache.rewind ? 1 : 0}|${deviceOnlineSig}|${curWs?.mode || ''}|${state.pcMount?.localPath || ''}|${PALETTE.background}|${PALETTE.foreground}|${PALETTE.userAccent}|${PALETTE.muted}|${PALETTE.dim}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.green}|${PALETTE.amber}|${PALETTE.negative}|${new Date().toDateString()}|mbr${getMarkdownBlockRenderersVersion()}`;
+  const cacheEnvPrefix = `${trackW}|${selfChatForCache ? 1 : 0}|${myNick}|${state.snapshotMode ? 1 : 0}|${state.me?.owner || ''}|${capsForCache.fork ? 1 : 0}${capsForCache.rewind ? 1 : 0}|${deviceOnlineSig}|${curWs?.mode || ''}|${state.pcMount?.localPath || ''}|${PALETTE.background}|${PALETTE.foreground}|${PALETTE.userAccent}|${PALETTE.muted}|${PALETTE.dim}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.green}|${PALETTE.amber}|${PALETTE.negative}|${new Date().toDateString()}|mbr${getMarkdownBlockRenderersVersion()}|wlo${getWebLinkOpenersVersion()}`;
 
   let lastMsgNum = 0;
   for (let idx = 0; idx < list.length; idx++) {
@@ -1162,7 +1163,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           messageLayoutCache.set(m, variants);
         }
         const alignTag = alignRight ? 'R' : 'L';
-        const cacheKey = `${alignTag}|${idx}|${bodyW}|${baseTextColor}|${railColor}|${PALETTE.background}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.dim}|${PALETTE.muted}|${copiedThis}`;
+        const cacheKey = `${alignTag}|${idx}|${bodyW}|${baseTextColor}|${railColor}|${PALETTE.background}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.dim}|${PALETTE.muted}|${copiedThis}|wlo${getWebLinkOpenersVersion()}`;
         let cached = variants.get(cacheKey);
         if (!cached || cached.rawText !== displayRawText || cached.chatLinks.some(link => chatRefLabel(link.url) !== link.label)) {
           const cachedLinks = [];
@@ -1324,8 +1325,37 @@ export function buildMessageItems(ctx, innerW, viewH) {
       });
     };
 
-    // Separate checklist steps with a crossbar off the side rail (├─); fold toggle moves into this crossbar when steps exist.
-    if (hasSteps) {
+    const tray = buildMessageTrayPlan({
+      idx,
+      m,
+      isUser,
+      bodyW,
+      state,
+      hasArtifacts,
+      hasFiles,
+      mdLinks,
+      explorerLinks,
+      hasCustomWebOpener: hasCustomWebLinkOpener(),
+      cleanFileUrlToPath,
+      previewableFileExtRe: PREVIEWABLE_FILE_EXT_RE,
+      canOpenDeviceFile,
+      getNative,
+      showNotice,
+      draw,
+      downloadMediaFile,
+      openMarkdownArtifactModal,
+      openMarkdownArtifactByPath,
+      openConversationLink,
+      openStorageView,
+      openExplorerLink,
+      openWebLink,
+      openWebLinkExternal,
+    });
+    const hasLowerDivider = !alignRight && (hasSteps || tray.hasTray);
+
+    // Separate checklist steps and/or the bottom links & files tray with a crossbar off the side rail (├─);
+    // fold toggle moves into this crossbar whenever the lower section is present.
+    if (hasLowerDivider) {
       const divider = buildStepsDividerItems({
         idx,
         y,
@@ -1336,6 +1366,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
       });
       items.push(...divider.items);
       y = divider.nextY;
+    }
+
+    if (hasSteps) {
       const stepTextW = Math.max(8, bodyW - 4);
       m.steps.forEach((st, si) => {
         const icon =
@@ -1384,277 +1417,30 @@ export function buildMessageItems(ctx, innerW, viewH) {
         });
       });
       renderLiveStatus();
+      if (tray.hasTray) {
+        items.push({ id: `mtr-gap-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+        y++;
+      }
     } else {
       renderLiveStatus();
     }
 
-    // Render captured Markdown artifacts (.md from write_file or AGY brain/)
-    const shownArtNames = new Set();
-    if (!isUser && !m.streaming && hasArtifacts) {
-      m.artifacts.slice(0, 6).forEach((art, aIdx) => {
-        if (art.name) shownArtNames.add(art.name.toLowerCase());
-        if (art.missing) {
-          const missTxt = fitText(`✕ файл «${art.name || art.title || 'без имени'}» не найден`, Math.max(12, bodyW), true);
-          items.push(
-            { id: `mar-r-${idx}-${aIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-            { id: `mar-${idx}-${aIdx}`, type: 'text', x: 3, y, width: Math.max(12, bodyW), text: missTxt, color: PALETTE.dim }
-          );
-          y++;
-          return;
-        }
-        const sz = formatBytes(art.size);
-        const szPart = sz ? ` · ${sz}` : '';
-        const lbl = fitText(art.title || art.name || 'artifact.md', Math.max(10, bodyW - textWidth(szPart) - 10), true);
-        items.push(
-          { id: `mar-r-${idx}-${aIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          {
-            id: `mar-${idx}-${aIdx}`,
-            type: 'button',
-            x: 3,
-            y,
-            text: `[≡ ${lbl}${szPart}]`,
-            label: `открыть файл ${art.name || lbl}`,
-            onActivate: () => openMarkdownArtifactModal(art),
-          }
-        );
-        y++;
+    if (tray.hasTray) {
+      const emitted = emitMessageTrayItems({
+        items,
+        idx,
+        startY: y,
+        bodyW,
+        alignRight,
+        rightRailX,
+        railColor,
+        imagePreviews: tray.imagePreviews,
+        chips: tray.chips,
+        state,
+        draw,
       });
-    }
-
-    // Render clickable buttons for markdown links (https://, file:///, or conversation://<uuid>)
-    if (!isUser && !m.streaming && mdLinks.length) {
-      const ownerId = state.me?.owner || '';
-      mdLinks.slice(0, 8).forEach((lnk, li) => {
-        const isWeb = /^https?:\/\//i.test(lnk.url);
-        const isFile = !state.snapshotMode && /^file:\/\//i.test(lnk.url);
-        const isConv = !state.snapshotMode && /^conversation:\/\//i.test(lnk.url);
-        if (!isWeb && !isFile && !isConv) return;
-        const convId = isConv ? lnk.url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim() : '';
-        const cleanFilePath = isFile ? cleanFileUrlToPath(lnk.url) : '';
-        const baseName = cleanFilePath.split(/[\\/]/).pop() || '';
-        const isMdFile = isFile && /\.(?:md|markdown)$/i.test(cleanFilePath);
-        const isPreviewable = isFile && PREVIEWABLE_FILE_EXT_RE.test(cleanFilePath);
-        if (isMdFile && baseName && shownArtNames.has(baseName.toLowerCase())) return;
-        const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
-        const inPersonalStorage = isFile && storageMarker && cleanFilePath.includes(storageMarker);
-        const isSandboxPersonal = isFile && /^\/(?:repo|files)\//.test(cleanFilePath);
-        const isSandboxPath = isSandboxPersonal || (isFile && /^\/project-\d+\//.test(cleanFilePath));
-        const btnLabel = fitText(lnk.label || (isConv ? `разговор ${convId.slice(0, 8)}` : isWeb ? lnk.url : baseName || 'файл'), Math.max(10, bodyW - 10), true);
-        const btnTxt = isConv
-          ? `[💬 ${btnLabel}]`
-          : isWeb
-            ? `[↗ ${btnLabel}]`
-            : isMdFile
-              ? `[≡ ${btnLabel}]`
-              : inPersonalStorage || (isSandboxPersonal && !isPreviewable)
-                ? `[▸ ${btnLabel}]`
-                : `[≡ ${btnLabel}]`;
-        items.push(
-          { id: `mlk-r-${idx}-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          {
-            id: `mlk-${idx}-${li}`,
-            type: 'button',
-            x: 3,
-            y,
-            text: btnTxt,
-            onActivate: () => {
-              if (isConv) {
-                openConversationLink?.(convId, lnk.label || 'разговор');
-              } else if (isWeb) {
-                openWebLink(lnk.url);
-              } else if (inPersonalStorage && !isMdFile) {
-                const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
-                const parts = rel ? rel.split('/') : [];
-                const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
-                openStorageView?.(dirRel, rel);
-              } else if (isSandboxPersonal && !isPreviewable) {
-                const rel = cleanFilePath.replace(/^\/(?:repo|files)\/+/, '');
-                const parts = rel ? rel.split('/') : [];
-                const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
-                openStorageView?.(dirRel, rel);
-              } else if (isPreviewable || canOpenDeviceFile(cleanFilePath, inPersonalStorage || isSandboxPath)) {
-                openMarkdownArtifactByPath(cleanFilePath, lnk.label || baseName);
-              } else if (!isSandboxPath && getNative()?.openInExplorer) {
-                openExplorerLink({ path: cleanFilePath, label: baseName || cleanFilePath });
-              } else {
-                navigator.clipboard?.writeText(cleanFilePath).catch(() => {});
-                showNotice(`путь скопирован: ${cleanFilePath}`);
-              }
-            },
-          }
-        );
-        y++;
-      });
-    }
-
-    // Render attached media/files received from Kurisu / AGY (inline image preview + download, or direct file download)
-    if (hasFiles) {
-      m.files.forEach((f, fIdx) => {
-        if (f.missing) {
-          const missTxt = fitText(`✕ файл «${f.name || 'без имени'}» не найден`, Math.max(12, bodyW), true);
-          const missW = textWidth(missTxt);
-          if (alignRight) {
-            if (missW > rightBubbleMaxW) rightBubbleMaxW = missW;
-            items.push({ id: `mfm-${idx}-${fIdx}`, type: 'text', x: Math.max(1, rightRailX - 1 - missW), y, width: missW, text: missTxt, color: PALETTE.dim });
-          } else {
-            items.push(
-              { id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-              { id: `mfm-${idx}-${fIdx}`, type: 'text', x: 3, y, width: Math.max(12, bodyW), text: missTxt, color: PALETTE.dim }
-            );
-          }
-          y++;
-          return;
-        }
-        const sz = formatBytes(f.size);
-        const szPart = sz ? ` · ${sz}` : '';
-        if (f.kind === 'image') {
-          if (f.url && !m.streaming) {
-            const imgH = 10;
-            const imgW = Math.max(18, Math.min(bodyW - 2, 42));
-            if (alignRight) {
-              if (imgW > rightBubbleMaxW) rightBubbleMaxW = imgW;
-            } else {
-              for (let ri = 0; ri < imgH; ri++) {
-                items.push({ id: `mfi-r-${idx}-${fIdx}-${ri}`, type: 'text', x: 1, y: y + ri, width: 2, text: '│ ', color: railColor });
-              }
-            }
-            items.push({
-              id: `mfi-${idx}-${fIdx}`,
-              type: 'image',
-              x: alignRight ? Math.max(1, rightRailX - 1 - imgW) : 3,
-              y,
-              width: imgW,
-              height: imgH,
-              src: f.url,
-              fit: 'contain',
-              label: f.name || 'image.png',
-                onActivate: () => {
-                state.modal = { kind: 'media-preview', file: f };
-                draw();
-              },
-            });
-            y += imgH;
-          }
-          if (!alignRight) items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
-          const dlTxt = '[↓ скачать]';
-          const dlW = textWidth(dlTxt);
-          const availRowW = bodyW;
-          const nameBudget = Math.max(10, availRowW - dlW - 9);
-          const prevTxt = `[⊞ ${fitText(f.name || 'image.png', nameBudget, true)}]`;
-          const prevW = textWidth(prevTxt);
-          const szW = sz ? textWidth(sz) : 0;
-          const totalRowW = prevW + 1 + dlW + (szW && prevW + 1 + dlW + 1 + szW <= availRowW ? 1 + szW : 0);
-          const rowStartX = alignRight ? Math.max(1, rightRailX - 1 - totalRowW) : 3;
-          if (alignRight && totalRowW > rightBubbleMaxW) rightBubbleMaxW = totalRowW;
-          items.push(
-            {
-              id: `mfv-${idx}-${fIdx}`,
-              type: 'button',
-              x: rowStartX,
-              y,
-              text: prevTxt,
-                label: `открыть изображение ${f.name}`,
-              onActivate: () => {
-                state.modal = { kind: 'media-preview', file: f };
-                draw();
-              },
-            },
-            {
-              id: `mfd-${idx}-${fIdx}`,
-              type: 'button',
-              x: rowStartX + prevW + 1,
-              y,
-              text: dlTxt,
-                label: `скачать ${f.name}`,
-              onActivate: () => downloadMediaFile(f),
-            }
-          );
-          const szX = rowStartX + prevW + 1 + dlW + 1;
-          const szLimit = alignRight ? rightRailX - 1 : 3 + bodyW;
-          if (sz && szX + szW <= szLimit) {
-            items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: Math.max(1, szW), text: sz, color: PALETTE.dim });
-          }
-        } else if (f.kind === 'video' && f.url) {
-          if (!alignRight) items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
-          const dlTxt = '[↓ скачать]';
-          const dlW = textWidth(dlTxt);
-          const availRowW = bodyW;
-          const nameBudget = Math.max(10, availRowW - dlW - 9);
-          const prevTxt = `[▶ ${fitText(f.name || 'video.mp4', nameBudget, true)}]`;
-          const prevW = textWidth(prevTxt);
-          const szW = sz ? textWidth(sz) : 0;
-          const totalRowW = prevW + 1 + dlW + (szW && prevW + 1 + dlW + 1 + szW <= availRowW ? 1 + szW : 0);
-          const rowStartX = alignRight ? Math.max(1, rightRailX - 1 - totalRowW) : 3;
-          if (alignRight && totalRowW > rightBubbleMaxW) rightBubbleMaxW = totalRowW;
-          items.push(
-            {
-              id: `mfv-${idx}-${fIdx}`,
-              type: 'button',
-              x: rowStartX,
-              y,
-              text: prevTxt,
-              label: `открыть видео ${f.name}`,
-              onActivate: () => {
-                state.modal = { kind: 'media-preview', file: f };
-                draw();
-              },
-            },
-            {
-              id: `mfd-${idx}-${fIdx}`,
-              type: 'button',
-              x: rowStartX + prevW + 1,
-              y,
-              text: dlTxt,
-              label: `скачать ${f.name}`,
-              onActivate: () => downloadMediaFile(f),
-            }
-          );
-          const szX = rowStartX + prevW + 1 + dlW + 1;
-          const szLimit = alignRight ? rightRailX - 1 : 3 + bodyW;
-          if (sz && szX + szW <= szLimit) {
-            items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: Math.max(1, szW), text: sz, color: PALETTE.dim });
-          }
-        } else {
-          if (!alignRight) items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
-          const icon = f.kind === 'audio' ? '♪' : f.kind === 'video' ? '▶' : '≡';
-          const availRowW = bodyW;
-          const nameBudget = Math.max(10, availRowW - textWidth(szPart) - 10);
-          const fileTxt = `[${icon} ${fitText(f.name || 'file', nameBudget, true)}${szPart} ↓]`;
-          const fileW = textWidth(fileTxt);
-          if (alignRight && fileW > rightBubbleMaxW) rightBubbleMaxW = fileW;
-          items.push({
-            id: `mfd-${idx}-${fIdx}`,
-            type: 'button',
-            x: alignRight ? Math.max(1, rightRailX - 1 - fileW) : 3,
-            y,
-            text: fileTxt,
-            label: `скачать файл ${f.name}`,
-            onActivate: () => downloadMediaFile(f),
-          });
-        }
-        y++;
-      });
-    }
-
-    // Render clickable PC Explorer / Finder links extracted from Kurisu's message
-    if (!state.snapshotMode && explorerLinks.length) {
-      explorerLinks.forEach((lnk, lIdx) => {
-        const nameBudget = Math.max(10, bodyW - 8);
-        const btnTxt = `[▸ ${fitText(lnk.label, nameBudget, true)}]`;
-        items.push(
-          { id: `mer-${idx}-${lIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          {
-            id: `mel-${idx}-${lIdx}`,
-            type: 'button',
-            x: 3,
-            y,
-            text: btnTxt,
-            label: `открыть в проводнике ${lnk.path}`,
-            onActivate: () => openExplorerLink(lnk),
-          }
-        );
-        y++;
-      });
+      y = emitted.nextY;
+      if (alignRight && emitted.maxRightW > rightBubbleMaxW) rightBubbleMaxW = emitted.maxRightW;
     }
 
     // Render clickable (изменения: n) and/or (команды: n) buttons inside Kurisu's bubble
@@ -1753,7 +1539,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           : `${playbackTime(player.elapsed)}/${player.duration == null ? '…' : playbackTime(player.duration)}`,
       },
     ] : [];
-    y = addMessageFooter(items, idx, y, trackW, alignRight, railColor, menuOpts, media, tsLabel, hasSteps ? null : foldButton, bubbleFrameW);
+    y = addMessageFooter(items, idx, y, trackW, alignRight, railColor, menuOpts, media, tsLabel, hasLowerDivider ? null : foldButton, bubbleFrameW);
     applyMessageTextBg(items, msgStartItem, PALETTE.background);
     items.push(
       buildMessageSelectionRegion({

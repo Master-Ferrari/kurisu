@@ -1,4 +1,4 @@
-import { openWebLink } from './web-links.js';
+import { hasCustomWebLinkOpener, openWebLink, openWebLinkExternal } from './web-links.js';
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
 import { actionButton } from './ui-actions.js';
@@ -116,6 +116,40 @@ export function createSnapshotsPane({
       x += textWidth(text) + 1;
     }
 
+    function openUrlButton(idSuffix, label, url) {
+      const text = `[${label}]`;
+      const mainW = textWidth(text);
+      const showExt = hasCustomWebLinkOpener();
+      const extText = '[↗]';
+      const extW = showExt ? textWidth(extText) : 0;
+      if (x && x + mainW + extW > w) {
+        x = 0;
+        y++;
+      }
+      body.push({
+        id: `sn-act-${idSuffix}`,
+        type: 'button',
+        text,
+        x,
+        y,
+        onActivate: () => !busy && openWebLink(url),
+      });
+      x += mainW;
+      if (showExt) {
+        body.push({
+          id: `sn-act-${idSuffix}-ext`,
+          type: 'button',
+          text: extText,
+          x,
+          y,
+          label: 'открыть в системном браузере',
+          onActivate: () => !busy && openWebLinkExternal(url),
+        });
+        x += extW;
+      }
+      x += 1;
+    }
+
     if (busy && !itemsList.length) line('загрузка…', PALETTE.amber);
     if (error) line(error, PALETTE.negative);
 
@@ -142,7 +176,7 @@ export function createSnapshotsPane({
             draw();
           });
         } else {
-          button(`open-${snap.id}`, 'открыть', () => openWebLink(snap.url));
+          openUrlButton(`open-${snap.id}`, 'открыть', snap.url);
           button(`copy-${snap.id}`, 'копировать', async () => {
             showNotice((await copyTextToClipboard(snap.url)) ? 'ссылка скопирована' : 'не удалось скопировать');
           });
@@ -287,7 +321,37 @@ export function buildChatSnapshotsModalOverlay(ctx) {
           draw();
         });
       } else {
-        sBtn(`open-${snap.id}`, 'открыть', () => openWebLink(snap.url));
+        const openTxt = '[открыть]';
+        const openW = textWidth(openTxt);
+        const showExt = hasCustomWebLinkOpener();
+        const extTxt = '[↗]';
+        const extW = showExt ? textWidth(extTxt) : 0;
+        if (sx && sx + openW + extW > innerW) {
+          sx = 0;
+          sy++;
+        }
+        scrollItems.push({
+          id: `csm-b-open-${snap.id}`,
+          type: 'button',
+          x: 1 + sx,
+          y: sy,
+          text: openTxt,
+          onActivate: () => !m.busy && openWebLink(snap.url),
+        });
+        sx += openW;
+        if (showExt) {
+          scrollItems.push({
+            id: `csm-b-open-${snap.id}-ext`,
+            type: 'button',
+            x: 1 + sx,
+            y: sy,
+            text: extTxt,
+            label: 'открыть в системном браузере',
+            onActivate: () => !m.busy && openWebLinkExternal(snap.url),
+          });
+          sx += extW;
+        }
+        sx += 1;
         sBtn(`copy-${snap.id}`, 'копировать', async () => {
           showNotice((await copyTextToClipboard(snap.url)) ? 'ссылка скопирована' : 'не удалось скопировать');
         });

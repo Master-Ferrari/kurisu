@@ -1,4 +1,4 @@
-import { openWebLink } from './web-links.js';
+import { hasCustomWebLinkOpener, openWebLink, openWebLinkExternal } from './web-links.js';
 import { textWidth, fitText, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
 import { actionButton } from './ui-actions.js';
@@ -393,7 +393,37 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
 
         // Primary actions
         if (p.published) {
-          cardBtn('open', 'открыть', () => openWebLink(p.url));
+          const openText = '[открыть]';
+          const openW = textWidth(openText);
+          const showExt = hasCustomWebLinkOpener();
+          const extText = '[↗]';
+          const extW = showExt ? textWidth(extText) : 0;
+          if (cx > innerX && cx + openW + extW > innerX + innerW) {
+            cy++;
+            cx = innerX;
+          }
+          body.push({
+            id: `web-c-${p.id}-b-open`,
+            type: 'button',
+            x: cx,
+            y: cy,
+            text: openText,
+            onActivate: () => !busy && openWebLink(p.url),
+          });
+          cx += openW;
+          if (showExt) {
+            body.push({
+              id: `web-c-${p.id}-b-open-ext`,
+              type: 'button',
+              x: cx,
+              y: cy,
+              text: extText,
+              label: 'открыть в системном браузере',
+              onActivate: () => !busy && openWebLinkExternal(p.url),
+            });
+            cx += extW;
+          }
+          cx += 1;
           cardBtn('copy', 'копировать', async () => {
             showNotice?.(
               (await copyTextToClipboard(p.url)) ? 'ссылка скопирована' : 'не удалось скопировать'

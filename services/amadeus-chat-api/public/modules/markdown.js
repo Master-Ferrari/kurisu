@@ -1,4 +1,4 @@
-import { openWebLink } from './web-links.js';
+import { hasCustomWebLinkOpener, openWebLink, openWebLinkExternal } from './web-links.js';
 import { fitText, textWidth, wrapWords } from '../framemono/index.js';
 import { PALETTE } from './constants.js';
 import {
@@ -123,6 +123,30 @@ export function chatRefLabel(url) {
   return parsed.msgNum ? `(${title} #${parsed.msgNum})` : `(${title})`;
 }
 
+export function stripOuterLinkParens(rawLabel) {
+  const clean = String(rawLabel ?? '').trim();
+  if (clean.startsWith('(') && clean.endsWith(')') && clean.length >= 2) {
+    let depth = 0;
+    let matchedOuter = true;
+    for (let k = 0; k < clean.length; k++) {
+      if (clean[k] === '(') depth++;
+      else if (clean[k] === ')') depth--;
+      if (depth === 0 && k < clean.length - 1) {
+        matchedOuter = false;
+        break;
+      }
+    }
+    if (matchedOuter && depth === 0) return clean.slice(1, -1).trim();
+  }
+  return clean;
+}
+
+export function formatLinkButtonText(rawLabel) {
+  const clean = String(rawLabel ?? '').trim();
+  const inner = stripOuterLinkParens(clean);
+  return `(${inner || clean})`;
+}
+
 export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
   const s = String(raw || '');
   if (!s) return [];
@@ -140,12 +164,26 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
   const pushLink = (url, label, style = baseStyle) => {
     flush();
     const chatLabel = chatRefLabel(url);
-    const text = chatLabel ?? label;
+    const isWeb = /^https?:\/\//i.test(url);
+    const rawLabel = chatLabel !== null ? chatLabel : stripOuterLinkParens(label) || String(url || '').trim();
+    const text = chatLabel ?? formatLinkButtonText(rawLabel);
     const linkStyle = chatLabel === null
-      ? { color: PALETTE.light, underline: true }
+      ? { color: PALETTE.light, underline: false, buttonGroup: Symbol() }
       : { color: PALETTE.muted, underline: false, buttonGroup: Symbol() };
-    runs.push({ ...style, ...linkStyle, text, href: url, linkLabel: text });
-    if (Array.isArray(linksOut)) linksOut.push({ label: text, url });
+    runs.push({ ...style, ...linkStyle, text, href: url, linkLabel: rawLabel });
+    if (isWeb && hasCustomWebLinkOpener()) {
+      runs.push({
+        ...style,
+        color: linkStyle.color,
+        underline: false,
+        buttonGroup: Symbol(),
+        text: '(↗)',
+        href: url,
+        linkLabel: rawLabel,
+        externalWebLink: true,
+      });
+    }
+    if (Array.isArray(linksOut)) linksOut.push({ label: rawLabel, url });
   };
   let i = 0;
   while (i < s.length) {
@@ -344,6 +382,7 @@ export function wrapRichRuns(runs, maxWidth) {
       prev.bg === style.bg &&
       prev.href === style.href &&
       prev.buttonGroup === style.buttonGroup &&
+      Boolean(prev.externalWebLink) === Boolean(style.externalWebLink) &&
       Boolean(prev.bold) === Boolean(style.bold) &&
       Boolean(prev.italic) === Boolean(style.italic) &&
       Boolean(prev.strike) === Boolean(style.strike) &&
@@ -356,11 +395,17 @@ export function wrapRichRuns(runs, maxWidth) {
     curW += knownWidth >= 0 ? knownWidth : textWidth(text);
   };
 
-  for (const run of runs) {
+  for (let rIdx = 0; rIdx < runs.length; rIdx++) {
+    const run = runs[rIdx];
     if (!run || !run.text) continue;
     const { text: raw, ...style } = run;
     const str = String(raw).indexOf('\t') >= 0 ? String(raw).replace(/\t/g, '    ') : String(raw);
     const totalW = textWidth(str);
+    const nextRun = runs[rIdx + 1];
+    const nextExtW = nextRun?.externalWebLink && nextRun.text ? textWidth(String(nextRun.text)) : 0;
+    if (nextExtW > 0 && curW > 0 && curW + totalW <= width && curW + totalW + nextExtW > width && totalW + nextExtW <= width) {
+      pushLine();
+    }
     if (curW + totalW <= width) {
       appendRun(style, str, totalW);
       continue;
@@ -872,19 +917,22 @@ export function renderMarkdownBlocksToItems(
         const hitW = Math.min(rw, limitX - col);
         const targetUrl = run.href;
         const targetLabel = run.linkLabel || run.text;
+        const isExternal = Boolean(run.externalWebLink);
         items.push({
-          id: `${idPrefix}-ilnk-${linkHitSeq++}`,
+          id: `${idPrefix}-${isExternal ? 'iext' : 'ilnk'}-${linkHitSeq++}`,
           type: 'button',
           ...(run.buttonGroup
-            ? { buttonGroup: run.buttonGroup, color: run.color, bg: run.bg }
+            ? { buttonGroup: run.buttonGroup, color: run.color, bg: run.bg, ...(run.bold ? { bold: true } : {}) }
             : { hitOnly: true }),
           x: col,
           y: rowY,
           width: Math.max(1, hitW),
           fullHitWidth: true,
           text: String(run.text),
-          label: `открыть ссылку ${targetLabel}`,
-          onActivate: () => activateLink(targetUrl, targetLabel),
+          label: isExternal
+            ? `открыть в системном браузере · ${targetLabel}`
+            : `открыть ссылку ${targetLabel}`,
+          onActivate: () => (isExternal ? openWebLinkExternal(targetUrl) : activateLink(targetUrl, targetLabel)),
         });
       }
       col += rw;
@@ -1634,10 +1682,22 @@ export function renderMarkdownBlocksToItems(
       const colCount = Math.max(b.headers.length, ...b.rows.map((r) => r.length), 1);
       const rawHeaders = Array.from({ length: colCount }, (_, ci) => String(b.headers[ci] || ''));
       const rawRows = b.rows.map((r) => Array.from({ length: colCount }, (_, ci) => String(r[ci] || '')));
-      const cleanHeaders = rawHeaders.map((h) => stripInlineMdPlain(h));
-      const cleanRows = rawRows.map((r) => r.map((c) => stripInlineMdPlain(c)));
+      const tableBg = undefined;
+      const tableBorderColor = PALETTE.dim;
+      const hdrStyle = { color: PALETTE.light, bold: true, bg: tableBg };
+      const cellStyle = { color: baseTextColor, bg: tableBg };
+      const runsWidth = (runs) => runs.reduce((acc, r) => acc + textWidth(r?.text || ''), 0);
+      const parseTableCells = (cells, baseStyle) =>
+        cells.map((rawCell) => {
+          const tmpLinks = [];
+          const runs = parseInlineMarkdown(rawCell, baseStyle, tmpLinks);
+          tmpLinks.forEach(collectLink);
+          return runs;
+        });
+      const parsedHeader = parseTableCells(rawHeaders, hdrStyle);
+      const parsedRows = rawRows.map((row) => parseTableCells(row, cellStyle));
       const widths = Array.from({ length: colCount }, (_, ci) =>
-        Math.max(4, textWidth(cleanHeaders[ci]), ...cleanRows.map((r) => textWidth(r[ci])))
+        Math.max(4, runsWidth(parsedHeader[ci]), ...parsedRows.map((r) => runsWidth(r[ci])))
       );
       const overhead = 1 + colCount * 3;
       const maxCellsTotal = Math.max(colCount * 4, bodyW - overhead);
@@ -1653,17 +1713,8 @@ export function renderMarkdownBlocksToItems(
       const midBorder = '├' + widths.map((w) => '─'.repeat(w + 2)).join('┼') + '┤';
       const botBorder = '╰' + widths.map((w) => '─'.repeat(w + 2)).join('┴') + '╯';
       const tableW = Math.min(bodyW, textWidth(topBorder));
-      const tableBg = undefined;
-      const tableBorderColor = PALETTE.dim;
 
-      const runsWidth = (runs) => runs.reduce((acc, r) => acc + textWidth(r?.text || ''), 0);
-      const wrapTableCells = (cells, baseStyle) =>
-        cells.map((rawCell, ci) => {
-          const tmpLinks = [];
-          const runs = parseInlineMarkdown(rawCell, baseStyle, tmpLinks);
-          tmpLinks.forEach(collectLink);
-          return wrapRichRuns(runs, widths[ci]);
-        });
+      const wrapParsedCells = (parsedCols) => parsedCols.map((runs, ci) => wrapRichRuns(runs, widths[ci]));
       const emitWrappedRow = (wrappedCols, baseStyle, rowPrefix) => {
         const rowH = Math.max(1, ...wrappedCols.map((lines) => lines.length));
         for (let li = 0; li < rowH; li++) {
@@ -1684,10 +1735,8 @@ export function renderMarkdownBlocksToItems(
         }
       };
 
-      const hdrStyle = { color: PALETTE.light, bold: true, bg: tableBg };
-      const cellStyle = { color: baseTextColor, bg: tableBg };
-      const wrappedHeader = wrapTableCells(rawHeaders, hdrStyle);
-      const wrappedRows = rawRows.map((row) => wrapTableCells(row, cellStyle));
+      const wrappedHeader = wrapParsedCells(parsedHeader);
+      const wrappedRows = parsedRows.map((row) => wrapParsedCells(row));
       const rowSepColor = PALETTE.line;
       const rowSepAlpha = PALETTE.scheme === 'light' ? 0.85 : 0.9;
       const rowSepRuns = [{ text: '│', color: tableBorderColor, bg: tableBg }];

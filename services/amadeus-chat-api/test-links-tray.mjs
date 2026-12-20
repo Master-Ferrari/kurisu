@@ -1,0 +1,323 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import module from 'node:module';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const PUBLIC_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), 'public');
+const hook = module.registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith('/app/')) {
+      const target = path.join(PUBLIC_DIR, specifier.slice('/app/'.length).split('?')[0]);
+      return { shortCircuit: true, url: pathToFileURL(target).href };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const webLinks = await import('./public/modules/web-links.js');
+const md = await import('./public/modules/markdown.js?v=3.0.12');
+const { buildMessageItems } = await import('./public/modules/messages.js');
+const { createSnapshotsPane } = await import('./public/modules/snapshots-pane.js');
+const { createWebPane } = await import('./public/modules/web-artifacts.js');
+const { textWidth } = await import('./public/framemono/index.js');
+
+test.after(() => {
+  hook.deregister();
+});
+
+function makeMsgCtx(messages, overrides = {}) {
+  const state = {
+    activeKey: 'v3:codex:owner:links1',
+    loadingHistory: false,
+    loadingSessions: false,
+    messages,
+    queuedTurns: [],
+    streamingRunId: null,
+    streamingText: '',
+    streamingStatus: '',
+    streamingSteps: [],
+    activeTools: [],
+    animFrame: 0,
+    me: { owner: 'owner', username: 'testuser' },
+    snapshotMode: false,
+    messageBodyExpansion: new Map(),
+    ...overrides.state,
+  };
+  return {
+    state,
+    draw() {},
+    showNotice() {},
+    getNative: () => null,
+    activeSession: () => ({
+      key: state.activeKey,
+      source: 'codex',
+      capabilities: { fork: true, rewind: true },
+      workspace: { mode: 'none' },
+    }),
+    isSelfChatActive: () => false,
+    getQueueForSession: () => [],
+    forwardMessageToSelfChat() {},
+    copyMessageRefLink() {},
+    downloadMediaFile() {},
+    openMarkdownArtifactModal() {},
+    openMarkdownArtifactByPath() {},
+    openExplorerLink() {},
+    openChatRef() {},
+    speechPlayer: { key: null, start() {} },
+    ...overrides,
+  };
+}
+
+test('inline links always render in (parentheses) without underline and add (↗) only for web links when browser opener is active', () => {
+  const openedExternal = [];
+  const openedInBrowser = [];
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    runtime: { BrowserOpenURL: (u) => openedExternal.push(u) },
+  };
+  try {
+    // 1. Without browser plugin
+    const linksOut = [];
+    const runs = md.parseInlineMarkdown(
+      'см. [Unscriptum](https://unscriptum.example), [(Already)](https://already.example), [foo (bar)](https://fb.example), [notes.md](/repo/notes.md) и https://bare.example.',
+      {},
+      linksOut
+    );
+    const hrefRuns = runs.filter((r) => r.href);
+    assert.deepEqual(
+      hrefRuns.map((r) => r.text),
+      ['(Unscriptum)', '(Already)', '(foo (bar))', '(notes.md)', '(https://bare.example)']
+    );
+    for (const r of hrefRuns) {
+      assert.equal(r.underline, false);
+      assert.ok(r.buttonGroup);
+      assert.ok(!r.externalWebLink);
+    }
+    assert.deepEqual(
+      linksOut.map((l) => l.label),
+      ['Unscriptum', 'Already', 'foo (bar)', 'notes.md', 'https://bare.example']
+    );
+
+    // 2. With active browser plugin opener
+    const off = webLinks.registerWebLinkOpener('browser', (url) => {
+      openedInBrowser.push(url);
+      return true;
+    });
+    try {
+      const blocks = md.parseMessageBlocks('проверь [Unscriptum](https://unscriptum.example) и [notes.md](/repo/notes.md).');
+      const rendered = md.renderMarkdownBlocksToItems(blocks, {
+        idPrefix: 'm0',
+        startY: 0,
+        bodyX: 3,
+        bodyW: 60,
+        onOpenLink: (url) => {
+          if (/^https?:\/\//i.test(url)) webLinks.openWebLink(url);
+        },
+      });
+      const mainWebBtn = rendered.items.find((it) => it.type === 'button' && it.text === '(Unscriptum)');
+      const extWebBtn = rendered.items.find((it) => it.type === 'button' && it.text === '(↗)');
+      const fileBtn = rendered.items.find((it) => it.type === 'button' && it.text === '(notes.md)');
+      assert.ok(mainWebBtn, 'inline web link button rendered');
+      assert.ok(extWebBtn, 'inline external arrow button rendered');
+      assert.ok(fileBtn, 'inline file link button rendered');
+      assert.equal(extWebBtn.x, mainWebBtn.x + textWidth('(Unscriptum)'), '(↗) sits directly next to (Unscriptum)');
+      assert.notEqual(mainWebBtn.buttonGroup, extWebBtn.buttonGroup, 'main link and arrow have distinct hover groups');
+
+      // Only one (↗) — file link must not receive an external web arrow
+      assert.equal(rendered.items.filter((it) => it.type === 'button' && it.text === '(↗)').length, 1);
+
+      mainWebBtn.onActivate();
+      assert.deepEqual(openedInBrowser, ['https://unscriptum.example/']);
+      assert.deepEqual(openedExternal, []);
+
+      extWebBtn.onActivate();
+      assert.deepEqual(openedExternal, ['https://unscriptum.example/']);
+
+      // Wrapping keeps (Unscriptum)(↗) together instead of orphaning (↗)
+      const wrapRuns = md.parseInlineMarkdown('1234567890 [Unscriptum](https://unscriptum.example)', {});
+      const wrapped = md.wrapRichRuns(wrapRuns, 24);
+      assert.equal(wrapped.length, 2);
+      const secondLineText = wrapped[1].map((r) => r.text).join('');
+      assert.equal(secondLineText, '(Unscriptum)(↗)');
+    } finally {
+      off();
+    }
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
+test('bottom tray places duplicated web links, file links and attached files under the steps crossbar in a single flow row', () => {
+  const openedExternal = [];
+  const openedInBrowser = [];
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    runtime: { BrowserOpenURL: (u) => openedExternal.push(u) },
+  };
+  try {
+    const msg = {
+      entryId: 'a1',
+      num: 1,
+      role: 'assistant',
+      kind: 'chat',
+      text: 'Ссылки: [Unscriptum](https://unscriptum.example), [Docs](https://docs.example), [notes.md](/repo/notes.md).',
+      files: [{ kind: 'file', name: 'archive.zip', size: 2048, url: '/app/api/media/a' }],
+      timestamp: 1000,
+    };
+    const ctx = makeMsgCtx([msg]);
+
+    // Without browser plugin
+    const plain = buildMessageItems(ctx, 100, 40);
+    const divider = plain.items.find((it) => it.id === 'mst-dl-0');
+    assert.ok(divider, 'crossbar rendered above bottom links/files even without steps');
+    const lk0 = plain.items.find((it) => it.id === 'mlk-0-0');
+    const lk1 = plain.items.find((it) => it.id === 'mlk-0-1');
+    const lk2 = plain.items.find((it) => it.id === 'mlk-0-2');
+    const f0 = plain.items.find((it) => it.id === 'mfd-0-0');
+    assert.ok(lk0 && lk1 && lk2 && f0);
+    assert.equal(lk0.y, divider.y + 1, 'no blank line after crossbar when there are no steps');
+    assert.equal(lk1.y, lk0.y, 'second link shares row without forced newline');
+    assert.equal(lk2.y, lk0.y, 'file link shares row without forced newline');
+    assert.equal(f0.y, lk0.y, 'attached file shares row without forced newline');
+    assert.equal(lk0.text, '[↗ Unscriptum]');
+    assert.equal(plain.items.find((it) => it.id === 'mlk-ext-0-0'), undefined);
+
+    // With browser plugin active (must also invalidate message cache on the SAME message object!)
+    const off = webLinks.registerWebLinkOpener('browser', (url) => {
+      openedInBrowser.push(url);
+      return true;
+    });
+    try {
+      const withBrowser = buildMessageItems(ctx, 100, 40);
+      const bLk0 = withBrowser.items.find((it) => it.id === 'mlk-0-0');
+      const bExt0 = withBrowser.items.find((it) => it.id === 'mlk-ext-0-0');
+      const bLk1 = withBrowser.items.find((it) => it.id === 'mlk-0-1');
+      const bExt1 = withBrowser.items.find((it) => it.id === 'mlk-ext-0-1');
+      const bFileLink = withBrowser.items.find((it) => it.id === 'mlk-0-2');
+      const bFileExt = withBrowser.items.find((it) => it.id === 'mlk-ext-0-2');
+      const bAttach = withBrowser.items.find((it) => it.id === 'mfd-0-0');
+      assert.equal(bLk0.text, '[Unscriptum]');
+      assert.equal(bExt0.text, '[↗]');
+      assert.equal(bExt0.x, bLk0.x + textWidth(bLk0.text));
+      assert.equal(bLk1.y, bLk0.y);
+      assert.equal(bExt1.y, bLk0.y);
+      assert.equal(bFileLink.y, bLk0.y);
+      assert.equal(bAttach.y, bLk0.y);
+      assert.equal(bFileExt, undefined, 'file link must not get (↗)');
+
+      bLk0.onActivate();
+      assert.deepEqual(openedInBrowser, ['https://unscriptum.example/']);
+      assert.deepEqual(openedExternal, []);
+      bExt0.onActivate();
+      assert.deepEqual(openedExternal, ['https://unscriptum.example/']);
+    } finally {
+      off();
+    }
+
+    // After unregistering browser plugin, cache invalidates back to standard layout
+    const afterOff = buildMessageItems(ctx, 100, 40);
+    assert.equal(afterOff.items.find((it) => it.id === 'mlk-ext-0-0'), undefined);
+    assert.equal(afterOff.items.find((it) => it.id === 'mlk-0-0')?.text, '[↗ Unscriptum]');
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
+test('bottom tray is separated from steps by a blank line when steps exist', () => {
+  const msg = {
+    entryId: 'a2',
+    num: 2,
+    role: 'assistant',
+    kind: 'chat',
+    text: 'Готово: [Site](https://site.example) и [plan.md](/repo/plan.md).',
+    steps: [
+      { title: 'прочитал файлы', status: 'done' },
+      { title: 'собрал результат', status: 'done' },
+    ],
+    timestamp: 2000,
+  };
+  const built = buildMessageItems(makeMsgCtx([msg]), 100, 40);
+  const divider = built.items.find((it) => it.id === 'mst-dl-0');
+  const step0 = built.items.find((it) => it.id === 'mst-0-0-0');
+  const step1 = built.items.find((it) => it.id === 'mst-0-1-0');
+  const gap = built.items.find((it) => it.id === 'mtr-gap-0');
+  const lk0 = built.items.find((it) => it.id === 'mlk-0-0');
+  const lk1 = built.items.find((it) => it.id === 'mlk-0-1');
+
+  assert.ok(divider && step0 && step1 && gap && lk0 && lk1);
+  assert.equal(step0.y, divider.y + 1);
+  assert.equal(step1.y, step0.y + 1);
+  assert.equal(gap.y, step1.y + 1, 'blank rail line follows the last step');
+  assert.equal(lk0.y, gap.y + 1, 'links block starts below the blank line');
+  assert.equal(lk1.y, lk0.y, 'links stay on the same line');
+});
+
+test('snapshots and web-artifacts panes show (↗) next to (открыть) when custom web opener is active', async () => {
+  const openedExternal = [];
+  const openedInBrowser = [];
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    runtime: { BrowserOpenURL: (u) => openedExternal.push(u) },
+  };
+  try {
+    const off = webLinks.registerWebLinkOpener('browser', (url) => {
+      openedInBrowser.push(url);
+      return true;
+    });
+    try {
+      const snapPane = createSnapshotsPane({
+        api: async () => ({
+          snapshots: [{ id: 's1', title: 'чат', url: 'https://amadeus.example/snapshots/s1', messageCount: 3, createdAt: 1000 }],
+        }),
+        draw() {},
+        showNotice() {},
+        getOwner: () => 'owner',
+        getSessions: () => [],
+        copyTextToClipboard: async () => true,
+      });
+      await snapPane.refresh();
+      const builtSnap = snapPane.build(80, 24);
+      const scrollSnap = builtSnap.find((it) => it.type === 'scroll');
+      const openBtn = scrollSnap.items.find((it) => it.id === 'sn-act-open-s1');
+      const extBtn = scrollSnap.items.find((it) => it.id === 'sn-act-open-s1-ext');
+      assert.ok(openBtn && extBtn);
+      assert.equal(extBtn.x, openBtn.x + textWidth(openBtn.text));
+      openBtn.onActivate();
+      extBtn.onActivate();
+      assert.deepEqual(openedInBrowser, ['https://amadeus.example/snapshots/s1']);
+      assert.deepEqual(openedExternal, ['https://amadeus.example/snapshots/s1']);
+
+      const webPane = createWebPane({
+        api: async () => ({
+          pages: [{ id: 'p1', slug: 'demo', title: 'демо', url: 'https://amadeus.example/pages/demo', published: true, viewAccess: 'public', htmlBytes: 120 }],
+        }),
+        draw() {},
+        showNotice() {},
+        getOwner: () => 'owner',
+        copyTextToClipboard: async () => true,
+      });
+      await webPane.refresh();
+      const builtWeb = webPane.build(80, 24);
+      const scrollWeb = builtWeb.find((it) => it.type === 'scroll');
+      const wOpen = scrollWeb.items.find((it) => it.id === 'web-c-p1-b-open');
+      const wExt = scrollWeb.items.find((it) => it.id === 'web-c-p1-b-open-ext');
+      assert.ok(wOpen && wExt);
+      assert.equal(wExt.x, wOpen.x + textWidth(wOpen.text));
+      wOpen.onActivate();
+      wExt.onActivate();
+      assert.deepEqual(openedInBrowser, [
+        'https://amadeus.example/snapshots/s1',
+        'https://amadeus.example/pages/demo',
+      ]);
+      assert.deepEqual(openedExternal, [
+        'https://amadeus.example/snapshots/s1',
+        'https://amadeus.example/pages/demo',
+      ]);
+    } finally {
+      off();
+    }
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});

@@ -8,6 +8,7 @@ import { SETTINGS_BODY_BOUNDS } from './constants.js';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
 import { pluginServices } from './plugin-services.js?v=media1';
 import { registerMarkdownBlockRenderer } from './markdown.js?v=3.0.12';
+import { openWebLinkExternal, registerWebLinkOpener } from './web-links.js';
 import {
   checkPluginRequirements,
   detectClientEnv,
@@ -849,6 +850,38 @@ export function createPluginRuntime(host) {
             return cleanup;
           },
         });
+    const webLinks = enforcedPermissions && !enforcedPermissions.has('ui')
+      ? Object.freeze({
+          registerOpener() {
+            throw new Error('нет разрешения плагина: ui');
+          },
+          openExternal(url) {
+            openWebLinkExternal(url);
+          },
+        })
+      : Object.freeze({
+          registerOpener(handler) {
+            if (active.get(meta.id) !== rec) return () => {};
+            if (typeof handler !== 'function') {
+              throw new TypeError('amadeus.webLinks.registerOpener ожидает функцию');
+            }
+            const off = registerWebLinkOpener(meta.id, handler);
+            let disposed = false;
+            const cleanup = () => {
+              if (disposed) return;
+              disposed = true;
+              rec.cleanups.delete(cleanup);
+              off();
+              if (!inDrawHooks) host.draw?.();
+            };
+            rec.cleanups.add(cleanup);
+            if (!inDrawHooks) host.draw?.();
+            return cleanup;
+          },
+          openExternal(url) {
+            openWebLinkExternal(url);
+          },
+        });
     const assetSource = meta.localDraft ? 'local' : 'catalog';
     const own = {
       id: meta.id,
@@ -859,6 +892,7 @@ export function createPluginRuntime(host) {
       sidebar: createPluginSidebar(meta.id, rec),
       settings: createPluginSettings(meta.id, rec),
       markdown,
+      webLinks,
       mcp,
       onCleanup(fn) {
         if (typeof fn === 'function') rec.cleanups.add(fn);
