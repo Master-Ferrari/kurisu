@@ -1,40 +1,56 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env bash
+# bash <(curl -fsSL https://amadeus-hub.master-ferrari.com/core/install.sh)
+set -e
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
+set -uo pipefail
 umask 077
-cd "$(dirname "$0")"
+export MSYS_NO_PATHCONV=1
+dest=${AMADEUS_CORE_DIR:-"$HOME/.amadeus-core"}
+mkdir -p "$dest"
+dest=$(cd "$dest" && pwd)
+if [[ -f "$dest/config" && ${1:-} != update ]]; then
+  exec bash "$dest/amadeus" "${1:-menu}"
+fi
 engine=${ENGINE:-docker}
-name=${NAME:-amadeus-core}
-case "${1:-install}" in
-  logs|start|stop|restart) exec "$engine" "$1" "$name";;
-  status) exec "$engine" inspect --format '{{.State.Status}}' "$name";;
-  install) ;;
-  *) echo 'install | status | logs | start | stop | restart'; exit 1;;
-esac
-: "${DOMAIN:?set DOMAIN}" "${ADMIN_ID:?set ADMIN_ID}"
-case "$DOMAIN" in *[!a-z0-9.-]*) exit 2;; esac
-case "$ADMIN_ID" in *[!0-9]*|0*) exit 2;; esac
-if [ -z "${BOT_FILE:-}" ] && [ "${TEST_ONLY:-0}" != 1 ]; then
-  echo 'set BOT_FILE to a file with a dedicated Telegram bot token' >&2
-  exit 2
+if [[ -f "$dest/config" ]]; then read -r engine < "$dest/config"; fi
+[[ $engine == docker || $engine == podman ]] || exit 2
+tmp=$(mktemp -d "$dest/.install.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+base=https://raw.githubusercontent.com/Master-Ferrari/kurisu
+download() { curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$1" -o "$2"; }
+digest() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi
+}
+if [[ ${1:-} == --local || ( -n ${DOMAIN:-} && -f "$(dirname "$0")/Dockerfile" && ${1:-} != update ) ]]; then
+  src=$(cd "$(dirname "$0")" && pwd)
+  cp "$src/amadeus" "$tmp/amadeus"
+  image=localhost/amadeus-core:local-$(date +%s)
+  "$engine" build -t "$image" -f "$src/Dockerfile" "$src/.."
+else
+  case "$("$engine" info --format '{{.Architecture}}' 2>/dev/null || "$engine" info --format '{{.Host.Arch}}')" in
+    amd64|x86_64) arch=amd64 ;;
+    arm64|aarch64) arch=arm64 ;;
+    *) echo 'нужен запущенный docker или podman для amd64 либо arm64' >&2; exit 1 ;;
+  esac
+  download "$base/amadeus-core-releases/image.txt" "$tmp/image.txt"
+  read -r sha number amd64 arm64 cli < "$tmp/image.txt"
+  [[ $sha =~ ^[a-f0-9]{40}$ && $number =~ ^[0-9]+$ && ${!arch} =~ ^[a-f0-9]{64}$ && $cli =~ ^[a-f0-9]{64}$ ]]
+  download "$base/$sha/services/amadeus-core/amadeus" "$tmp/amadeus"
+  actual=$(digest "$tmp/amadeus")
+  [[ ${actual%% *} == "$cli" ]] || { echo 'ошибка проверки меню' >&2; exit 1; }
+  image="ghcr.io/master-ferrari/amadeus-core:$sha"
+  if ! "$engine" image inspect "$image" >/dev/null 2>&1 && ! "$engine" pull "$image"; then
+    echo 'загрузка проверенного образа из github releases'
+    download "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-core-$number/core-$arch.tar.gz" "$tmp/image.tar.gz"
+    actual=$(digest "$tmp/image.tar.gz")
+    [[ ${actual%% *} == "${!arch}" ]] || { echo 'ошибка проверки образа' >&2; exit 1; }
+    "$engine" load -i "$tmp/image.tar.gz"
+    "$engine" tag "localhost/amadeus-tested:core-$sha" "$image"
+  fi
 fi
-"$engine" build -t localhost/amadeus-core -f Dockerfile ..
-export AMADEUS_TELEGRAM_BOT_TOKEN=""
-if [ -n "${BOT_FILE:-}" ]; then
-  AMADEUS_TELEGRAM_BOT_TOKEN=$(cat "$BOT_FILE")
-  test -n "$AMADEUS_TELEGRAM_BOT_TOKEN"
-fi
-set -- -p "127.0.0.1:${PORT:-24881}:24781"
-if [ -n "${HUB_NETWORK:-}" ]; then set -- "$@" --network "$HUB_NETWORK"; fi
-if [ "${CADDY:-0}" = 1 ]; then
-  "$engine" network create "$name-net"
-  set -- --network "$name-net"
-fi
-"$engine" run -d --name "$name" --restart unless-stopped "$@" \
-  -v "$name-data:/data" -e AMADEUS_ADMIN_ID="$ADMIN_ID" -e AMADEUS_TELEGRAM_BOT_TOKEN \
-  -e AMADEUS_TG_POLLER="${POLL:-0}" -e AMADEUS_PUBLIC_URL="https://$DOMAIN" \
-  -e AMADEUS_HUB_URL="${AMADEUS_HUB_URL-https://amadeus-hub.master-ferrari.com}" -e AMADEUS_HUB_KEY -e AMADEUS_HUB_MIRROR localhost/amadeus-core
-if [ "${CADDY:-0}" = 1 ]; then
-  "$engine" run -d --name "$name-caddy" --network "$name-net" --restart unless-stopped \
-    -p 80:80 -p 443:443 -v "$name-tls:/data" docker.io/library/caddy:2 \
-    caddy reverse-proxy --from "$DOMAIN" --to "$name:24781"
-fi
+export AMADEUS_CORE_DIR="$dest" ENGINE="$engine"
+bash "$tmp/amadeus" deploy "$image"
+chmod 700 "$tmp/amadeus"
+mv "$tmp/amadeus" "$dest/amadeus"
+echo "управление  bash \"$dest/amadeus\""
+if [[ -t 0 && ${1:-} != update && ${NONINTERACTIVE:-0} != 1 ]]; then bash "$dest/amadeus"; fi

@@ -7,7 +7,7 @@ http.createServer(async (req, res) => {
   const immutable = /^\/v1\/[a-f0-9]{64}$/.test(req.url);
   const file = req.url === "/" ? "/v1/index.json" : req.url;
   if (!["HEAD", "GET"].includes(req.method) ||
-      (!immutable && !["/v1/index.json", "/v1/public.pem"].includes(file))) {
+      (!immutable && !["/v1/index.json", "/v1/public.pem", "/core/install.sh"].includes(file))) {
     res.writeHead(404).end();
     return;
   }
@@ -15,7 +15,7 @@ http.createServer(async (req, res) => {
     const handle = await open(dir + file);
     res.writeHead(200, {
       "content-length": (await handle.stat()).size,
-      "content-type": immutable ? "application/octet-stream" : file.endsWith(".pem") ? "text/plain" : "application/json",
+      "content-type": immutable ? "application/octet-stream" : /\.(pem|sh)$/.test(file) ? "text/plain" : "application/json",
       "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-store",
       "x-content-type-options": "nosniff",
     });

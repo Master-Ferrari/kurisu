@@ -1,0 +1,84 @@
+name: Amadeus Core Docker
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "services/amadeus-core/**"
+      - "services/amadeus-chat-api/**"
+      - "services/kurisu-relay/**"
+      - ".github/workflows/core-docker.yml"
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test clean install, persistent state and upgrade
+        run: bash services/amadeus-core/test-install.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-${{ matrix.arch }}
+          path: core-*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.repository_owner == 'Master-Ferrari'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    concurrency: amadeus-core-publish
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: core-*
+          merge-multiple: true
+      - name: Publish tested images and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ref=refs/heads/amadeus-core-releases
+          parents=()
+          if git ls-remote --exit-code origin "$ref" >/dev/null; then
+            git fetch --depth=1 origin "$ref"
+            test "$(git show FETCH_HEAD:image.txt | cut -d' ' -f2)" -lt "$GITHUB_RUN_NUMBER" || exit 0
+            parents=(-p "$(git rev-parse FETCH_HEAD)")
+          fi
+          repo=ghcr.io/master-ferrari/amadeus-core
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do
+            docker load -i "core-$arch.tar.gz"
+            img="localhost/amadeus-tested:core-$GITHUB_SHA"
+            test "$(docker image inspect --format '{{.Architecture}}' "$img")" = "$arch"
+            docker tag "$img" "$repo:$GITHUB_SHA-$arch"
+            docker push "$repo:$GITHUB_SHA-$arch"
+            docker rmi "$img"
+          done
+          docker buildx imagetools create -t "$repo:$GITHUB_SHA" -t "$repo:latest" "$repo:$GITHUB_SHA-amd64" "$repo:$GITHUB_SHA-arm64"
+          tag=amadeus-core-$GITHUB_RUN_NUMBER
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber core-*.tar.gz
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --latest=false --title "Amadeus Core $GITHUB_RUN_NUMBER" --notes "Docker images for amd64 and arm64" core-*.tar.gz
+          fi
+          hash() { sha256sum "$1" | cut -d' ' -f1; }
+          echo "$GITHUB_SHA $GITHUB_RUN_NUMBER $(hash core-amd64.tar.gz) $(hash core-arm64.tar.gz) $(hash services/amadeus-core/amadeus)" > image.txt
+          export GIT_INDEX_FILE="$RUNNER_TEMP/core-index"
+          git add -f image.txt
+          commit=$(git -c user.name=github-actions -c user.email=github-actions@github.com commit-tree "$(git write-tree)" "${parents[@]}" -m "Core $GITHUB_RUN_NUMBER from $GITHUB_SHA")
+          git push origin "$commit:$ref"

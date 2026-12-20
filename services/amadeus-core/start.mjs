@@ -9,6 +9,10 @@ function secret(file) {
   if (!fs.existsSync(file)) fs.writeFileSync(file, randomBytes(32).toString("hex"), { mode: 0o600, flag: "wx" });
   return fs.readFileSync(file, "utf8").trim();
 }
+const botPath = "/data/telegram.token";
+if (!process.env.AMADEUS_TELEGRAM_BOT_TOKEN && fs.existsSync(botPath)) {
+  process.env.AMADEUS_TELEGRAM_BOT_TOKEN = fs.readFileSync(botPath, "utf8").trim();
+}
 secret("/data/chat_api_key");
 process.env.KURISU_CONTROL_KEY = secret("/data/control_key");
 process.env.KURISU_TELEGRAM_USERS = process.env.AMADEUS_ADMIN_ID;

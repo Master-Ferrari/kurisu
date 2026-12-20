@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export MSYS_NO_PATHCONV=1
+umask 077
+cd "${AMADEUS_CORE_DIR:-$(dirname "$0")}"
+export AMADEUS_CORE_DIR="$PWD"
+die() { echo "$*" >&2; exit 1; }
+ask() {
+  local value
+  [[ ${NONINTERACTIVE:-0} != 1 ]] || die "нужно задать $1"
+  read -rp "$2 " value || exit 1
+  printf -v "$1" '%s' "$value"
+}
+bot() {
+  local token
+  if [[ -n ${BOT_FILE:-} ]]; then
+    token=$(cat "$BOT_FILE")
+  elif [[ ${TEST_ONLY:-0} == 1 ]]; then
+    return
+  else
+    [[ ${NONINTERACTIVE:-0} != 1 ]] || die 'нужен BOT_FILE'
+    read -rsp 'токен отдельного бота Telegram, ввод скрыт > ' token || exit 1
+    echo
+  fi
+  token=${token%$'\r'}
+  [[ $token =~ ^[0-9]+:[A-Za-z0-9_-]{20,}$ ]] || die 'неверный формат токена'
+  printf '%s' "$token" | "$engine" run --rm -i --network none -v "$name-data:/data" "$image" \
+    sh -ec 'umask 077; cat >/data/.bot-new; mv /data/.bot-new /data/telegram.token'
+}
+setup() {
+  name=${NAME:-amadeus-core}
+  [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die 'неверное имя контейнера'
+  domain=${DOMAIN:-}
+  admin=${ADMIN_ID:-}
+  port=${PORT:-24881}
+  proxy=${CADDY:-}
+  poll=${POLL:-0}
+  hub=${AMADEUS_HUB_URL-https://amadeus-hub.master-ferrari.com}
+  mirror=${AMADEUS_HUB_MIRROR:-}
+  key=${AMADEUS_HUB_KEY:-}
+  net=${HUB_NETWORK:-}
+  echo 'Amadeus  /  установка core'
+  [[ -n $domain ]] || ask domain 'домен сервера, например core.example.org >'
+  domain=${domain#https://}
+  domain=${domain%/}
+  [[ ${#domain} -le 253 && $domain =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die 'укажи домен без пути и порта'
+  [[ -n $admin ]] || ask admin 'числовой Telegram ID администратора >'
+  [[ $admin =~ ^[1-9][0-9]{0,18}$ ]] || die 'неверный Telegram ID'
+  if [[ -z $proxy ]]; then
+    if [[ -n ${DOMAIN:-} || ${NONINTERACTIVE:-0} == 1 ]]; then proxy=0
+    else
+      ask proxy 'https  1  автоматический caddy на 80/443   2  внешний прокси или tunnel >'
+      case $proxy in 1) ;; 2) proxy=0 ;; *) die 'выбери 1 или 2' ;; esac
+      if [[ $proxy == 0 && -z ${PORT:-} ]]; then
+        ask port 'локальный порт, enter для 24881 >'
+        port=${port:-24881}
+      fi
+    fi
+  fi
+  [[ $proxy =~ ^[01]$ && $poll =~ ^[01]$ && $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || die 'проверь порт и параметры прокси'
+  [[ ${TEST_ONLY:-0} != 1 || $proxy == 0 ]] || die 'тест без бота доступен только через локальный порт'
+  if [[ -z ${AMADEUS_HUB_URL+x} && -z ${DOMAIN:-} ]]; then
+    ask answer 'подключиться к официальному хабу для обновлений? y/n, enter для y >'
+    case $answer in n|N) hub='' ;; y|Y|'') ;; *) die 'выбери y или n' ;; esac
+  fi
+  for v in "$hub" "$key" "$mirror" "$net"; do [[ $v != *$'\n'* ]] || die 'недопустимый перенос строки'; done
+}
+save() {
+  printf '%s\n' "$engine" "$name" "$image" "$domain" "$admin" "$proxy" "$port" "$poll" "$hub" "$key" "$mirror" "$net" >config.new
+  mv config.new config
+}
+if [[ -f config ]]; then
+  { for field in engine name image domain admin proxy port poll hub key mirror net; do
+      IFS= read -r "$field" || die 'повреждён файл config'
+    done; } <config
+elif [[ ${1:-} == deploy ]]; then
+  engine=$ENGINE
+  image=$2
+  setup
+else
+  die 'сначала запусти установщик'
+fi
+exists() { "$engine" container inspect "$1" >/dev/null 2>&1; }
+owned() {
+  [[ $("$engine" inspect --format '{{index .Config.Labels "amadeus.install"}}' "$1") == "$PWD" ]]
+}
+status() {
+  echo "https://$domain/app/     https://$domain/app/admin/"
+  if [[ $proxy == 0 ]]; then echo "прокси → http://127.0.0.1:$port"; fi
+  "$engine" inspect --format '{{.Name}}  {{.State.Status}}' "$name"
+  if [[ $proxy == 1 ]]; then "$engine" inspect --format '{{.Name}}  {{.State.Status}}' "$name-caddy"; fi
+}
+ready() {
+  for _ in {1..25}; do
+    if "$engine" exec "$name" node -e 'fetch("http://127.0.0.1:24781/app/", {signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+run() {
+  local args=()
+  if [[ $proxy == 1 ]]; then
+    "$engine" network inspect "$name-net" >/dev/null 2>&1 || "$engine" network create "$name-net" || return 1
+    args=(--network "$name-net")
+  else
+    args=(-p "127.0.0.1:$port:24781")
+    if [[ -n $net ]]; then args+=(--network "$net"); fi
+  fi
+  "$engine" run -d --name "$name" --label "amadeus.install=$PWD" --restart unless-stopped "${args[@]}" \
+    -v "$name-data:/data" -e AMADEUS_ADMIN_ID="$admin" -e AMADEUS_PUBLIC_URL="https://$domain" \
+    -e AMADEUS_TG_POLLER="$poll" -e AMADEUS_HUB_URL="$hub" -e AMADEUS_HUB_KEY="$key" \
+    -e AMADEUS_HUB_MIRROR="$mirror" "$image" >/dev/null
+}
+deploy() {
+  local old=0
+  if exists "$name"; then
+    [[ -f config ]] && owned "$name" || die "контейнер $name уже занят"
+    if [[ "$image" == "$1" ]]; then start; return; fi
+    exists "$name-previous" && die 'осталась предыдущая установка, проверь контейнеры'
+    "$engine" stop "$name"
+    "$engine" rename "$name" "$name-previous"
+    old=1
+  elif [[ ! -f config ]]; then
+    if "$engine" volume inspect "$name-data" >/dev/null 2>&1; then die 'том уже существует, укажи исходный AMADEUS_CORE_DIR или другое NAME'; fi
+    if [[ $proxy == 1 ]]; then
+      exists "$name-caddy" && die 'имя прокси уже занято'
+    fi
+    bot
+    save
+  fi
+  image=$1
+  if ! run || ! ready; then
+    if exists "$name" && owned "$name"; then "$engine" rm -f "$name"; fi
+    if [[ $old == 1 ]]; then
+      "$engine" rename "$name-previous" "$name"
+      "$engine" start "$name"
+    fi
+    die 'core не запустился, проверь доступность порта и docker'
+  fi
+  save
+  if [[ $old == 1 ]]; then "$engine" rm "$name-previous"; fi
+  start
+}
+start() {
+  if ! exists "$name"; then run; else owned "$name" || die 'имя занято'; "$engine" start "$name" >/dev/null; fi
+  ready || die 'core не отвечает'
+  if [[ $proxy == 1 ]]; then
+    if exists "$name-caddy"; then
+      owned "$name-caddy" || die 'имя прокси занято'
+      "$engine" start "$name-caddy" >/dev/null
+    else
+      "$engine" run -d --name "$name-caddy" --label "amadeus.install=$PWD" --network "$name-net" --restart unless-stopped \
+        -p 80:80 -p 443:443 -v "$name-tls:/data" docker.io/library/caddy:2 \
+        caddy reverse-proxy --from "$domain" --to "$name:24781"
+    fi
+  fi
+  status
+}
+stop() {
+  if [[ $proxy == 1 ]] && exists "$name-caddy"; then owned "$name-caddy" && "$engine" stop "$name-caddy"; fi
+  if exists "$name"; then owned "$name" && "$engine" stop "$name"; fi
+}
+update() {
+  local script
+  script=$(mktemp "$PWD/.update.XXXXXXXX")
+  trap 'rm -f "$script"' RETURN
+  curl -fsS --retry 3 https://amadeus-hub.master-ferrari.com/core/install.sh -o "$script"
+  bash "$script" update
+}
+case ${1:-menu} in
+  deploy) deploy "$2" ;;
+  start|stop|status|update) "$1" ;;
+  restart) stop; start ;;
+  logs) "$engine" logs --tail 60 "$name" ;;
+  bot) bot; stop; start ;;
+  menu)
+    while true; do
+      echo 'Amadeus  /  core'
+      status || :
+      printf '\n  1  запустить\n  2  остановить\n  3  перезапустить\n  4  журнал\n  5  обновить\n  6  сменить токен бота\n  0  выход\n'
+      read -rp '> ' choice || break
+      case "$choice" in
+        1) cmd=start ;; 2) cmd=stop ;; 3) cmd=restart ;; 4) cmd=logs ;;
+        5) cmd=update ;; 6) cmd=bot ;; 0) break ;; *) continue ;;
+      esac
+      bash ./amadeus "$cmd" || echo 'операция не выполнена'
+    done ;;
+  *) die 'menu | start | stop | restart | status | logs | update | bot' ;;
+esac
