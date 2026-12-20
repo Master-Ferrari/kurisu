@@ -668,3 +668,26 @@ export function resolveSidebarMetaColumns({ innerW = 0, wsTagWidth = 0, nodeWidt
   const rightColW = tagColW + (tagColW && showDate ? 1 : 0) + (showDate ? dateColW : 0);
   return { dateColW, engColW, showDate, showEngTag, showWsTag, showNodeTag, tagColW, rightColW };
 }
+
+export const MESSAGE_BUBBLE_MIN_COMFORT_COLS = 64;
+export const MESSAGE_BUBBLE_WIDTH_RATIO = 0.7;
+export const MESSAGE_BUBBLE_MAX_COLS = 84;
+
+// Standard typographic clamp: min(available, clamp(MIN_COMFORT, 70% of innerW, MAX_COLS)).
+// Narrow viewports use available width (with a small leading gap for right-aligned user bubbles),
+// medium viewports settle around 70%, and wide screens cap at 84 cols (~60% at 140 cols, <=80ch code).
+export function resolveMessageBubbleBodyWidth(innerW, { alignRight = false } = {}) {
+  const w = Math.max(20, Math.floor(Number(innerW) || 0));
+  const contentW = Math.max(20, w - 3);
+  const rightRailX = Math.max(4, w - 2);
+  const fullAvailW = alignRight ? Math.max(12, rightRailX - 2) : Math.max(12, contentW - 2);
+  const narrowAvailW =
+    alignRight && fullAvailW > 25
+      ? Math.max(25, fullAvailW - Math.max(6, Math.floor(w * 0.15)))
+      : fullAvailW;
+  const clampedTarget = Math.max(
+    MESSAGE_BUBBLE_MIN_COMFORT_COLS,
+    Math.min(MESSAGE_BUBBLE_MAX_COLS, Math.floor(w * MESSAGE_BUBBLE_WIDTH_RATIO))
+  );
+  return Math.max(12, Math.min(narrowAvailW, clampedTarget));
+}

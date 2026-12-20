@@ -33,6 +33,7 @@ import "./test-safe-restart.mjs";
 import "./test-prompt-templates.mjs";
 import "./test-draw-performance.mjs";
 import "./test-question-answers.mjs";
+import "./test-message-bubble-width.mjs";
 import "./test-project-menu.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";

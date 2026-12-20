@@ -96,7 +96,7 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { SHORT_BUBBLE_FRAME_W, parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.12';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.30';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.31';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.2';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';

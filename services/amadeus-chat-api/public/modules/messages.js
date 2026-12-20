@@ -1,7 +1,7 @@
 import { openWebLink } from './web-links.js';
 import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
-import { buildStepsDividerItems, formatBytes, formatCountdownCompact, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
+import { buildStepsDividerItems, formatBytes, formatCountdownCompact, formatElapsed, formatShortTime, formatTokensShort, resolveMessageBubbleBodyWidth } from './formatters.js';
 import {
   SHORT_BUBBLE_FRAME_W,
   chatRefLabel,
@@ -216,9 +216,10 @@ function applyMessageTextBg(items, fromIdx, bg) {
   }
 }
 
-function addMessageFooter(items, idx, y, innerW, alignRight, color, menu, media, timestamp, toggle) {
+function addMessageFooter(items, idx, y, innerW, alignRight, color, menu, media, timestamp, toggle, maxWidth = 0) {
   const edge = alignRight ? Math.max(4, innerW - 2) : 1;
-  const available = alignRight ? edge : Math.max(1, innerW - 2);
+  const fullAvailable = alignRight ? edge : Math.max(1, innerW - 2);
+  const available = maxWidth > 0 ? Math.min(fullAvailable, Math.max(16, maxWidth)) : fullAvailable;
   const fields = [];
   if (menu) fields.push({ id: `mact-${idx}`, type: 'menu', compact: true, text: '[···]', options: menu, label: 'действия с сообщением' });
   fields.push(...media);
@@ -490,6 +491,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
   const curWs = activeSession()?.workspace || { mode: 'none' };
   const contentW = Math.max(20, innerW - 3);
+  const leftBubbleBodyW = resolveMessageBubbleBodyWidth(innerW, { alignRight: false });
+  const rightBubbleBodyW = resolveMessageBubbleBodyWidth(innerW, { alignRight: true });
   const myNick = state.me?.username || 'вы';
   const rowMap = [];
   const hl = state.highlightMsg;
@@ -678,8 +681,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const w = m.wait;
       const railColor = PALETTE.dim;
       const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
-      const maxBoxW = Math.max(24, Math.min(contentW, innerW - 3));
-      const bodyW = Math.max(12, maxBoxW - 3);
+      const bodyW = leftBubbleBodyW;
+      const maxBoxW = Math.max(24, Math.min(contentW, bodyW + 3));
 
       let headTitle = 'ожидание';
       let contentMaxW = 0;
@@ -858,9 +861,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
       continue;
     }
     if (isCompaction) {
-      const lines = wrapWords(m.text || m.liveStatus, contentW);
+      const lines = wrapWords(m.text || m.liveStatus, leftBubbleBodyW);
       for (const [i, line] of lines.entries()) {
-        items.push({ id: `compact-${idx}-${i}`, type: 'text', x: 1, y: y++, width: contentW,
+        items.push({ id: `compact-${idx}-${i}`, type: 'text', x: 1, y: y++, width: leftBubbleBodyW,
           text: line, color: PALETTE.muted });
       }
       applyMessageTextBg(items, msgStartItem, PALETTE.background);
@@ -1011,13 +1014,12 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const isInteractionAnswer = isUser && (m.kind === 'question_answer' || m.kind === 'mcp_decision');
     const alignRight = isUser && !isSelfAssistant && !isInteractionAnswer;
     const rightRailX = Math.max(4, innerW - 2);
-    const fullRightBodyW = Math.max(12, rightRailX - 2);
-    const wantLeftGap = Math.max(6, Math.min(18, Math.floor(innerW * 0.18)));
-    const userMaxBodyW = fullRightBodyW > 25 ? Math.max(25, fullRightBodyW - wantLeftGap) : fullRightBodyW;
+    const bodyW = alignRight ? rightBubbleBodyW : leftBubbleBodyW;
+    const bubbleFrameW = Math.min(alignRight ? rightRailX : contentW, bodyW + 2);
 
     if (!alignRight && !isUser) {
       const toolsSummary = formatToolsSummary(m.tools);
-      const metaW = Math.max(12, innerW - 4);
+      const metaW = Math.max(12, bodyW);
       if (toolsSummary) {
         const toolLines = wrapWords(toolsSummary, metaW);
         for (let ti = 0; ti < toolLines.length; ti++) {
@@ -1083,7 +1085,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       }
     }
 
-    const maxBubbleTopW = Math.max(22, Math.min(alignRight ? rightRailX : contentW - 2, 74));
+    const maxBubbleTopW = Math.max(22, Math.min(bubbleFrameW, 74));
     let mhItem = null;
     if (alignRight) {
       // Placeholder updated once body + attachments width is known
@@ -1137,7 +1139,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const strikeMultiline = isSelfChatActive() && displayRawText.includes('\n') && displayRawText.startsWith('~~') &&
       displayRawText.indexOf('~~', 2) === displayRawText.length - 2;
     const rawBlocks = parseMessageBlocks(strikeMultiline ? displayRawText.slice(2, -2) : displayRawText, { allowUnclosedFence: Boolean(m.streaming) });
-    const bodyW = alignRight ? userMaxBodyW : Math.max(12, contentW - 2);
     // Trim leading/trailing empty 'line' blocks around code/tables without mutating cached blocks
     let bStart = 0;
     let bEnd = rawBlocks.length;
@@ -1327,7 +1328,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const divider = buildStepsDividerItems({
         idx,
         y,
-        innerW,
+        innerW: Math.min(innerW, bubbleFrameW + 2),
         color: railColor,
         toggle: foldButton,
         measure: textWidth,
@@ -1402,7 +1403,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         }
         const sz = formatBytes(art.size);
         const szPart = sz ? ` · ${sz}` : '';
-        const lbl = fitText(art.title || art.name || 'artifact.md', Math.max(10, contentW - textWidth(szPart) - 10), true);
+        const lbl = fitText(art.title || art.name || 'artifact.md', Math.max(10, bodyW - textWidth(szPart) - 10), true);
         items.push(
           { id: `mar-r-${idx}-${aIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
           {
@@ -1437,7 +1438,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         const inPersonalStorage = isFile && storageMarker && cleanFilePath.includes(storageMarker);
         const isSandboxPersonal = isFile && /^\/(?:repo|files)\//.test(cleanFilePath);
         const isSandboxPath = isSandboxPersonal || (isFile && /^\/project-\d+\//.test(cleanFilePath));
-        const btnLabel = fitText(lnk.label || (isConv ? `разговор ${convId.slice(0, 8)}` : isWeb ? lnk.url : baseName || 'файл'), Math.max(10, contentW - 10), true);
+        const btnLabel = fitText(lnk.label || (isConv ? `разговор ${convId.slice(0, 8)}` : isWeb ? lnk.url : baseName || 'файл'), Math.max(10, bodyW - 10), true);
         const btnTxt = isConv
           ? `[💬 ${btnLabel}]`
           : isWeb
@@ -1536,7 +1537,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           if (!alignRight) items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
           const dlTxt = '[↓ скачать]';
           const dlW = textWidth(dlTxt);
-          const availRowW = alignRight ? bodyW : contentW;
+          const availRowW = bodyW;
           const nameBudget = Math.max(10, availRowW - dlW - 9);
           const prevTxt = `[⊞ ${fitText(f.name || 'image.png', nameBudget, true)}]`;
           const prevW = textWidth(prevTxt);
@@ -1568,7 +1569,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
             }
           );
           const szX = rowStartX + prevW + 1 + dlW + 1;
-          const szLimit = alignRight ? rightRailX - 1 : innerW;
+          const szLimit = alignRight ? rightRailX - 1 : 3 + bodyW;
           if (sz && szX + szW <= szLimit) {
             items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: Math.max(1, szW), text: sz, color: PALETTE.dim });
           }
@@ -1576,7 +1577,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           if (!alignRight) items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
           const dlTxt = '[↓ скачать]';
           const dlW = textWidth(dlTxt);
-          const availRowW = alignRight ? bodyW : contentW;
+          const availRowW = bodyW;
           const nameBudget = Math.max(10, availRowW - dlW - 9);
           const prevTxt = `[▶ ${fitText(f.name || 'video.mp4', nameBudget, true)}]`;
           const prevW = textWidth(prevTxt);
@@ -1608,14 +1609,14 @@ export function buildMessageItems(ctx, innerW, viewH) {
             }
           );
           const szX = rowStartX + prevW + 1 + dlW + 1;
-          const szLimit = alignRight ? rightRailX - 1 : innerW;
+          const szLimit = alignRight ? rightRailX - 1 : 3 + bodyW;
           if (sz && szX + szW <= szLimit) {
             items.push({ id: `mfs-${idx}-${fIdx}`, type: 'text', x: szX, y, width: Math.max(1, szW), text: sz, color: PALETTE.dim });
           }
         } else {
           if (!alignRight) items.push({ id: `mfr-${idx}-${fIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
           const icon = f.kind === 'audio' ? '♪' : f.kind === 'video' ? '▶' : '≡';
-          const availRowW = alignRight ? bodyW : contentW;
+          const availRowW = bodyW;
           const nameBudget = Math.max(10, availRowW - textWidth(szPart) - 10);
           const fileTxt = `[${icon} ${fitText(f.name || 'file', nameBudget, true)}${szPart} ↓]`;
           const fileW = textWidth(fileTxt);
@@ -1637,7 +1638,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     // Render clickable PC Explorer / Finder links extracted from Kurisu's message
     if (!state.snapshotMode && explorerLinks.length) {
       explorerLinks.forEach((lnk, lIdx) => {
-        const nameBudget = Math.max(10, contentW - 8);
+        const nameBudget = Math.max(10, bodyW - 8);
         const btnTxt = `[▸ ${fitText(lnk.label, nameBudget, true)}]`;
         items.push(
           { id: `mer-${idx}-${lIdx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
@@ -1687,7 +1688,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       if (hasExecsBtn) {
         const execBtnTxt = `[команды: ${msgExecs.length}]`;
         const execBtnW = textWidth(execBtnTxt);
-        if (hasDiffsBtn && bx + execBtnW > innerW - 1) {
+        if (hasDiffsBtn && bx + execBtnW > 3 + bodyW) {
           y++;
           items.push({ id: `mexb-r-${idx}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
           bx = 3;
@@ -1751,7 +1752,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           : `${playbackTime(player.elapsed)}/${player.duration == null ? '…' : playbackTime(player.duration)}`,
       },
     ] : [];
-    y = addMessageFooter(items, idx, y, innerW, alignRight, railColor, menuOpts, media, tsLabel, hasSteps ? null : foldButton);
+    y = addMessageFooter(items, idx, y, innerW, alignRight, railColor, menuOpts, media, tsLabel, hasSteps ? null : foldButton, bubbleFrameW);
     applyMessageTextBg(items, msgStartItem, PALETTE.background);
     items.push(
       buildMessageSelectionRegion({
