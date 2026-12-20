@@ -19,6 +19,7 @@ import "./test-settings-modal.mjs";
 import "./test-markdown-blocks.mjs";
 import "./test-latex.mjs";
 import "./test-clients.mjs";
+import "./test-clients-modal.mjs";
 import "./test-plugin-manifest.mjs";
 import "./test-plugin-db.mjs";
 import "./test-plugin-media.mjs";
