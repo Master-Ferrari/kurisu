@@ -14,7 +14,7 @@ trap cleanup EXIT
 bash -n "$src/install.sh"
 bash -n "$src/amadeus"
 unset DOMAIN ADMIN_ID PORT CADDY BOT_FILE TEST_ONLY
-printf 'core.example.org\n123456789\n2\n24993\n12345:abcdefghijklmnopqrstuvwxy\n' | NONINTERACTIVE=0 bash "$src/install.sh" --local
+printf '\nhttps://bad/path\ncore.example.org\nabc\n123456789\n9\n2\n\n70000\n24993\ninvalid-token\n12345:abcdefghijklmnopqrstuvwxy\n' | NONINTERACTIVE=0 bash "$src/install.sh" --local
 cli="$AMADEUS_CORE_DIR/amadeus"
 image=$(sed -n '3p' "$AMADEUS_CORE_DIR/config")
 test "$(stat -c %a "$AMADEUS_CORE_DIR/config")" = 600
@@ -24,7 +24,13 @@ curl -fsS http://127.0.0.1:24993/app/ -o /dev/null
 key() { "$ENGINE" exec "$NAME" sha256sum /data/chat_api_key; }
 initial=$(key)
 bash "$src/install.sh" status
+running_menu=$(printf '9\n0\n' | bash "$src/install.sh")
+grep -Fq '1  stop' <<<"$running_menu"
+! grep -Fq '1  start' <<<"$running_menu"
 bash "$cli" stop
+stopped_menu=$(printf '9\n0\n' | bash "$src/install.sh")
+grep -Fq '1  start' <<<"$stopped_menu"
+! grep -Fq '1  stop' <<<"$stopped_menu"
 bash "$cli" start
 "$ENGINE" tag "$image" "localhost/$NAME:next"
 bash "$cli" deploy "localhost/$NAME:next"

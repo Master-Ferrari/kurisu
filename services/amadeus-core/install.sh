@@ -22,7 +22,7 @@ case ${1:-} in
     name=${NAME:-amadeus-core}
     if [[ $1 == status ]]; then exec "$engine" inspect --format '{{.State.Status}}' "$name"; fi
     exec "$engine" "$1" "$name" ;;
-  *) echo 'сначала запусти установщик' >&2; exit 2 ;;
+  *) echo 'core is not installed yet — run the installer first' >&2; exit 2 ;;
 esac
 engine=${ENGINE:-docker}
 if [[ -f "$dest/config" ]]; then read -r engine < "$dest/config"; fi
@@ -44,7 +44,7 @@ else
   case "${arch_raw%$'\r'}" in
     amd64|x86_64) arch=amd64 ;;
     arm64|aarch64) arch=arm64 ;;
-    *) echo 'нужен запущенный docker или podman для amd64 либо arm64' >&2; exit 1 ;;
+    *) echo 'docker or podman must be running on amd64 or arm64' >&2; exit 1 ;;
   esac
   download "$base/amadeus-core-releases/image.txt" "$tmp/image.txt"
   read -r sha number amd64 arm64 cli < "$tmp/image.txt"
@@ -52,20 +52,24 @@ else
   [[ $sha =~ ^[a-f0-9]{40}$ && $number =~ ^[0-9]+$ && ${!arch} =~ ^[a-f0-9]{64}$ && $cli =~ ^[a-f0-9]{64}$ ]]
   download "$base/$sha/services/amadeus-core/amadeus" "$tmp/amadeus"
   actual=$(digest "$tmp/amadeus")
-  [[ ${actual%% *} == "$cli" ]] || { echo 'ошибка проверки меню' >&2; exit 1; }
+  [[ ${actual%% *} == "$cli" ]] || { echo 'checksum verification failed for cli script' >&2; exit 1; }
   image="ghcr.io/master-ferrari/amadeus-core:$sha"
   if ! "$engine" image inspect "$image" >/dev/null 2>&1 && ! "$engine" pull "$image"; then
-    echo 'загрузка проверенного образа из github releases'
+    echo 'pulling verified core image from github releases...'
     download "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-core-$number/core-$arch.tar.gz" "$tmp/image.tar.gz"
     actual=$(digest "$tmp/image.tar.gz")
-    [[ ${actual%% *} == "${!arch}" ]] || { echo 'ошибка проверки образа' >&2; exit 1; }
+    [[ ${actual%% *} == "${!arch}" ]] || { echo 'checksum verification failed for core image' >&2; exit 1; }
     "$engine" load < "$tmp/image.tar.gz"
     "$engine" tag "localhost/amadeus-tested:core-$sha" "$image"
   fi
 fi
-export AMADEUS_CORE_DIR="$dest" ENGINE="$engine"
+open_menu=0
+if [[ -t 0 && ${1:-} != update && ${NONINTERACTIVE:-0} != 1 ]]; then open_menu=1; fi
+export AMADEUS_CORE_DIR="$dest" ENGINE="$engine" AMADEUS_OPEN_MENU="$open_menu"
 bash "$tmp/amadeus" deploy "$image"
 chmod 700 "$tmp/amadeus"
 mv "$tmp/amadeus" "$dest/amadeus"
-echo "управление  bash \"$dest/amadeus\""
-if [[ -t 0 && ${1:-} != update && ${NONINTERACTIVE:-0} != 1 ]]; then bash "$dest/amadeus"; fi
+if [[ $open_menu == 1 ]]; then
+  bash "$dest/amadeus" menu
+fi
+printf '\nmanage  bash "%s/amadeus"\n' "$dest"
