@@ -30,7 +30,7 @@ if [[ -f "$dest/config" ]]; then read -r engine < "$dest/config"; fi
 tmp=$(mktemp -d "$dest/.install.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 base=https://raw.githubusercontent.com/Master-Ferrari/kurisu
-download() { curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 100 --speed-time 30 --retry 3 "$1" -o "$2"; }
+download() { curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 100 --speed-time 30 --retry 3 "$1" > "$2"; }
 digest() {
   if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi
 }
@@ -38,15 +38,17 @@ if [[ ${1:-} == --local || ( -n ${DOMAIN:-} && -f "$(dirname "$0")/Dockerfile" &
   src=$(cd "$(dirname "$0")" && pwd)
   cp "$src/amadeus" "$tmp/amadeus"
   image=localhost/amadeus-core:local-$(date +%s)
-  "$engine" build -t "$image" -f "$src/Dockerfile" "$src/.."
+  env -u MSYS_NO_PATHCONV "$engine" build -t "$image" -f "$src/Dockerfile" "$src/.."
 else
-  case "$("$engine" info --format '{{.Architecture}}' 2>/dev/null || "$engine" info --format '{{.Host.Arch}}')" in
+  arch_raw=$("$engine" info --format '{{.Architecture}}' 2>/dev/null || "$engine" info --format '{{.Host.Arch}}' 2>/dev/null || true)
+  case "${arch_raw%$'\r'}" in
     amd64|x86_64) arch=amd64 ;;
     arm64|aarch64) arch=arm64 ;;
     *) echo 'нужен запущенный docker или podman для amd64 либо arm64' >&2; exit 1 ;;
   esac
   download "$base/amadeus-core-releases/image.txt" "$tmp/image.txt"
   read -r sha number amd64 arm64 cli < "$tmp/image.txt"
+  cli=${cli%$'\r'}
   [[ $sha =~ ^[a-f0-9]{40}$ && $number =~ ^[0-9]+$ && ${!arch} =~ ^[a-f0-9]{64}$ && $cli =~ ^[a-f0-9]{64}$ ]]
   download "$base/$sha/services/amadeus-core/amadeus" "$tmp/amadeus"
   actual=$(digest "$tmp/amadeus")
@@ -57,7 +59,7 @@ else
     download "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-core-$number/core-$arch.tar.gz" "$tmp/image.tar.gz"
     actual=$(digest "$tmp/image.tar.gz")
     [[ ${actual%% *} == "${!arch}" ]] || { echo 'ошибка проверки образа' >&2; exit 1; }
-    "$engine" load -i "$tmp/image.tar.gz"
+    "$engine" load < "$tmp/image.tar.gz"
     "$engine" tag "localhost/amadeus-tested:core-$sha" "$image"
   fi
 fi

@@ -9,6 +9,7 @@ ask() {
   local value
   [[ ${NONINTERACTIVE:-0} != 1 ]] || die "нужно задать $1"
   read -rp "$2 " value || exit 1
+  value=${value%$'\r'}
   printf -v "$1" '%s' "$value"
 }
 bot() {
@@ -82,7 +83,9 @@ else
 fi
 exists() { "$engine" container inspect "$1" >/dev/null 2>&1; }
 owned() {
-  [[ $("$engine" inspect --format '{{index .Config.Labels "amadeus.install"}}' "$1") == "$PWD" ]]
+  local label
+  label=$("$engine" inspect --format '{{index .Config.Labels "amadeus.install"}}' "$1")
+  [[ ${label%$'\r'} == "$PWD" ]]
 }
 status() {
   echo "https://$domain/app/     https://$domain/app/admin/"
@@ -164,7 +167,7 @@ update() {
   local script
   script=$(mktemp "$PWD/.update.XXXXXXXX")
   trap 'rm -f "$script"' RETURN
-  curl -fsS --retry 3 https://amadeus-hub.master-ferrari.com/core/install.sh -o "$script"
+  curl -fsS --retry 3 https://amadeus-hub.master-ferrari.com/core/install.sh > "$script"
   bash "$script" update
 }
 case ${1:-menu} in
@@ -179,6 +182,7 @@ case ${1:-menu} in
       status || :
       printf '\n  1  запустить\n  2  остановить\n  3  перезапустить\n  4  журнал\n  5  обновить\n  6  сменить токен бота\n  0  выход\n'
       read -rp '> ' choice || break
+      choice=${choice%$'\r'}
       case "$choice" in
         1) cmd=start ;; 2) cmd=stop ;; 3) cmd=restart ;; 4) cmd=logs ;;
         5) cmd=update ;; 6) cmd=bot ;; 0) break ;; *) continue ;;
