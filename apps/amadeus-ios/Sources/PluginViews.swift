@@ -39,7 +39,7 @@ final class PluginViews: NSObject, WKScriptMessageHandlerWithReply, WKNavigation
                                replyHandler: @escaping (Any?, String?) -> Void) {
         let origin = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, origin.protocol == "https",
-              origin.host == "amadeus.master-ferrari.com", [0, 443].contains(origin.port),
+              origin.host == APP_HOST, [0, 443].contains(origin.port),
               let host = message.webView, let request = message.body as? [String: Any],
               let key = request["token"] as? String, key.count == 48, key.allSatisfy({ $0.isHexDigit }),
               let op = request["op"] as? String else {

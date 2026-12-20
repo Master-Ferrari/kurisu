@@ -18,7 +18,7 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-internal class PluginViews(private val activity: Activity, private val root: FrameLayout) {
+internal class PluginViews(private val activity: Activity, private val root: FrameLayout, private val origin: String) {
     private data class Page(val view: WebView, val dialog: Dialog?)
     private val pages = mutableMapOf<String, Page>()
     private val prefix = "amadeus-guest-"
@@ -31,7 +31,7 @@ internal class PluginViews(private val activity: Activity, private val root: Fra
             runCatching { store.deleteProfile(it) }
         }
         WebViewCompat.addWebMessageListener(host, "AmadeusViews",
-            setOf("https://amadeus.master-ferrari.com")) { _, message, _, mainFrame, reply ->
+            setOf(origin)) { _, message, _, mainFrame, reply ->
             if (!mainFrame) return@addWebMessageListener
             val request = runCatching { JSONObject(message.data ?: "") }.getOrNull()
                 ?: return@addWebMessageListener

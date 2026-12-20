@@ -49,15 +49,34 @@ import java.util.concurrent.atomic.AtomicInteger
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        private const val APP_URL = "https://amadeus.master-ferrari.com/app/"
-        private const val APP_HOST = "amadeus.master-ferrari.com"
-        private const val APP_VERSION = "2.2.0"
+
+        private const val DEFAULT_HOST = "amadeus.master-ferrari.com"
+        private const val APP_VERSION = "2.3.0"
         private const val DEFAULT_BG = "#130E20"
         private const val NOTIF_CHANNEL_ID = "amadeus_alerts"
     }
 
+    private val APP_HOST by lazy { getPreferences(MODE_PRIVATE).getString("core", DEFAULT_HOST) ?: DEFAULT_HOST }
+    private val APP_URL get() = "https://$APP_HOST/app/"
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (event.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN && event.pointerCount == 3) {
+            val field = android.widget.EditText(this).apply { setText(APP_HOST) }
+            android.app.AlertDialog.Builder(this).setTitle("домен доверенного сервера").setView(field)
+                .setNegativeButton("отмена", null).setPositiveButton("открыть") { _, _ ->
+                    val host = field.text.toString().trim().lowercase().removePrefix("https://").trimEnd('/')
+                    if (android.util.Patterns.DOMAIN_NAME.matcher(host).matches() && host != APP_HOST) {
+                        getPreferences(MODE_PRIVATE).edit().putString("core", host).apply()
+                        recreate()
+                    }
+                }.show()
+            return true
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     private lateinit var rootLayout: FrameLayout
-    private val pluginViews by lazy { PluginViews(this, rootLayout) }
+    private val pluginViews by lazy { PluginViews(this, rootLayout, "https://$APP_HOST") }
     private lateinit var webView: WebView
     private lateinit var offlineOverlay: LinearLayout
     private val showVpnHint = Runnable { offlineOverlay.visibility = View.VISIBLE }
@@ -180,7 +199,7 @@ class MainActivity : AppCompatActivity() {
         setupBackHandler()
 
         webView.postDelayed(showVpnHint, 3000)
-        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
+        if (savedInstanceState == null || savedInstanceState.getString("coreHost") != APP_HOST || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(APP_URL)
         }
     }
@@ -263,7 +282,7 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase() ?: ""
-                if ((scheme == "https" || scheme == "http") && uri.host.equals(APP_HOST, ignoreCase = true)) {
+                if (scheme == "https" && uri.port in listOf(-1, 443) && uri.host.equals(APP_HOST, ignoreCase = true)) {
                     return false
                 }
                 return try {
@@ -481,6 +500,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString("coreHost", APP_HOST)
         webView.saveState(outState)
     }
 

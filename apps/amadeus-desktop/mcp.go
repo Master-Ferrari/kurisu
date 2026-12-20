@@ -94,7 +94,7 @@ func defaultMcpConfigPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "Amadeus", "mcp.json"), nil
+	return filepath.Join(dir, "Amadeus"+profileSuffix, "mcp.json"), nil
 }
 
 func newMcpManager(customPath string) *mcpManager {

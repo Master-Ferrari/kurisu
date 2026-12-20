@@ -87,7 +87,7 @@ func normalizeDeviceKey(current, invite string) string {
 	if deviceKeyRe.MatchString(current) {
 		return current
 	}
-	if legacy := loadLegacyDeviceKey(ownerFromInvite(invite)); deviceKeyRe.MatchString(legacy) {
+	if legacy := loadLegacyDeviceKey(ownerFromInvite(invite)); profileSuffix == "" && deviceKeyRe.MatchString(legacy) {
 		return legacy
 	}
 	return generateDeviceKey()
@@ -98,7 +98,7 @@ func configPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "Amadeus", "config.json"), nil
+	return filepath.Join(dir, "Amadeus"+profileSuffix, "config.json"), nil
 }
 
 func loadOrCreateConfig() (localConfig, error) {
@@ -110,7 +110,7 @@ func loadOrCreateConfig() (localConfig, error) {
 		}
 	}
 
-	if emb := detectEmbeddedInvite(); emb != "" {
+	if emb := detectEmbeddedInvite(); profileSuffix == "" && emb != "" {
 		cfg.Invite = emb
 	}
 	cfg.DeviceKey = normalizeDeviceKey(cfg.DeviceKey, cfg.Invite)

@@ -3,8 +3,8 @@ import UIKit
 import UserNotifications
 import WebKit
 
-private let APP_URL = URL(string: "https://amadeus.master-ferrari.com/app/")!
-private let APP_HOST = "amadeus.master-ferrari.com"
+var APP_HOST: String { UserDefaults.standard.string(forKey: "core") ?? "amadeus.master-ferrari.com" }
+private var APP_URL: URL { URL(string: "https://\(APP_HOST)/app/")! }
 private let DEFAULT_BG_HEX = "#130e20"
 
 extension UIColor {
@@ -57,8 +57,11 @@ struct AmadeusWebView: UIViewRepresentable {
         webView.scrollView.bounces = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsBackForwardNavigationGestures = false
-        webView.customUserAgent = (webView.value(forKey: "userAgent") as? String ?? "") + " AmadeusIOS/2.2.0"
+        webView.customUserAgent = (webView.value(forKey: "userAgent") as? String ?? "") + " AmadeusIOS/2.3.0"
 
+        let gesture = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.chooseCore))
+        gesture.numberOfTouchesRequired = 3
+        webView.addGestureRecognizer(gesture)
         state.webView = webView
         webView.load(URLRequest(url: APP_URL))
         return webView
@@ -67,6 +70,20 @@ struct AmadeusWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
+        @objc func chooseCore() {
+            let panel = UIAlertController(title: "домен доверенного сервера", message: nil, preferredStyle: .alert)
+            panel.addTextField { $0.text = APP_HOST }
+            panel.addAction(UIAlertAction(title: "отмена", style: .cancel))
+            panel.addAction(UIAlertAction(title: "открыть", style: .default) { [weak self, weak panel] _ in
+                guard let host = panel?.textFields?.first?.text?.lowercased(),
+                      host.range(of: #"^[a-z0-9-]+(\.[a-z0-9-]+)+$"#, options: .regularExpression) != nil,
+                      URL(string: "https://\(host)/app/")?.host == host else { return }
+                UserDefaults.standard.set(host, forKey: "core")
+                self?.state.reload()
+            })
+            state.webView?.window?.rootViewController?.present(panel, animated: true)
+        }
+
         let state: AmadeusWebState
         let pluginViews = PluginViews()
         private var downloadDestination: URL?
@@ -122,7 +139,7 @@ struct AmadeusWebView: UIViewRepresentable {
                 return
             }
             let scheme = url.scheme?.lowercased() ?? ""
-            if (scheme == "https" || scheme == "http"),
+            if scheme == "https", (url.port ?? 443) == 443,
                url.host?.lowercased() == APP_HOST {
                 decisionHandler(.allow)
                 return

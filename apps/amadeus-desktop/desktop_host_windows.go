@@ -27,7 +27,7 @@ func desktopPipe() (string, string, error) {
 		return "", "", err
 	}
 	sid := user.User.Sid.String()
-	return `\\.\pipe\Amadeus.Workspace.v1.` + sid, sid, nil
+	return `\\.\pipe\Amadeus.Workspace.v1.` + sid + profileSuffix, sid, nil
 }
 
 func connectDesktop() (net.Conn, error) {

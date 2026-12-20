@@ -271,7 +271,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "3.9.6"
+const appVersion = "3.10.6"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -776,7 +776,7 @@ func serveLauncher(w http.ResponseWriter, status int) {
 	_, _ = w.Write(page)
 }
 
-// ProxyHandler forwards /app and /app/* from Wails WebView to https://amadeus.master-ferrari.com
+// ProxyHandler forwards /app and /app/* from Wails WebView to the selected Core
 // using Go's authenticated CookieJar so there are zero CORS or SameSite cookie issues.
 func (a *App) ProxyHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

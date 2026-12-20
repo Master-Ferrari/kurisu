@@ -38,6 +38,13 @@ func main() {
 		}
 	}
 
+	if profileSuffix != "" {
+		dir, err := os.UserCacheDir()
+		if err != nil {
+			log.Fatal(err)
+		}
+		os.Setenv("WEBVIEW2_USER_DATA_FOLDER", dir+"/Amadeus"+profileSuffix)
+	}
 	app, err := NewApp()
 	if err != nil {
 		log.Fatal(err)

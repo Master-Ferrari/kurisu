@@ -21,8 +21,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const relayOrigin = "https://amadeus.master-ferrari.com"
-const relayWSURL = "wss://amadeus.master-ferrari.com/device/next"
+
 const maxMountedShares = 16
 
 type pairSession struct {
