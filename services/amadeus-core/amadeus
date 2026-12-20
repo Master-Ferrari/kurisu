@@ -21,19 +21,41 @@ note() { printf '%s%s%s\n' "$c_dim" "$*" "$c_reset"; }
 err() { printf '%s%s%s\n' "$c_err" "$*" "$c_reset" >&2; }
 die() { err "$*"; exit 1; }
 
+clean_input() {
+  local v=$1
+  v=${v//$'\e[200~'/}
+  v=${v//$'\e[201~'/}
+  v=${v//$'\r'/}
+  v=${v//$'\xc2\xa0'/ }
+  v=${v//$'\xe2\x80\x8b'/}
+  v=${v//$'\xef\xbb\xbf'/}
+  v=${v#"${v%%[![:space:]]*}"}
+  v=${v%"${v##*[![:space:]]}"}
+  printf '%s' "$v"
+}
+read_input() {
+  local var=$1 val
+  if [[ -t 0 ]]; then
+    read -erp '> ' val || return 1
+  else
+    read -r val || return 1
+  fi
+  val=$(clean_input "$val")
+  printf -v "$var" '%s' "$val"
+}
+
 valid_domain() {
-  local d=$1
+  local d=$1 LC_ALL=C
   [[ ${#d} -le 253 && $d =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$ ]]
 }
-valid_admin() { [[ $1 =~ ^[1-9][0-9]{4,18}$ ]]; }
-valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ && $1 -ge 1 && $1 -le 65535 ]]; }
-valid_token() { [[ $1 =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{20,}$ ]]; }
+valid_admin() { local LC_ALL=C; [[ $1 =~ ^[1-9][0-9]{4,18}$ ]]; }
+valid_port() { local LC_ALL=C; [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
+valid_token() { local LC_ALL=C; [[ $1 =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{20,}$ ]]; }
 
 bot() {
   local allow_cancel=${1:-0} token
   if [[ -n ${BOT_FILE:-} ]]; then
-    token=$(cat "$BOT_FILE")
-    token=${token%$'\r'}
+    token=$(clean_input "$(cat "$BOT_FILE")")
     valid_token "$token" || die 'invalid telegram bot token in BOT_FILE'
   elif [[ ${TEST_ONLY:-0} == 1 && $allow_cancel == 0 ]]; then
     printf '\n'
@@ -49,14 +71,18 @@ bot() {
     while true; do
       read -rsp '> ' token || exit 1
       echo
-      token=${token%$'\r'}
+      token=$(clean_input "$token")
       if [[ $allow_cancel == 1 && $token == 0 ]]; then
         return 2
       fi
       if valid_token "$token"; then
         break
       fi
-      err 'invalid bot token — expected format <digits>:<secret>'
+      if [[ -z $token ]]; then
+        err 'bot token is required'
+      else
+        err 'invalid bot token — expected format <digits>:<secret>'
+      fi
     done
   fi
   printf '%s' "$token" | "$engine" run --rm -i --network none -v "$name-data:/data" "$image" \
@@ -83,30 +109,37 @@ setup() {
   fi
 
   if [[ -n $domain ]]; then
-    domain=$(printf '%s' "${domain%$'\r'}" | tr '[:upper:]' '[:lower:]')
+    domain=$(printf '%s' "$(clean_input "$domain")" | tr '[:upper:]' '[:lower:]')
     valid_domain "$domain" || die 'invalid DOMAIN — enter core hostname only, e.g. core.example.org'
   else
     [[ ${NONINTERACTIVE:-0} != 1 ]] || die 'DOMAIN is required in non-interactive mode'
     printf '\n%score domain%s %s(e.g. core.example.org)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
     while true; do
-      read -rp '> ' domain || exit 1
-      domain=$(printf '%s' "${domain%$'\r'}" | tr '[:upper:]' '[:lower:]')
+      read_input domain || exit 1
+      domain=$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')
       if valid_domain "$domain"; then break; fi
-      err 'invalid core domain — enter hostname only, e.g. core.example.org (no protocol, port, or path)'
+      if [[ -z $domain ]]; then
+        err 'core domain is required'
+      else
+        err 'invalid core domain — enter hostname only, e.g. core.example.org (no protocol, port, or path)'
+      fi
     done
   fi
 
   if [[ -n $admin ]]; then
-    admin=${admin%$'\r'}
+    admin=$(clean_input "$admin")
     valid_admin "$admin" || die 'invalid ADMIN_ID — enter a numeric telegram id (5-19 digits)'
   else
     [[ ${NONINTERACTIVE:-0} != 1 ]] || die 'ADMIN_ID is required in non-interactive mode'
     printf '\n%stelegram admin id%s %s(numeric)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
     while true; do
-      read -rp '> ' admin || exit 1
-      admin=${admin%$'\r'}
+      read_input admin || exit 1
       if valid_admin "$admin"; then break; fi
-      err 'invalid telegram id — enter a numeric id (5-19 digits)'
+      if [[ -z $admin ]]; then
+        err 'telegram admin id is required'
+      else
+        err 'invalid telegram id — enter a numeric id (5-19 digits)'
+      fi
     done
   fi
 
@@ -119,8 +152,7 @@ setup() {
     printf '  %s1%s  automatic caddy (ports 80 and 443)\n' "$c_bold" "$c_reset"
     printf '  %s2%s  external reverse proxy or tunnel\n' "$c_bold" "$c_reset"
     while true; do
-      read -rp '> ' choice || exit 1
-      choice=${choice%$'\r'}
+      read_input choice || exit 1
       case "$choice" in
         1)
           if [[ ${TEST_ONLY:-0} == 1 ]]; then
@@ -129,6 +161,7 @@ setup() {
           fi
           proxy=1; break ;;
         2) proxy=0; break ;;
+        '') err 'choice is required — enter 1 or 2' ;;
         *) err 'invalid choice — enter 1 or 2' ;;
       esac
     done
@@ -136,17 +169,20 @@ setup() {
 
   if [[ $proxy == 0 ]]; then
     if [[ -n $port ]]; then
-      port=${port%$'\r'}
+      port=$(clean_input "$port")
       valid_port "$port" || die 'invalid PORT — enter a number from 1 to 65535'
     elif [[ -n ${DOMAIN:-} || ${NONINTERACTIVE:-0} == 1 ]]; then
       port=24881
     else
       printf '\n%slocal port for core upstream%s %s(1-65535)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
       while true; do
-        read -rp '> ' port || exit 1
-        port=${port%$'\r'}
+        read_input port || exit 1
         if valid_port "$port"; then break; fi
-        err 'invalid port — enter a number from 1 to 65535'
+        if [[ -z $port ]]; then
+          err 'local port is required — enter a number from 1 to 65535'
+        else
+          err 'invalid port — enter a number from 1 to 65535'
+        fi
       done
     fi
   else
@@ -158,14 +194,14 @@ setup() {
 
   if [[ -z ${AMADEUS_HUB_URL+x} && -z ${DOMAIN:-} && ${NONINTERACTIVE:-0} != 1 ]]; then
     printf '\n%shub connection%s %s(web and core updates)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
-    printf '  %s1%s  connect core to official hub\n' "$c_bold" "$c_reset"
-    printf '  %s2%s  standalone core (no hub)\n' "$c_bold" "$c_reset"
+    printf '  %s1%s  official hub (recommended)\n' "$c_bold" "$c_reset"
+    printf '  %s2%s  standalone (no hub)\n' "$c_bold" "$c_reset"
     while true; do
-      read -rp '> ' choice || exit 1
-      choice=${choice%$'\r'}
+      read_input choice || exit 1
       case "$choice" in
         1) hub='https://amadeus-hub.master-ferrari.com'; break ;;
         2) hub=''; break ;;
+        '') err 'choice is required — enter 1 or 2' ;;
         *) err 'invalid choice — enter 1 or 2' ;;
       esac
     done
@@ -354,8 +390,7 @@ menu() {
         "$c_bold" "$c_reset" "$c_bold" "$c_reset"
     fi
     while true; do
-      read -rp '> ' choice || return 0
-      choice=${choice%$'\r'}
+      read_input choice || return 0
       cmd=''
       if [[ $running == 1 ]]; then
         case "$choice" in

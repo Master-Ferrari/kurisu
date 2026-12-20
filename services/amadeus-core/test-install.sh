@@ -14,7 +14,7 @@ trap cleanup EXIT
 bash -n "$src/install.sh"
 bash -n "$src/amadeus"
 unset DOMAIN ADMIN_ID PORT CADDY BOT_FILE TEST_ONLY
-printf '\nhttps://bad/path\ncore.example.org\nabc\n123456789\n9\n2\n\n70000\n24993\ninvalid-token\n12345:abcdefghijklmnopqrstuvwxy\n' | NONINTERACTIVE=0 bash "$src/install.sh" --local
+printf '\nhttps://bad/path\ncore.example.org\nabc\n123456789\n9\n2\n\n70000\n\033[200~ 24993 \r\033[201~\ninvalid-token\n12345:abcdefghijklmnopqrstuvwxy\n' | NONINTERACTIVE=0 bash "$src/install.sh" --local
 cli="$AMADEUS_CORE_DIR/amadeus"
 image=$(sed -n '3p' "$AMADEUS_CORE_DIR/config")
 test "$(stat -c %a "$AMADEUS_CORE_DIR/config")" = 600
