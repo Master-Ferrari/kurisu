@@ -1,7 +1,7 @@
 import { openWebLink } from './web-links.js';
 import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
-import { buildStepsDividerItems, formatBytes, formatCountdownCompact, formatElapsed, formatShortTime, formatTokensShort, resolveMessageBubbleBodyWidth } from './formatters.js';
+import { buildStepsDividerItems, formatBytes, formatCountdownCompact, formatElapsed, formatShortTime, formatTokensShort, resolveMessageBubbleBodyWidth, resolveMessageTrackLayout } from './formatters.js';
 import {
   SHORT_BUBBLE_FRAME_W,
   chatRefLabel,
@@ -490,9 +490,10 @@ export function buildMessageItems(ctx, innerW, viewH) {
   }
 
   const curWs = activeSession()?.workspace || { mode: 'none' };
-  const contentW = Math.max(20, innerW - 3);
-  const leftBubbleBodyW = resolveMessageBubbleBodyWidth(innerW, { alignRight: false });
-  const rightBubbleBodyW = resolveMessageBubbleBodyWidth(innerW, { alignRight: true });
+  const { trackW, offsetX: trackOffsetX } = resolveMessageTrackLayout(innerW);
+  const contentW = Math.max(20, trackW - 3);
+  const leftBubbleBodyW = resolveMessageBubbleBodyWidth(trackW, { alignRight: false });
+  const rightBubbleBodyW = resolveMessageBubbleBodyWidth(trackW, { alignRight: true });
   const myNick = state.me?.username || 'вы';
   const rowMap = [];
   const hl = state.highlightMsg;
@@ -591,7 +592,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
   };
   const selfChatForCache = isSelfChatActive();
   const deviceOnlineSig = getNative() ? 'N' : state.me?.devices?.some(d => d.online || d.mcpOnline) ? '1' : '0';
-  const cacheEnvPrefix = `${innerW}|${selfChatForCache ? 1 : 0}|${myNick}|${state.snapshotMode ? 1 : 0}|${state.me?.owner || ''}|${capsForCache.fork ? 1 : 0}${capsForCache.rewind ? 1 : 0}|${deviceOnlineSig}|${curWs?.mode || ''}|${state.pcMount?.localPath || ''}|${PALETTE.background}|${PALETTE.foreground}|${PALETTE.userAccent}|${PALETTE.muted}|${PALETTE.dim}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.green}|${PALETTE.amber}|${PALETTE.negative}|${new Date().toDateString()}|mbr${getMarkdownBlockRenderersVersion()}`;
+  const cacheEnvPrefix = `${trackW}|${selfChatForCache ? 1 : 0}|${myNick}|${state.snapshotMode ? 1 : 0}|${state.me?.owner || ''}|${capsForCache.fork ? 1 : 0}${capsForCache.rewind ? 1 : 0}|${deviceOnlineSig}|${curWs?.mode || ''}|${state.pcMount?.localPath || ''}|${PALETTE.background}|${PALETTE.foreground}|${PALETTE.userAccent}|${PALETTE.muted}|${PALETTE.dim}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.green}|${PALETTE.amber}|${PALETTE.negative}|${new Date().toDateString()}|mbr${getMarkdownBlockRenderersVersion()}`;
 
   let lastMsgNum = 0;
   for (let idx = 0; idx < list.length; idx++) {
@@ -1013,7 +1014,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const isSelfAssistant = isSelfChatActive() && m.origin?.role === 'assistant';
     const isInteractionAnswer = isUser && (m.kind === 'question_answer' || m.kind === 'mcp_decision');
     const alignRight = isUser && !isSelfAssistant && !isInteractionAnswer;
-    const rightRailX = Math.max(4, innerW - 2);
+    const rightRailX = Math.max(4, trackW - 2);
     const bodyW = alignRight ? rightBubbleBodyW : leftBubbleBodyW;
     const bubbleFrameW = Math.min(alignRight ? rightRailX : contentW, bodyW + 2);
 
@@ -1328,7 +1329,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const divider = buildStepsDividerItems({
         idx,
         y,
-        innerW: Math.min(innerW, bubbleFrameW + 2),
+        innerW: Math.min(trackW, bubbleFrameW + 2),
         color: railColor,
         toggle: foldButton,
         measure: textWidth,
@@ -1752,7 +1753,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           : `${playbackTime(player.elapsed)}/${player.duration == null ? '…' : playbackTime(player.duration)}`,
       },
     ] : [];
-    y = addMessageFooter(items, idx, y, innerW, alignRight, railColor, menuOpts, media, tsLabel, hasSteps ? null : foldButton, bubbleFrameW);
+    y = addMessageFooter(items, idx, y, trackW, alignRight, railColor, menuOpts, media, tsLabel, hasSteps ? null : foldButton, bubbleFrameW);
     applyMessageTextBg(items, msgStartItem, PALETTE.background);
     items.push(
       buildMessageSelectionRegion({
@@ -1806,6 +1807,23 @@ export function buildMessageItems(ctx, innerW, viewH) {
     state.chatSearch.matchRows = searchHighlight ? searchHighlight.matchRows : [];
     if (state.chatSearch.matchRows.length && state.chatSearch.activeIndex >= state.chatSearch.matchRows.length) {
       state.chatSearch.activeIndex = 0;
+    }
+  }
+  if (trackOffsetX > 0) {
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it) continue;
+      it.x = (Number(it.x) || 0) + trackOffsetX;
+      if (it.type === 'selectionRegion') {
+        it.railX = (Number(it.railX) || 0) + trackOffsetX;
+        if (Array.isArray(it.rows)) {
+          for (let j = 0; j < it.rows.length; j++) {
+            it.rows[j].startX += trackOffsetX;
+            it.rows[j].endX += trackOffsetX;
+          }
+        }
+        it.rowMap = undefined;
+      }
     }
   }
   return { items, contentRows: Math.max(viewH, y), liveIndicatorIds };

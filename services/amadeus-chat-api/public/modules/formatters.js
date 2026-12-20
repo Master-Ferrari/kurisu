@@ -671,13 +671,23 @@ export function resolveSidebarMetaColumns({ innerW = 0, wsTagWidth = 0, nodeWidt
 
 export const MESSAGE_BUBBLE_MIN_COMFORT_COLS = 64;
 export const MESSAGE_BUBBLE_WIDTH_RATIO = 0.7;
-export const MESSAGE_BUBBLE_MAX_COLS = 84;
+export const MESSAGE_BUBBLE_MAX_COLS = 100;
+export const MESSAGE_TRACK_MAX_COLS = 180;
 
-// Standard typographic clamp: min(available, clamp(MIN_COMFORT, 70% of innerW, MAX_COLS)).
-// Narrow viewports use available width (with a small leading gap for right-aligned user bubbles),
-// medium viewports settle around 70%, and wide screens cap at 84 cols (~60% at 140 cols, <=80ch code).
-export function resolveMessageBubbleBodyWidth(innerW, { alignRight = false } = {}) {
+// Caps the horizontal track of the dialog feed at MESSAGE_TRACK_MAX_COLS and centers it
+// when innerW exceeds the cap so left/right bubbles stop drifting apart on ultrawide screens.
+export function resolveMessageTrackLayout(innerW) {
   const w = Math.max(20, Math.floor(Number(innerW) || 0));
+  const trackW = Math.min(w, MESSAGE_TRACK_MAX_COLS);
+  const offsetX = Math.max(0, Math.floor((w - trackW) / 2));
+  return { trackW, offsetX };
+}
+
+// Standard typographic clamp: min(available, clamp(MIN_COMFORT, 70% of trackW, MAX_COLS)).
+// Narrow viewports use available width (with a small leading gap for right-aligned user bubbles),
+// medium viewports settle around 70%, and wide screens cap at 100 cols within the centered track.
+export function resolveMessageBubbleBodyWidth(innerW, { alignRight = false } = {}) {
+  const { trackW: w } = resolveMessageTrackLayout(innerW);
   const contentW = Math.max(20, w - 3);
   const rightRailX = Math.max(4, w - 2);
   const fullAvailW = alignRight ? Math.max(12, rightRailX - 2) : Math.max(12, contentW - 2);
