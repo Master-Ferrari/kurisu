@@ -5,11 +5,9 @@ import { hub } from "../hub.mjs";
 import { publicOrigin } from "../public-origin.mjs";
 import {
   readJsonBody,
-  resolveAccessRequest,
   sendAccessApproval,
   sendJson,
   telegramSend,
-  updateAccessRequestAdminMessages,
 } from "./helpers.mjs";
 
 const DOMAIN_RE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$/;
@@ -97,7 +95,7 @@ export async function handleAdminRoutes({
         code: "NOT_FOUND",
         canRequestAccess: true,
         target: info.display,
-        error: `Логин ${info.display} не найден в базе`,
+        error: `╨¢╨╛╨│╨╕╨╜ ${info.display} ╨╜╨╡ ╨╜╨░╨╣╨┤╨╡╨╜ ╨▓ ╨▒╨░╨╖╨╡`,
       });
       return true;
     }
@@ -107,7 +105,7 @@ export async function handleAdminRoutes({
         code: "NOT_ADMIN",
         canRequestAccess: true,
         target: info.display,
-        error: "нет доступа к панели управления",
+        error: "╨╜╨╡╤é ╨┤╨╛╤ü╤é╤â╨┐╨░ ╨║ ╨┐╨░╨╜╨╡╨╗╨╕ ╤â╨┐╤Ç╨░╨▓╨╗╨╡╨╜╨╕╤Å",
       });
       return true;
     }
@@ -115,13 +113,13 @@ export async function handleAdminRoutes({
     if (botToken) {
       const sent = await telegramSend(
         botToken,
-        { chat_id: targetOwner, text: `🔐 <b>Вход в панель Kurisu</b> <code>${code}</code>`, parse_mode: "HTML" },
+        { chat_id: targetOwner, text: `≡ƒöÉ <b>╨Æ╤à╨╛╨┤ ╨▓ ╨┐╨░╨╜╨╡╨╗╤î Kurisu</b> <code>${code}</code>`, parse_mode: "HTML" },
         fetchImpl
       ).catch(() => null);
       if (!sent) {
         sendJson(res, 502, {
           ok: false,
-          error: "Бот не смог написать тебе в ЛС. Открой @KurisuMakise17Bot в Telegram, нажми /start и попробуй снова.",
+          error: "╨æ╨╛╤é ╨╜╨╡ ╤ü╨╝╨╛╨│ ╨╜╨░╨┐╨╕╤ü╨░╤é╤î ╤é╨╡╨▒╨╡ ╨▓ ╨¢╨í. ╨₧╤é╨║╤Ç╨╛╨╣ @KurisuMakise17Bot ╨▓ Telegram, ╨╜╨░╨╢╨╝╨╕ /start ╨╕ ╨┐╨╛╨┐╤Ç╨╛╨▒╤â╨╣ ╤ü╨╜╨╛╨▓╨░.",
         });
         return true;
       }
@@ -152,14 +150,14 @@ export async function handleAdminRoutes({
     }
     if (req.method === "POST" && pathname === "/admin/api/node-access" && (admin || nodeOwner)) {
       if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
-        sendJson(res, 415, { error: "нужен json" });
+        sendJson(res, 415, { error: "╨╜╤â╨╢╨╡╨╜ json" });
         return true;
       }
       const request = await readJsonBody(req, 2048);
       if (request?.action === "limits-history") {
         const nodeId = typeof request.id === "string" ? request.id : "";
         if (!nodeId || !nodes.access.canManage(owner, nodeId)) {
-          sendJson(res, 403, { error: "управление нодой недоступно" });
+          sendJson(res, 403, { error: "╤â╨┐╤Ç╨░╨▓╨╗╨╡╨╜╨╕╨╡ ╨╜╨╛╨┤╨╛╨╣ ╨╜╨╡╨┤╨╛╤ü╤é╤â╨┐╨╜╨╛" });
           return true;
         }
         if (nodeLimitHistory && request.refresh) {
@@ -179,7 +177,7 @@ export async function handleAdminRoutes({
       return true;
     }
     if (!admin) {
-      sendJson(res, 403, { error: "требуются права администратора" });
+      sendJson(res, 403, { error: "╤é╤Ç╨╡╨▒╤â╤Ä╤é╤ü╤Å ╨┐╤Ç╨░╨▓╨░ ╨░╨┤╨╝╨╕╨╜╨╕╤ü╤é╤Ç╨░╤é╨╛╤Ç╨░" });
       return true;
     }
     if (pathname === "/admin/api/hub" && ["GET", "POST"].includes(req.method)) {
@@ -283,7 +281,7 @@ export async function handleAdminRoutes({
       if (body.domain !== undefined) {
         const d = String(body.domain || "").trim().toLowerCase();
         if (d.length > 253 || !DOMAIN_RE.test(d)) {
-          sendJson(res, 400, { error: "неверный домен core (укажи только хост, например core.example.org)" });
+          sendJson(res, 400, { error: "╨╜╨╡╨▓╨╡╤Ç╨╜╤ï╨╣ ╨┤╨╛╨╝╨╡╨╜ core (╤â╨║╨░╨╢╨╕ ╤é╨╛╨╗╤î╨║╨╛ ╤à╨╛╤ü╤é, ╨╜╨░╨┐╤Ç╨╕╨╝╨╡╤Ç core.example.org)" });
           return true;
         }
         if (d !== current.domain) changed = true;
@@ -302,7 +300,7 @@ export async function handleAdminRoutes({
         const tok = String(body.botToken || "").trim();
         if (tok) {
           if (!BOT_TOKEN_RE.test(tok)) {
-            sendJson(res, 400, { error: "неверный формат токена бота (<digits>:<secret>)" });
+            sendJson(res, 400, { error: "╨╜╨╡╨▓╨╡╤Ç╨╜╤ï╨╣ ╤ä╨╛╤Ç╨╝╨░╤é ╤é╨╛╨║╨╡╨╜╨░ ╨▒╨╛╤é╨░ (<digits>:<secret>)" });
             return true;
           }
           fs.mkdirSync(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
@@ -345,7 +343,7 @@ export async function handleAdminRoutes({
       const current = readCoreSettings(botToken);
       const domain = String(body.domain || current.domain || "").trim().toLowerCase();
       if (!domain || domain.length > 253 || !DOMAIN_RE.test(domain)) {
-        sendJson(res, 400, { error: "неверный домен core" });
+        sendJson(res, 400, { error: "╨╜╨╡╨▓╨╡╤Ç╨╜╤ï╨╣ ╨┤╨╛╨╝╨╡╨╜ core" });
         return true;
       }
       try {
@@ -400,7 +398,7 @@ export async function handleAdminRoutes({
     }
     if (req.method === "POST" && pathname === "/admin/api/nodes") {
       if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
-        sendJson(res, 415, { error: "нужен json" });
+        sendJson(res, 415, { error: "╨╜╤â╨╢╨╡╨╜ json" });
         return true;
       }
       sendJson(res, 200, nodes.enrollment.admin((await readJsonBody(req, 2048)) || {}));
@@ -441,7 +439,7 @@ export async function handleAdminRoutes({
     if (req.method === "POST" && pathname === "/admin/api/users/upsert") {
       const body = await readJsonBody(req);
       if (adminService.baseOwner && (body?.agy !== undefined || body?.codex !== undefined)) {
-        sendJson(res, 403, { error: "доступ к движкам меняется на вкладке ноды" });
+        sendJson(res, 403, { error: "╨┤╨╛╤ü╤é╤â╨┐ ╨║ ╨┤╨▓╨╕╨╢╨║╨░╨╝ ╨╝╨╡╨╜╤Å╨╡╤é╤ü╤Å ╨╜╨░ ╨▓╨║╨╗╨░╨┤╨║╨╡ ╨╜╨╛╨┤╤ï" });
         return true;
       }
       const before = adminService.getAllowList();
@@ -470,7 +468,7 @@ export async function handleAdminRoutes({
       const body = await readJsonBody(req);
       const target = String(body.id || owner).trim();
       if (target !== owner && nodes.access.owns(target)) {
-        sendJson(res, 403, { error: "владелец ноды выпускает свой токен сам" });
+        sendJson(res, 403, { error: "╨▓╨╗╨░╨┤╨╡╨╗╨╡╤å ╨╜╨╛╨┤╤ï ╨▓╤ï╨┐╤â╤ü╨║╨░╨╡╤é ╤ü╨▓╨╛╨╣ ╤é╨╛╨║╨╡╨╜ ╤ü╨░╨╝" });
         return true;
       }
       const issued = adminService.issueAdminToken(target);
