@@ -28,3 +28,26 @@ export function moveComposerLines(el, up) {
   }
   el.setSelectionRange(start + offset, end + offset, selectionDirection);
 }
+
+export function resolveComposerSubmitAction({
+  rightView = 'chat',
+  consoleReady = false,
+  hasConsoleText = false,
+  hasText = false,
+  hasReadyAttachment = false,
+  hasUploadingAttachment = false,
+  streaming = false,
+  hasQueued = false,
+  sendNow = false,
+} = {}) {
+  if (rightView === 'console') {
+    return consoleReady && hasConsoleText ? 'console' : 'none';
+  }
+  if (rightView !== 'chat') return 'none';
+  const hasPayload = Boolean(hasText || hasReadyAttachment || hasUploadingAttachment);
+  if (streaming) {
+    if (sendNow) return hasPayload || hasQueued ? 'send-now' : 'none';
+    return hasPayload ? 'enqueue' : 'none';
+  }
+  return hasPayload ? 'send' : 'none';
+}

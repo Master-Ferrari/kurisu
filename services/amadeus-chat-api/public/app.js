@@ -3,7 +3,7 @@ import { createOwnerFiles, ownerRoots } from './modules/owner-files.js';
 import { createSnapshotsPane } from './modules/snapshots-pane.js';
 import { actionButton } from './modules/ui-actions.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
-import { moveComposerLines } from './modules/composer-lines.js';
+import { moveComposerLines, resolveComposerSubmitAction } from './modules/composer-lines.js';
 import {
   COMPOSER_ATTACH_ROWS,
   attachmentIdentityKey,
@@ -4966,18 +4966,22 @@ function buildMainItems() {
       const nextRows = rowsForText(v);
       if (nextRows !== prevRows || hadText !== hasText || hadAnyText !== hasAnyText) draw();
     },
-    onSubmit: () => {
-      if (state.rightView === 'console') {
-        if (state.console.session?.status === 'ready' && state.console.inputText.trim()) {
-          sendComposerToConsole();
-        }
-        return;
-      }
-      const ready = state.pendingAttachments.some((a) => a.status === 'ready');
-      const uploading = state.pendingAttachments.some((a) => a.status === 'uploading');
-      if (!state.composerText.trim() && !ready && !uploading) return;
-      if (state.streamingRunId) enqueueComposerMessage();
-      else sendMessage();
+    onSubmit: (_, meta) => {
+      const action = resolveComposerSubmitAction({
+        rightView: state.rightView,
+        consoleReady: state.console.session?.status === 'ready',
+        hasConsoleText: Boolean(state.console.inputText.trim()),
+        hasText: Boolean(state.composerText.trim()),
+        hasReadyAttachment: state.pendingAttachments.some((a) => a.status === 'ready'),
+        hasUploadingAttachment: state.pendingAttachments.some((a) => a.status === 'uploading'),
+        streaming: Boolean(state.streamingRunId),
+        hasQueued: Boolean(state.activeKey && getQueueForSession(state.activeKey).length > 0),
+        sendNow: Boolean(meta?.sendNow),
+      });
+      if (action === 'console') sendComposerToConsole();
+      else if (action === 'send-now') sendNowFromComposer();
+      else if (action === 'enqueue') enqueueComposerMessage();
+      else if (action === 'send') sendMessage();
     },
   });
   state.composerClearFlag = false;

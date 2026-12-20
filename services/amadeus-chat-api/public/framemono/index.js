@@ -17,6 +17,13 @@ export function buttonText(text, held = false, bracket = false) {
   return enclosed || bracket ? '(' + label + ')' : text;
 }
 
+export function classifyTextareaEnterKey(e, enterNewline = false) {
+  if (!e || e.key !== 'Enter' || e.isComposing || e.altKey) return 'ignore';
+  if (e.shiftKey) return 'newline';
+  if (e.ctrlKey || e.metaKey) return 'submit-now';
+  return enterNewline ? 'newline' : 'submit';
+}
+
 const ACTIVE_MENU_VIEWS = new Set();
 
 function menuBranch(menu, index) {
@@ -2549,11 +2556,16 @@ export class FrameMono {
           this.pressed = { id: item.id };
           this.paint();
         }
-        if (e.key === 'Enter' && entry.item.type === 'input') {
+        if (e.key === 'Enter' && !e.isComposing && entry.item.type === 'input') {
           e.preventDefault();
-          entry.item.onSubmit?.(el.value);
+          entry.item.onSubmit?.(el.value, {
+            sendNow: Boolean(e.ctrlKey || e.metaKey),
+            ctrlKey: Boolean(e.ctrlKey),
+            metaKey: Boolean(e.metaKey),
+            event: e,
+          });
         }
-        if (e.key === 'Enter' && !e.shiftKey && entry.item.type === 'textarea') {
+        if (e.key === 'Enter' && entry.item.type === 'textarea') {
           const mobileEnterNewline =
             entry.item.enterNewline !== undefined
               ? Boolean(entry.item.enterNewline)
@@ -2562,14 +2574,15 @@ export class FrameMono {
                   Boolean(window.webkit?.messageHandlers?.amadeusIos) ||
                   /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
                   Boolean(window.matchMedia?.('(pointer: coarse)')?.matches));
-          if (mobileEnterNewline) {
-            if (e.ctrlKey || e.metaKey) {
-              e.preventDefault();
-              entry.item.onSubmit?.(el.value);
-            }
-          } else {
+          const enterAction = classifyTextareaEnterKey(e, mobileEnterNewline);
+          if (enterAction === 'submit' || enterAction === 'submit-now') {
             e.preventDefault();
-            entry.item.onSubmit?.(el.value);
+            entry.item.onSubmit?.(el.value, {
+              sendNow: enterAction === 'submit-now',
+              ctrlKey: Boolean(e.ctrlKey),
+              metaKey: Boolean(e.metaKey),
+              event: e,
+            });
           }
         }
         if (e.key === 'ArrowDown' && entry.item.type === 'menu') {
