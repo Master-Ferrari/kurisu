@@ -97,6 +97,7 @@ import {
 } from './modules/console-favorites.js';
 import { SHORT_BUBBLE_FRAME_W, parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.12';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.31';
+import { buildChatScrollButtonItem, createScrollJumpController } from './modules/scroll-jump.js';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.2';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';
@@ -389,6 +390,7 @@ function createPane(id) {
     navigation: new PaneHistory(),
     pluginAction: null, pluginDescriptionId: '', pluginTitle: '',
     paneId: id, historyEpoch: 0, historyPolling: false, selection: null, hiddenScroll: null, messageBodyExpansion: new Map(),
+    scrollJump: null,
     rightView: 'chat', // 'chat' | 'artifacts' | 'storage' | 'console'
     artifactsTab: 'media', // 'media' | 'files'
     console: createConsolePaneState(),
@@ -453,6 +455,13 @@ function createPane(id) {
       (Object.hasOwn(target, key) ? target : sharedState)[key] = value;
       return true;
     },
+  });
+  local.scrollJump = createScrollJumpController({
+    getSessionKey: () => pane.activeKey || '',
+    isChatActive: () => pane.rightView === 'chat' && !editingLayout,
+    getMetrics: () => paneView(pane)?.getScrollMetrics('scroll-messages') || null,
+    setScrollTopPx: (px) => paneView(pane)?.setScrollTopPx('scroll-messages', px),
+    onChange: () => draw(),
   });
   panes.set(id, pane);
   return pane;
@@ -3653,6 +3662,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
   const msgBottomY = sheet ? sheet.dividerY : panelTop + chatBoxH - 1;
   const msgH = Math.max(1, msgBottomY - msgTop);
   if (!pane.activeKey) {
+    pane.scrollJump?.syncSession('');
     const fullscreen = pane.sidebarCollapsed;
     if (fullscreen || pane.paneId === layout.active) {
       const text = fullscreen ? '[выбери чат]' : 'выбери чат';
@@ -3665,6 +3675,7 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
     if (sheet) items.push(...sheet.items);
     return items;
   }
+  pane.scrollJump?.syncSession(pane.activeKey);
   const msgSpan = perfTracer.begin('buildMessageItems');
   const msgBuilt = buildMessageItemsMod(getUiCtx(pane), msgScrollW - 1, msgH);
   perfTracer.end(msgSpan, { messages: pane.messages.length + (pane.streamingRunId ? 1 : 0), rows: msgBuilt.contentRows });
@@ -3683,9 +3694,22 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
     label: 'сообщения чата',
     contentRows: msgBuilt.contentRows,
     liveIndicatorIds: msgBuilt.liveIndicatorIds || null,
+    onScroll: (m) => pane.scrollJump?.onScroll(m),
+    onUserScrollInput: () => pane.scrollJump?.onUserInput(),
     items: msgBuilt.items,
   });
   if (sheet) items.push(...sheet.items);
+  if (!editingLayout && !pane.loadingHistory) {
+    const scrollBtn = buildChatScrollButtonItem({
+      mode: pane.scrollJump?.mode,
+      boxX: rightX,
+      boxWidth: rightW,
+      bottomY: msgBottomY,
+      textWidth,
+      onActivate: () => pane.scrollJump?.activate(),
+    });
+    if (scrollBtn) items.push(scrollBtn);
+  }
 
   if (subBarOpen && subBarY >= 0) {
     const activeCnt = Number(subSummary.active || 0);
@@ -4011,6 +4035,7 @@ function releasePane(pane) {
   pane.historyEpoch++;
   clearInterval(pane.streamWatchdog);
   cancelAnimationFrame(pane.streamRevealRaf);
+  pane.scrollJump?.dispose();
   clearTimeout(pane.highlightTimer);
   if (pane.voiceRec.status === 'recording') stopVoiceRecording(true, pane.voiceRec);
   const consoleSess = pane.console?.session;

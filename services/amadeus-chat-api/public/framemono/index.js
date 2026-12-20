@@ -3119,7 +3119,13 @@ export class FrameMono {
       this.nodes.set(item.id, entry);
       this.layer.append(el);
       this.createScrollbar(entry);
-      el.addEventListener('wheel', e => view.scrollByWheel(e), { passive: false });
+      el.addEventListener('wheel', e => { entry.item?.onUserScrollInput?.(); view.scrollByWheel(e); }, { passive: false });
+      el.addEventListener('touchstart', () => entry.item?.onUserScrollInput?.(), { passive: true });
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'PageUp' || e.key === 'PageDown' || e.key === 'Home' || e.key === 'End') {
+          entry.item?.onUserScrollInput?.();
+        }
+      });
       el.addEventListener('pointerleave', () => view.clearHover());
       let scrollRaf = 0;
       el.addEventListener(
@@ -3140,6 +3146,7 @@ export class FrameMono {
             }
             view.paintCanvas();
             this.updateScrollbar(entry);
+            entry.item?.onScroll?.(this._scrollMetrics(entry));
           });
         },
         { passive: true }
@@ -3189,6 +3196,11 @@ export class FrameMono {
     if (entry._lastScrollSig !== scrollSig) {
       entry._lastScrollSig = scrollSig;
       this._visualDirty = true;
+      if (typeof item.onScroll === 'function') {
+        queueMicrotask(() => {
+          if (!this.disposed && !view.disposed) entry.item?.onScroll?.(this._scrollMetrics(entry));
+        });
+      }
     }
     this.updateScrollbar(entry, false);
   }
@@ -3458,6 +3470,7 @@ export class FrameMono {
     rail.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
+      entry.item?.onUserScrollInput?.();
       rail.focus({ preventScroll: true });
       const m = this.scrollbarMetrics(entry);
       const pos = posAt(e);
@@ -3501,9 +3514,11 @@ export class FrameMono {
           };
       if (e.key in step) {
         e.preventDefault();
+        entry.item?.onUserScrollInput?.();
         set(current + step[e.key]);
       } else if (e.key === 'Home' || e.key === 'End') {
         e.preventDefault();
+        entry.item?.onUserScrollInput?.();
         set(e.key === 'Home' ? 0 : m.max);
       }
     });
@@ -3513,6 +3528,7 @@ export class FrameMono {
         if (e.ctrlKey) return;
         e.preventDefault();
         e.stopPropagation();
+        entry.item?.onUserScrollInput?.();
         if (isHoriz) {
           const rawDelta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
           const delta =
@@ -3575,6 +3591,30 @@ export class FrameMono {
     }
   }
 
+  _scrollMetrics(entry) {
+    if (!entry?.view) return null;
+    const ch = Math.max(1, this.cellHeight);
+    const maxPx = Math.max(0, entry.el.scrollHeight - entry.el.clientHeight);
+    const topPx = Math.max(0, Math.min(maxPx, entry.el.scrollTop));
+    return { cellHeight: ch, topPx, maxPx, topRow: topPx / ch, maxRow: maxPx / ch, remainingRows: Math.max(0, (maxPx - topPx) / ch) };
+  }
+
+  getScrollMetrics(id) {
+    return this._scrollMetrics(this.getNode(id));
+  }
+
+  setScrollTopPx(id, px) {
+    const entry = this.getNode(id);
+    if (!entry?.view) return this;
+    const maxPx = Math.max(0, entry.el.scrollHeight - entry.el.clientHeight);
+    entry.el.scrollTop = Math.max(0, Math.min(maxPx, Number(px) || 0));
+    entry.view.syncVirtualWindow();
+    entry.view.paintCanvas();
+    this.updateScrollbar(entry);
+    entry.item?.onScroll?.(this._scrollMetrics(entry));
+    return this;
+  }
+
   scrollTo(id, row = 0) {
     const entry = this.getNode(id);
     if (!entry?.view) return this;
@@ -3582,6 +3622,7 @@ export class FrameMono {
     entry.view.syncVirtualWindow();
     entry.view.paintCanvas();
     this.updateScrollbar(entry);
+    entry.item?.onScroll?.(this._scrollMetrics(entry));
     return this;
   }
 
@@ -3592,6 +3633,7 @@ export class FrameMono {
     entry.view.syncVirtualWindow();
     entry.view.paintCanvas();
     this.updateScrollbar(entry);
+    entry.item?.onScroll?.(this._scrollMetrics(entry));
     return this;
   }
 
