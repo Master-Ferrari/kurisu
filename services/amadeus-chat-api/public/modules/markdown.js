@@ -147,6 +147,25 @@ export function formatLinkButtonText(rawLabel) {
   return `(${inner || clean})`;
 }
 
+function hexColorDistance(a, b) {
+  const parse = (hex) => {
+    const m = String(hex || '').trim().match(/^#([0-9a-f]{6})$/i);
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const ca = parse(a);
+  const cb = parse(b);
+  if (!ca || !cb) return a === b ? 0 : 255;
+  return Math.hypot(ca[0] - cb[0], ca[1] - cb[1], ca[2] - cb[2]);
+}
+
+export function resolveInlineLinkColor(baseColor = PALETTE.foreground) {
+  const base = baseColor || PALETTE.foreground;
+  if (PALETTE.light && hexColorDistance(PALETTE.light, base) >= 48) return PALETTE.light;
+  return PALETTE.muted;
+}
+
 export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
   const s = String(raw || '');
   if (!s) return [];
@@ -168,7 +187,7 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
     const rawLabel = chatLabel !== null ? chatLabel : stripOuterLinkParens(label) || String(url || '').trim();
     const text = chatLabel ?? formatLinkButtonText(rawLabel);
     const linkStyle = chatLabel === null
-      ? { color: PALETTE.light, underline: false, buttonGroup: Symbol() }
+      ? { color: resolveInlineLinkColor(style?.color), underline: false, buttonGroup: Symbol() }
       : { color: PALETTE.muted, underline: false, buttonGroup: Symbol() };
     runs.push({ ...style, ...linkStyle, text, href: url, linkLabel: rawLabel });
     if (isWeb && hasCustomWebLinkOpener()) {

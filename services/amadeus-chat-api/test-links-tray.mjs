@@ -20,6 +20,7 @@ const md = await import('./public/modules/markdown.js?v=3.0.12');
 const { buildMessageItems } = await import('./public/modules/messages.js');
 const { createSnapshotsPane } = await import('./public/modules/snapshots-pane.js');
 const { createWebPane } = await import('./public/modules/web-artifacts.js');
+const { PALETTE, THEMES } = await import('./public/modules/constants.js');
 const { textWidth } = await import('./public/framemono/index.js');
 
 test.after(() => {
@@ -319,5 +320,29 @@ test('snapshots and web-artifacts panes show (↗) next to (открыть) when
     }
   } finally {
     globalThis.window = prevWindow;
+  }
+});
+
+test('inline links always have distinct color from body text across all 14 themes including monochrome amoled/my-led', () => {
+  const prevPalette = { ...PALETTE };
+  try {
+    for (const theme of THEMES) {
+      Object.assign(PALETTE, theme.palette);
+      const runs = md.parseInlineMarkdown('текст [Unscriptum](https://unscriptum.example) конец', { color: PALETTE.foreground });
+      const linkRun = runs.find((r) => r.href);
+      assert.ok(linkRun, `link run exists for theme ${theme.id}`);
+      assert.notEqual(
+        linkRun.color.toLowerCase(),
+        PALETTE.foreground.toLowerCase(),
+        `theme ${theme.id}: inline link color (${linkRun.color}) must stand out from foreground (${PALETTE.foreground})`
+      );
+      if (theme.id === 'amoled' || theme.id === 'my-led') {
+        assert.equal(linkRun.color, PALETTE.muted, `${theme.id} falls back to PALETTE.muted when light === foreground`);
+      } else if (theme.id === 'amadeus') {
+        assert.equal(linkRun.color, PALETTE.light, 'amadeus uses accent PALETTE.light');
+      }
+    }
+  } finally {
+    Object.assign(PALETTE, prevPalette);
   }
 });
