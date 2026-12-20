@@ -1,0 +1,10 @@
+*
+!amadeus-core/
+!amadeus-chat-api/
+!kurisu-relay/
+**/.env*
+**/*.key
+**/*.pem
+**/*.db*
+**/node_modules
+**/test*.mjs

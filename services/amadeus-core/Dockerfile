@@ -1,0 +1,13 @@
+FROM docker.io/library/node:24-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /srv
+COPY amadeus-chat-api ./api
+COPY kurisu-relay ./relay
+COPY amadeus-core/start.mjs .
+RUN mkdir /data && chown node:node /data
+USER node
+ENV AMADEUS_CORE_ONLY=1 AMADEUS_RELAY_HOST=0.0.0.0 AMADEUS_CHAT_KEY_PATH=/data/chat_api_key CREDENTIALS_DIRECTORY=/data \
+    AMADEUS_CHAT_STATE_PATH=/data/state.json KURISU_DATA=/data/relay AMADEUS_VM_USER_BASE=/data/users OPENCLAW_STATE_DIR=/data/media \
+    AMADEUS_HUB_DIR=/data/hub HOME=/data
+EXPOSE 24781
+CMD ["node","start.mjs"]

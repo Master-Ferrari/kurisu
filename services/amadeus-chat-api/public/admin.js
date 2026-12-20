@@ -2312,12 +2312,56 @@ function listMenu(id, key, labels, text) {
     })) };
 }
 
+async function openHub() {
+  try {
+    const cfg = await api('/admin/api/hub');
+    const dialog = document.createElement('dialog');
+    dialog.style.cssText = 'background:#171324;color:inherit;border:1px solid currentColor;padding:1.4em;font:inherit;max-width:90vw';
+    dialog.innerHTML = `<form method="dialog" style="display:grid;gap:1em">
+      <strong>хаб</strong>
+      <label><input type="checkbox" name="enabled"> связь с хабом</label>
+      <label>адрес <input name="url" type="url" required size="36"></label>
+      <label><input type="checkbox" name="web"> автообновление веба</label>
+      <label><input type="checkbox" name="native"> нативные клиенты</label>
+      <label><input type="checkbox" name="catalog"> глобальный каталог</label>
+      <output></output>
+      <div><button value="save">(сохранить)</button> <button value="cancel" formnovalidate>(отмена)</button></div>
+    </form>`;
+    for (const el of dialog.querySelectorAll('input')) {
+      if (el.type === 'url') el.value = cfg.url;
+      else el.checked = cfg[el.name];
+    }
+    for (const el of dialog.querySelectorAll('button')) {
+      el.style.cssText = 'font:inherit;background:none;border:none;cursor:pointer';
+      el.style.color = el.value === 'save' ? PALETTE.positive : PALETTE.muted;
+    }
+    const output = dialog.querySelector('output');
+    output.textContent = !cfg.ready ? 'ключ хаба не настроен' : cfg.error ||
+      (cfg.sequence ? 'релиз от ' + new Date(cfg.sequence).toLocaleString() : 'нет релизов');
+    dialog.onsubmit = async e => {
+      if (e.submitter?.value !== 'save') return;
+      e.preventDefault();
+      const body = {};
+      for (const el of dialog.querySelectorAll('input'))
+        body[el.name] = el.type === 'url' ? el.value : el.checked;
+      try {
+        await api('/admin/api/hub', { method: 'POST', body: JSON.stringify(body) });
+        dialog.close();
+      } catch (err) { output.textContent = err.message; }
+    };
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+  } catch (err) { window.alert(err.message); }
+}
+
 function buildHeaderBar(items) {
   const { cols } = state;
   const narrow = cols < 68;
   const appText = narrow ? '[Amadeus]' : '[webapp: Amadeus]';
   const tgText = narrow ? '[tg]' : '[tg: @KurisuMakise17Bot]';
-  const tgW = textWidth(tgText);
+  const showBot = typeof document === 'undefined' || !document.querySelector?.('meta[name="core-only"]');
+  const tgW = showBot ? textWidth(tgText) : 0;
   const appW = textWidth(appText);
   const tgX = Math.max(1, cols - 1 - tgW);
   const appX = Math.max(1, tgX - 1 - appW);
@@ -2330,7 +2374,7 @@ function buildHeaderBar(items) {
       x: appX,
       y: 0,
       text: appText,
-      href: 'https://amadeus.master-ferrari.com/app/',
+      href: '/app/',
       color: PALETTE.muted,
       label: 'открыть Amadeus',
     },
@@ -2349,6 +2393,7 @@ function buildHeaderBar(items) {
       },
     },
   );
+  if (!showBot) items.pop();
 }
 
 function buildFooterBar(items, showAuth = true) {
@@ -2367,16 +2412,21 @@ function buildFooterBar(items, showAuth = true) {
     const outX = cols - 1 - outW;
     items.push(action('ft-out', outX, footY, outText, logout, { label: 'выйти' }));
     rightStart = outX;
+    if (state.me?.admin && rightStart > fsTotalW + 8) {
+      rightStart -= 6;
+      items.push(action('ft-hub', rightStart, footY, '[хаб]', openHub, { label: 'хаб' }));
+    }
 
     const me = state.me?.username || state.me?.owner || '';
-    const maxMeW = outX - 1 - fsTotalW - 3 - 2;
+    const maxMeW = rightStart - 1 - fsTotalW - 3 - 2;
     if (me && maxMeW >= 3) {
       const meFit = fitText(me, maxMeW, true);
       const meW = textWidth(meFit);
-      const meX = outX - 2 - meW;
+      const meX = rightStart - 2 - meW;
       items.push(caption('ft-me', meX, footY, meW, meFit, PALETTE.muted));
       rightStart = meX;
     }
+
 
     const sepX = rightStart - 3;
     if (sepX - fsTotalW >= 1) {

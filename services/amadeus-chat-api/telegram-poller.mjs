@@ -627,7 +627,7 @@ export function createTelegramPoller({
         });
       } else if (action === "ios") {
         const safariInstructions =
-          "https://amadeus.master-ferrari.com/app/\n\nВ Safari нажми «Поделиться» → «На экран Домой» → «Добавить».\n\n" +
+          (process.env.AMADEUS_PUBLIC_URL || "https://amadeus.master-ferrari.com").replace(/\/$/, "") + "/app/\n\nВ Safari нажми «Поделиться» → «На экран Домой» → «Добавить».\n\n" +
           "Для входа введи свой логин Telegram. Бот пришлёт код в личные сообщения.";
         let ipaBytes = null;
         try {

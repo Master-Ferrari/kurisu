@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { publicOrigin } from "./public-origin.mjs";
 import { Duplex } from "node:stream";
 import { readJsonBody, sendJson } from "./routes/helpers.mjs";
 
@@ -59,7 +60,7 @@ export function createEnrollment({ db, routes, attach, adminService, access }) {
     if (!allowed(owner)) fail(400, "аккаунт недоступен");
     let invitation;
     if (action === "issue") {
-      const origin = new URL(process.env.AMADEUS_PUBLIC_URL || "https://amadeus.master-ferrari.com");
+      const origin = new URL(publicOrigin());
       if (origin.protocol !== "https:") fail(500, "для подключения нужен https");
       const token = "node_" + random();
       let num = db.prepare("SELECT coalesce(max(num),1)+1 AS next FROM node_enrollments").get().next;

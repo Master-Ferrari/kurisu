@@ -12,7 +12,8 @@ import {
 import { readJsonBody, sendJson } from "./routes/helpers.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
-const DEFAULT_ORIGIN = "https://amadeus.master-ferrari.com";
+import { publicOrigin } from "./public-origin.mjs";
+const DEFAULT_ORIGIN = publicOrigin();
 const MAX_PAGES_PER_OWNER = 50;
 const MAX_HTML_BYTES = 4 * 1024 * 1024;
 const MAX_APPROVED_USERS = 100;

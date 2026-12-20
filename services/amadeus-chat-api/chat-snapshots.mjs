@@ -5,7 +5,8 @@ import path from "node:path";
 
 import { readJsonBody, sendJson } from "./routes/helpers.mjs";
 
-const DEFAULT_ORIGIN = "https://amadeus.master-ferrari.com";
+import { publicOrigin } from "./public-origin.mjs";
+const DEFAULT_ORIGIN = publicOrigin();
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const ID_LENGTH = 16;
 const ID_RE = /^[a-z0-9]{16}$/;

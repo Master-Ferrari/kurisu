@@ -1,3 +1,4 @@
+import { hub } from "../hub.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +21,7 @@ const DESKTOP_RELEASE_PATH = path.resolve(__dirname, "..", "public", "modules", 
 export async function readLiveClientVersions() {
   try {
     const [src, deskSrc] = await Promise.all([
-      fs.readFile(VERSION_PATH, "utf8"),
+      fs.readFile(hub.webRoot() ? path.join(hub.webRoot(), "sdk/version.js") : VERSION_PATH, "utf8"),
       fs.readFile(DESKTOP_RELEASE_PATH, "utf8").catch(() => ""),
     ]);
     const webMatch = /WEB_VERSION\s*=\s*(\d+)/.exec(src);
@@ -33,7 +34,7 @@ export async function readLiveClientVersions() {
     const sdk = /CLIENT_SDK_VERSION\s*=\s*["']([^"']+)["']/.exec(src)?.[1] || CLIENT_SDK_VERSION;
     const proto = Number(/CLIENT_PROTOCOL_VERSION\s*=\s*(\d+)/.exec(src)?.[1] || CLIENT_PROTOCOL_VERSION);
     return {
-      clientVersion: cli,
+      clientVersion: hub.desktop() || cli,
       webVersion: webVer,
       officialVersion: off,
       sdkVersion: sdk,

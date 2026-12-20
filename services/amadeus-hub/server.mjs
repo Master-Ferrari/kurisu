@@ -1,0 +1,28 @@
+import http from "node:http";
+import { open } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
+
+const dir = process.env.HUB_ROOT || "/releases";
+http.createServer(async (req, res) => {
+  const immutable = /^\/v1\/[a-f0-9]{64}$/.test(req.url);
+  const file = req.url === "/" ? "/v1/index.json" : req.url;
+  if (!["HEAD", "GET"].includes(req.method) ||
+      (!immutable && !["/v1/index.json", "/v1/public.pem"].includes(file))) {
+    res.writeHead(404).end();
+    return;
+  }
+  try {
+    const handle = await open(dir + file);
+    res.writeHead(200, {
+      "content-length": (await handle.stat()).size,
+      "content-type": immutable ? "application/octet-stream" : file.endsWith(".pem") ? "text/plain" : "application/json",
+      "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    if (req.method === "HEAD") { await handle.close(); res.end(); }
+    else await pipeline(handle.createReadStream(), res);
+  } catch {
+    if (!res.headersSent) res.writeHead(404).end();
+    else res.destroy();
+  }
+}).listen(8080, "0.0.0.0");

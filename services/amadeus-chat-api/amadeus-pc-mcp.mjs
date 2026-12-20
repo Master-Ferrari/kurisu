@@ -1346,7 +1346,7 @@ const TOOLS = [
 const CHAT_REF_TOOL = {
   name: "read_chat",
   description:
-    "Read another Amadeus dialog, a specific linked message, or a public chat snapshot (amadeus://chat/<id>, amadeus://chat/<id>/<num>, amadeus://legacy/leg_<id>, amadeus://legacy/leg_<id>/<num>, https://amadeus.master-ferrari.com/snapshots/<id>, or https://amadeus.master-ferrari.com/snapshots/<id>/<num>), or omit ref to list dialogs. Passing a message link (<ref>/<num>) returns that exact message and its 1-based num so you can call read_chat again with fromMessage/toMessage to read surrounding messages. For dialog/snapshot links without /<num>, first call loads the full history and subsequent calls automatically load ONLY new messages added since the last call (pass resetCursor=true or fromMessage/toMessage to re-read a snapshot). If the text exceeds the single-call size budget, returns messageIndex so you can select specific messages via fromMessage/toMessage.",
+    "Read another Amadeus dialog, a specific linked message, or a public chat snapshot (amadeus://chat/<id>, amadeus://chat/<id>/<num>, amadeus://legacy/leg_<id>, amadeus://legacy/leg_<id>/<num>, https://<core>/snapshots/<id>, or https://<core>/snapshots/<id>/<num>), or omit ref to list dialogs. Passing a message link (<ref>/<num>) returns that exact message and its 1-based num so you can call read_chat again with fromMessage/toMessage to read surrounding messages. For dialog/snapshot links without /<num>, first call loads the full history and subsequent calls automatically load ONLY new messages added since the last call (pass resetCursor=true or fromMessage/toMessage to re-read a snapshot). If the text exceeds the single-call size budget, returns messageIndex so you can select specific messages via fromMessage/toMessage.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   inputSchema: {
     type: "object",
@@ -1354,7 +1354,7 @@ const CHAT_REF_TOOL = {
       ref: {
         type: "string",
         description:
-          "Dialog, message, or public snapshot reference such as amadeus://chat/<id>, amadeus://chat/<id>/<num>, amadeus://legacy/leg_<id>, https://amadeus.master-ferrari.com/snapshots/<id>, or https://amadeus.master-ferrari.com/snapshots/<id>/<num> (omit to list dialogs)",
+          "Dialog, message, or public snapshot reference such as amadeus://chat/<id>, amadeus://chat/<id>/<num>, amadeus://legacy/leg_<id>, https://<core>/snapshots/<id>, or https://<core>/snapshots/<id>/<num> (omit to list dialogs)",
       },
       fromMessage: {
         type: "integer",
@@ -1398,7 +1398,7 @@ const SEARCH_MESSAGES_TOOL = {
       ref: {
         type: "string",
         description:
-          "Optional dialog or public snapshot reference (amadeus://chat/<id>, amadeus://legacy/leg_<id>, or https://amadeus.master-ferrari.com/snapshots/<id>). Omit to search across all dialogs of this user.",
+          "Optional dialog or public snapshot reference (amadeus://chat/<id>, amadeus://legacy/leg_<id>, or https://<core>/snapshots/<id>). Omit to search across all dialogs of this user.",
       },
       role: {
         type: "string",

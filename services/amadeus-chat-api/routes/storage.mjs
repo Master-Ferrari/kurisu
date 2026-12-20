@@ -6,7 +6,9 @@ import { resolveSandboxHostPath } from "../sandbox.mjs";
 import { createVmDirectory, listVmDirectories } from "../vm-browser.mjs";
 import { readJsonBody, readRawBody, sendJson } from "./helpers.mjs";
 
+import { hub } from "../hub.mjs";
 const INSTALLER_FILES = {
+  ios: { file: "Amadeus-iOS.ipa", downloadName: "Amadeus-iOS.ipa" },
   windows: { file: "KurisuConnect.exe", downloadName: "Amadeus-Windows.exe" },
   "darwin-arm64": { file: "Amadeus-macOS-arm64.dmg", downloadName: "Amadeus-macOS-arm64.dmg" },
   "darwin-x64": { file: "Amadeus-macOS-x86_64.dmg", downloadName: "Amadeus-macOS-x86_64.dmg" },
@@ -36,7 +38,7 @@ export async function handleStorageAndMediaRoutes({
       sendJson(res, 400, { error: "Unknown installer platform" });
       return true;
     }
-    const absPath = path.join(distRoot, spec.file);
+    const absPath = await hub.artifact(spec.file) || path.join(distRoot, spec.file);
     let stat;
     try {
       stat = await fsp.stat(absPath);

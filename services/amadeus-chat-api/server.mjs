@@ -55,7 +55,8 @@ import { createUserLimitsService } from "./user-limits.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PUBLIC_DIR = path.join(__dirname, "public");
+import { hub } from "./hub.mjs";
+const BUNDLED_PUBLIC = path.join(__dirname, "public");
 
 const PORT = Number(process.env.AMADEUS_CHAT_PORT || 24785);
 const HOST = process.env.AMADEUS_CHAT_HOST || "127.0.0.1";
@@ -291,6 +292,7 @@ export function createChatApiServer({
 
   const codexEngine =
     customCodexEngine ||
+    (process.env.AMADEUS_CORE_ONLY === "1" && { isAvailable: () => false }) ||
     createCodexEngine({
       userBase,
       onSessionTitle: (...args) => orchestratorRef?.handleEngineTitle("codex", ...args),
@@ -298,6 +300,7 @@ export function createChatApiServer({
     });
   const agyEngine =
     customAgyEngine ||
+    (process.env.AMADEUS_CORE_ONLY === "1" && { isAvailable: () => false }) ||
     createAgyEngine({
       userBase,
       onSessionTitle: (...args) => orchestratorRef?.handleEngineTitle("agy", ...args),
@@ -447,6 +450,7 @@ export function createChatApiServer({
   const server = http.createServer(async (req, res) => {
     const urlObj = new URL(req.url || "/", "http://127.0.0.1");
     const pathname = urlObj.pathname;
+    const PUBLIC_DIR = hub.webRoot() || BUNDLED_PUBLIC;
 
     try {
       if (req.method === "POST" && pathname.startsWith("/app/node/v4/")) {
@@ -540,7 +544,9 @@ export function createChatApiServer({
         const full = path.join(PUBLIC_DIR, asset.file);
         try {
           const raw = await fsp.readFile(full, asset.html ? "utf8" : undefined);
-          const content = asset.html ? injectAssetCacheBust(raw, assetVersion) : raw;
+          const html = asset.file === "admin.html" && process.env.AMADEUS_CORE_ONLY === "1"
+            ? raw.replace("<head>", '<head><meta name="core-only" content="1">') : raw;
+          const content = asset.html ? injectAssetCacheBust(html, assetVersion + "-" + path.basename(PUBLIC_DIR)) : raw;
           res.writeHead(200, {
             "Content-Type": asset.type,
             "Cache-Control": asset.cache,
@@ -631,6 +637,15 @@ export function createChatApiServer({
       }
 
       const owner = authenticateApi(req);
+      if (req.method === "GET" && pathname === "/app/api/hub/catalog")
+        return sendJson(res, 200, { release: hub.release(), packages: hub.catalog() });
+      if (req.method === "GET" && /^\/app\/api\/hub\/[a-f0-9]{64}$/.test(pathname)) {
+        const file = await hub.artifact(path.basename(pathname));
+        if (!file) return sendJson(res, 404, { error: "unknown package" });
+        res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment" });
+        fs.createReadStream(file).on("error", () => res.destroy()).pipe(res);
+        return;
+      }
       if (
         await handleClientRoutes({
           req,
@@ -902,7 +917,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (internalKey.length < 32) throw new Error("chat-api.key must be at least 32 characters");
 
   const dataDir = path.dirname(STATE_PATH);
-  const { config: amadeusConfig, initialAcl, migrated } = loadOrMigrateAmadeusConfig({
+  const coreOnly = process.env.AMADEUS_CORE_ONLY === "1";
+  const owner = process.env.AMADEUS_ADMIN_ID;
+  if (coreOnly && !/^[1-9]\d{0,18}$/.test(owner || "")) throw new Error("invalid AMADEUS_ADMIN_ID");
+  const { config: amadeusConfig, initialAcl, migrated } = coreOnly ? {
+    config: {}, initialAcl: { allowed: [owner], rights: { [owner]: { admin: true } } },
+  } : loadOrMigrateAmadeusConfig({
     configPath: AMADEUS_CONFIG_PATH,
     legacyConfigPath: LEGACY_OPENCLAW_CONFIG_PATH,
   });
@@ -910,7 +930,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(`[amadeus-v4] migrated config to ${AMADEUS_CONFIG_PATH}`);
   }
   const legacyArchiveDbPath = path.join(dataDir, "amadeus-legacy-archive.db");
-  if (!fs.existsSync(legacyArchiveDbPath)) {
+  if (!coreOnly && !fs.existsSync(legacyArchiveDbPath)) {
     try {
       const archiveRes = runLegacyArchive({ dataDir, archiveDbPath: legacyArchiveDbPath });
       if (!archiveRes.skipped) {
@@ -942,6 +962,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     onSafeRestart: (info) => triggerSafeRestartExit(info),
   });
 
+  hub.start();
   nodes.updates.monitor();
   let exiting = false;
   const handleSignal = (sig) => {

@@ -9,7 +9,8 @@ import { remoteEngine, forwardTool, forwardMcpOpen, forwardMcpData, forwardMcpCl
 function fail(status, message) { throw Object.assign(new Error(message), { status }); }
 
 export function createNodeRegistry({ codexEngine, agyEngine, adminService, config, onTitle, db, baseOwner }) {
-  const routes = new Map([["nd1", { engines: ["codex", "agy"], local: { codex: codexEngine, agy: agyEngine } }]]);
+  const coreOnly = process.env.AMADEUS_CORE_ONLY === "1";
+  const routes = new Map(coreOnly ? [] : [["nd1", { engines: ["codex", "agy"], local: { codex: codexEngine, agy: agyEngine } }]]);
   const updates = createNodeUpdates(routes);
   const peers = new Map();
   const sockets = new Set();
@@ -23,7 +24,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
   if (config) {
     for (const entry of config.nodes) {
       const { id, fingerprint, owners, engines } = entry;
-      if (!/^nd[1-9]\d{0,5}$/.test(id) || routes.has(id) || peers.has(fingerprint) ||
+      if (!/^nd[1-9]\d{0,5}$/.test(id) || id === "nd1" || routes.has(id) || peers.has(fingerprint) ||
           !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(fingerprint) ||
           !Array.isArray(owners) || !owners.length || owners.some(o => typeof o !== "string" || !o) ||
           !Array.isArray(engines) || !engines.length || engines.some(e => !["agy","codex"].includes(e))) {

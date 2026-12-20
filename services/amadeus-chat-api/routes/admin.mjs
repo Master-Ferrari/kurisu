@@ -1,3 +1,4 @@
+import { hub } from "../hub.mjs";
 import { readJsonBody, sendAccessApproval, sendJson, telegramSend } from "./helpers.mjs";
 
 export async function handleAdminRoutes({
@@ -119,6 +120,15 @@ export async function handleAdminRoutes({
     }
     if (!admin) {
       sendJson(res, 403, { error: "требуются права администратора" });
+      return true;
+    }
+    if (pathname === "/admin/api/hub" && ["GET", "POST"].includes(req.method)) {
+      if (req.method === "POST") {
+        if (req.headers["content-type"]?.split(";")[0] !== "application/json")
+          return sendJson(res, 415, { error: "expected json" }), true;
+        hub.configure(await readJsonBody(req, 2048));
+      }
+      sendJson(res, 200, hub.status());
       return true;
     }
     if (req.method === "POST" && pathname === "/admin/api/nodes") {

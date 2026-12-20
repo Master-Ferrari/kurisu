@@ -441,7 +441,8 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     const urlPath = rawUrl.split('?')[0];
     const queryStr = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : '';
     const host = String(req.headers.host || '').toLowerCase().split(':')[0];
-    const isAdminHost = host === 'kurisu-admin.master-ferrari.com' || host.startsWith('kurisu-admin.');
+    const origin = new URL(process.env.AMADEUS_PUBLIC_URL || 'https://amadeus.master-ferrari.com');
+    const isAdminHost = process.env.AMADEUS_PUBLIC_URL ? host === process.env.AMADEUS_ADMIN_HOST : host.startsWith('kurisu-admin.');
 
     if (!isAdminHost && req.method === 'POST' && ['/app/node/v4/pair', '/app/node/v4/connect', '/app/node/v4/data'].includes(rawUrl)) {
       return proxyToChatApi(req, res, null);
@@ -590,7 +591,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           return;
         }
         if (urlPath === '/app/page-sso' && req.method === 'GET') {
-          const parsedUrl = new URL(req.url, 'https://amadeus.master-ferrari.com');
+          const parsedUrl = new URL(req.url, origin);
           const nextPath = String(parsedUrl.searchParams.get('next') || '').trim();
           const safeNext = /^\/[a-zA-Z0-9_]{3,32}\/[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/.test(nextPath)
             ? nextPath
@@ -802,13 +803,13 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     }
 
     // Public read-only chat snapshots (/snapshots/<id>, /snapshots/<id>/data, /snapshots/<id>/media/<fileId>)
-    if (host === 'amadeus.master-ferrari.com' && ['GET', 'HEAD'].includes(req.method) &&
+    if (host === origin.hostname && ['GET', 'HEAD'].includes(req.method) &&
         /^\/snapshots\/[a-zA-Z0-9_-]{1,64}(?:\/(?:data|media\/[a-zA-Z0-9_-]{1,32}))?\/?$/.test(urlPath)) {
       return proxyToChatApi(req, res, null, urlPath + queryStr);
     }
 
     // Amadeus Web Pages auth endpoints (separate amadeus_page cookie; never touches amadeus_app)
-    if (host === 'amadeus.master-ferrari.com' && req.method === 'POST' && urlPath.startsWith('/_page-api/auth/')) {
+    if (host === origin.hostname && req.method === 'POST' && urlPath.startsWith('/_page-api/auth/')) {
       try {
         if (urlPath === '/_page-api/auth/request-code') {
           const data = await body(req);
@@ -857,7 +858,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     }
 
     // Amadeus Web Pages SDK assets, sandboxed frame, runtime API, and /<username>/<pagename>
-    if (host === 'amadeus.master-ferrari.com') {
+    if (host === origin.hostname) {
       if (['GET', 'HEAD'].includes(req.method) && (urlPath === '/_page-sdk/bridge.js' || urlPath === '/_page-sdk/shell.js')) {
         return proxyToChatApi(req, res, null, urlPath);
       }
@@ -981,7 +982,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(path.resolve(process.argv[
   }}):undefined;
   if(!allowed.size)throw new Error('KURISU_TELEGRAM_USERS must list at least one authorized Telegram ID');
   const {control,publicApi,syncAllowedUsersFromChatApi}=createRelay({adminKey:process.env.KURISU_CONTROL_KEY,dataDir,rules,allowedUsers:allowed,chatApiKey});
-  publicApi.listen(24781,'127.0.0.1'); control.listen(24782,'127.0.0.1');
+  publicApi.listen(24781,process.env.AMADEUS_RELAY_HOST || '127.0.0.1'); control.listen(24782,'127.0.0.1');
   if (chatApiKey) {
     setTimeout(() => syncAllowedUsersFromChatApi(), 1500).unref();
     setInterval(() => syncAllowedUsersFromChatApi(), 10000).unref();

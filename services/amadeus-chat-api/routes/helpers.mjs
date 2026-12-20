@@ -1,3 +1,4 @@
+import { hub } from "../hub.mjs";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -16,6 +17,7 @@ const DESKTOP_RELEASE_PATH = path.resolve(
 let cachedDesktopRelease = { mtimeMs: -1, version: INITIAL_DESKTOP_LATEST_VERSION };
 
 export function getDesktopLatestVersion(releasePath = DESKTOP_RELEASE_PATH) {
+  if (releasePath === DESKTOP_RELEASE_PATH && hub.desktop()) return hub.desktop();
   try {
     const st = fs.statSync(releasePath);
     if (releasePath === DESKTOP_RELEASE_PATH && st.mtimeMs === cachedDesktopRelease.mtimeMs) {
@@ -147,7 +149,27 @@ export async function telegramSendFile(botToken, { chatId, threadId, replyToMess
   }
 }
 
+async function relayControl({ action, user, topic, id }, timeoutMs) {
+  if (!["devices", "pending", "invite", "bindings", "sent", "approve", "deny", "unpair"].includes(action))
+    throw new Error("invalid control action");
+  const route = action === "devices" ? action : "enroll/" + action;
+  const signal = AbortSignal.timeout(timeoutMs);
+  const until = Date.now() + 20000;
+  for (;;) {
+    const response = await fetch("http://127.0.0.1:24782/" + route, {
+      method: "POST", redirect: "error", signal,
+      headers: { authorization: "Bearer " + process.env.KURISU_CONTROL_KEY, "content-type": "application/json" },
+      body: JSON.stringify({ user, topic, id }),
+    });
+    if (!response.ok) return { error: ({400:"invalid",404:"unavailable",429:"busy"})[response.status] || "relay" };
+    const result = await response.json();
+    if (action !== "pending" || result.requests?.length || Date.now() >= until) return result;
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+}
+
 export function pilotCall(payload, timeoutMs = 8000) {
+  if (process.env.AMADEUS_CORE_ONLY === "1") return relayControl(payload, timeoutMs);
   return new Promise((resolve, reject) => {
     const child = spawn("sudo", ["-n", "/opt/kurisu-connect/pilot-files"], {
       timeout: timeoutMs,
