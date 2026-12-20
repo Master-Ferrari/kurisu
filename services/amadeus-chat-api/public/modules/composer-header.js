@@ -7,6 +7,7 @@ const viewTitles = new Map([
   ['web-artifacts', 'веб-страницы'],
   ['snapshots', 'снапшоты'],
   ['console', 'консоль'], ['storage', 'обзор сред'], ['plugins', 'плагины'], ['artifacts', 'галерея'],
+  ['viewer', 'вьювер'],
 ]);
 
 export function viewTitle(pane) {

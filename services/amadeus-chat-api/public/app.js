@@ -82,7 +82,13 @@ import {
   sortSidebarSessions,
   sessionModelId,
 } from './modules/formatters.js';
-import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.7';
+import { buildArtifactsPaneItems as buildArtifactsPaneItemsMod } from './modules/artifacts-pane.js?v=3.0.8';
+import {
+  buildViewerPaneItems,
+  createViewerState,
+  createViewerZoomState,
+  selectViewerPaneId,
+} from './modules/media-viewer.js';
 import {
   buildConsoleDevices,
   buildConsolePaneItems,
@@ -115,7 +121,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.89';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.90';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -382,6 +388,7 @@ let layout = new PaneLayout();
 let editingLayout = false;
 let paneGeometry = null;
 const panes = new Map();
+let lastViewerPaneId = null;
 
 // Existing application actions address the selected pane. Pane-bound requests and
 // renderers retain their own state, while account data and dialogs stay shared.
@@ -391,7 +398,8 @@ function createPane(id) {
     pluginAction: null, pluginDescriptionId: '', pluginTitle: '',
     paneId: id, historyEpoch: 0, historyPolling: false, selection: null, hiddenScroll: null, messageBodyExpansion: new Map(),
     scrollJump: null,
-    rightView: 'chat', // 'chat' | 'artifacts' | 'storage' | 'console'
+    rightView: 'chat', // 'chat' | 'artifacts' | 'storage' | 'console' | 'viewer'
+    viewer: createViewerState(),
     artifactsTab: 'media', // 'media' | 'files'
     console: createConsolePaneState(),
     storage: {
@@ -452,6 +460,18 @@ function createPane(id) {
   const pane = new Proxy(local, {
     get: (target, key) => Object.hasOwn(target, key) ? target[key] : sharedState[key],
     set(target, key, value) {
+      if (key === 'modal') {
+        const prevModal = sharedState.modal;
+        if (value?.kind === 'media-preview' && value.file?.url && !value._viewerHandled) {
+          openMediaViewer(value.file, { artifact: value.artifact || null, ownedBlobUrl: value.ownedBlobUrl || '' });
+          return true;
+        }
+        sharedState.modal = value;
+        if (prevModal && prevModal !== value && prevModal.ownedBlobUrl) {
+          cleanupUnusedBlobUrl(prevModal.ownedBlobUrl);
+        }
+        return true;
+      }
       (Object.hasOwn(target, key) ? target : sharedState)[key] = value;
       return true;
     },
@@ -1741,12 +1761,13 @@ function copyPluginPrompt(text) {
   }, 1600);
 }
 
-async function copyMediaFile(file, { nodeId = '', copyKey = '' } = {}) {
+async function copyMediaFile(file, { nodeId = '', copyKey = '', pane = null } = {}) {
   const url = String(file?.url || '').trim();
   if (!url) return false;
   const key = copyKey || `media:${url}`;
   if (state.copyingMediaKey === key) return false;
-  const mediaEl = nodeId ? frame.getNode(nodeId)?.el || null : null;
+  const node = nodeId ? (pane ? paneView(pane)?.getNode(nodeId) : null) || frame.getNode(nodeId) : null;
+  const mediaEl = node?.mediaEl || node?.el || null;
   state.copyingMediaKey = key;
   // Invoke clipboard.write synchronously inside the user gesture before redraw/await.
   const copyPromise = copyMediaToClipboard(file, { mediaEl });
@@ -3476,6 +3497,11 @@ function getUiCtx(pane = state) {
     openLegacyPluginSettings: (id) => openLegacyPluginSettings(getUiCtx(), id),
     pluginRuntime,
     openPluginsView,
+    openViewerView,
+    openMediaViewer,
+    embedModalInViewerPane,
+    closeMediaModal,
+    requestDraw,
     focusPluginsSearch: (targetPane = pane) => {
       const view = paneView(targetPane) || frame;
       setTimeout(() => view?.focus?.('plg-search-in'), 0);
@@ -3865,6 +3891,17 @@ function serializePaneViews() {
     } else if (spec.rightView === 'storage') {
       spec.storageRoot = pane.storage?.currentRoot || 'cloud';
       spec.storageRel = pane.storage?.currentRel || '.';
+    } else if (spec.rightView === 'viewer') {
+      if (pane.viewer?.file?.url && !String(pane.viewer.file.url).startsWith('blob:')) {
+        spec.viewerFile = {
+          name: pane.viewer.file.name || '',
+          kind: pane.viewer.file.kind || '',
+          mime: pane.viewer.file.mime || '',
+          size: pane.viewer.file.size || 0,
+          url: pane.viewer.file.url,
+          downloadUrl: pane.viewer.file.downloadUrl || '',
+        };
+      }
     }
     out[String(id)] = spec;
   }
@@ -3945,6 +3982,8 @@ async function restorePendingPaneViews(epoch) {
         tasks.push(openWebArtifacts());
       } else if (spec.rightView === 'snapshots') {
         tasks.push(openSnapshotsView());
+      } else if (spec.rightView === 'viewer') {
+        openViewerView(spec.viewerFile?.url ? spec.viewerFile : undefined);
       } else if (spec.rightView === 'chat' && spec.activeKey) {
         if (spec.activeKey === selfChatKey() || state.sessions.some((s) => s.key === spec.activeKey)) {
           tasks.push(selectSession(spec.activeKey));
@@ -3985,6 +4024,7 @@ function activatePane(id) {
   state.composerClearFlag = true;
   const session = activeSession();
   if (session && state.rightView === 'chat') syncDesktopFolderForSession(session);
+  if (state.rightView === 'viewer') lastViewerPaneId = id;
   savePaneLayout();
   draw();
   const el = frame.getNode('composer')?.el;
@@ -4036,6 +4076,12 @@ function releasePane(pane) {
   clearInterval(pane.streamWatchdog);
   cancelAnimationFrame(pane.streamRevealRaf);
   pane.scrollJump?.dispose();
+  if (pane.viewer?.ownedBlobUrl) {
+    const blobUrl = pane.viewer.ownedBlobUrl;
+    pane.viewer.ownedBlobUrl = '';
+    cleanupUnusedBlobUrl(blobUrl);
+  }
+  if (lastViewerPaneId === pane.paneId) lastViewerPaneId = null;
   clearTimeout(pane.highlightTimer);
   if (pane.voiceRec.status === 'recording') stopVoiceRecording(true, pane.voiceRec);
   const consoleSess = pane.console?.session;
@@ -4064,6 +4110,7 @@ function navigatePane(pane, direction) {
   if (entry.view === 'web-artifacts') return openWebArtifacts();
   if (entry.view === 'snapshots') return openSnapshotsView();
   if (entry.view === 'plugins') return openPluginsView();
+  if (entry.view === 'viewer') return openViewerView();
   if (entry.view === 'artifacts') return openArtifactsView();
   state.narrowSidebarOpen = false;
   state.rightView = entry.view;
@@ -4106,7 +4153,7 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     const pane = panes.get(id);
     const active = layout.active === id;
     const chat = pane.rightView === 'chat';
-    const builtinView = ['chat', 'console', 'storage', 'plugins', 'web-artifacts', 'snapshots', 'artifacts'].includes(pane.rightView);
+    const builtinView = ['chat', 'console', 'storage', 'plugins', 'web-artifacts', 'snapshots', 'artifacts', 'viewer'].includes(pane.rightView);
     const title = chat ? (isSelfChatActive(pane) ? 'самочат' : activeSession(pane)?.title || '')
       : viewTitle(pane);
     const nav = [];
@@ -4141,6 +4188,8 @@ function buildPaneWorkspace(rect, consoleRects = null) {
     } else if (pane.rightView === 'plugins') {
       const sheet = resolvePaneSheet(pane, width, height, pane.pluginsSearch?.open ? 6 : 4);
       content = buildPluginsPaneItems(getUiCtx(pane), pane, width, height, headerReserve, headerInset, sheet);
+    } else if (pane.rightView === 'viewer') {
+      content = buildViewerPaneItems(getUiCtx(pane), pane, width, height, headerReserve, headerInset);
     } else if (!builtinView) {
       const titleX = 2 + headerInset;
       const titleW = Math.max(1, width - 2 - headerReserve - titleX);
@@ -4204,7 +4253,7 @@ function buildModalOverlay() {
     : buildModalOverlayMod(getUiCtx(), modal);
   if (overlay && overlay.type === 'overlay') {
     const isDesktop = Boolean(getNative());
-    overlay.scrimTopRows = isDesktop ? 1 : 0;
+    overlay.scrimTopRows = Math.max(Number(overlay.scrimTopRows || 0), isDesktop ? 1 : 0);
     if (isDesktop) {
       overlay.y = Math.max(1, Number(overlay.y || 1));
       overlay.keepInteractiveIds = ['win-min', 'win-max', 'win-close', 'win-drag'];
@@ -4386,7 +4435,7 @@ function buildMainItems() {
     const createRow = gsOpen ? searchRow + 2 : 3;
     const sessTopOffset = createRow + 2;
     const showWebArtifacts = Boolean(state.me?.webArtifactsEnabled ?? true);
-    const navCount = 5 + (showConsole ? 1 : 0) + (showWebArtifacts ? 1 : 0);
+    const navCount = 6 + (showConsole ? 1 : 0) + (showWebArtifacts ? 1 : 0);
     const navStart = panelH - 1 - navCount;
     const scrollNavigation = navStart - 1 <= sessTopOffset;
     const listBottom = scrollNavigation ? panelH - 1 : navStart - 1;
@@ -4523,6 +4572,7 @@ function buildMainItems() {
     const webArtActive = state.rightView === 'web-artifacts';
     const snapshotsActive = state.rightView === 'snapshots';
     const pluginsActive = state.rightView === 'plugins';
+    const viewerActive = state.rightView === 'viewer';
     const navBtnStyle = (label, active) => active
       ? { text: ' ' + label, color: PALETTE.foreground, bold: true, hoverColor: PALETTE.foreground }
       : { text: `[${label}]` };
@@ -4604,6 +4654,17 @@ function buildMainItems() {
         buttonSurface: 'sidebar',
         onActivate: () => openPluginsView(),
         onSecondaryActivate: () => openInNewPane(() => openPluginsView()),
+      },
+      {
+        id: 'btn-viewer',
+        type: 'button',
+        x: 2,
+        width: Math.max(10, sidebarW - 4),
+        fullHitWidth: true,
+        ...navBtnStyle('вьювер', viewerActive),
+        buttonSurface: 'sidebar',
+        onActivate: () => openViewerView(),
+        onSecondaryActivate: () => openInNewPane(() => openViewerView()),
       }
     );
 
@@ -6496,6 +6557,13 @@ window.addEventListener('keydown', (e) => {
     const activeTag = String(document.activeElement?.tagName || '').toUpperCase();
     if (!selText && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
       const m = state.modal;
+      if (!m && state.rightView === 'viewer' && state.viewer?.file?.url) {
+        e.preventDefault();
+        const vf = state.viewer.file;
+        const nodeId = isVideoMedia(vf) ? 'vp-video' : 'vp-img';
+        copyMediaFile(vf, { nodeId, copyKey: `media:${vf.url}`, pane: state });
+        return;
+      }
       if (m?.kind === 'media-preview' && m.file?.url) {
         e.preventDefault();
         const nodeId = isVideoMedia(m.file) ? 'mp-video' : 'mp-img';
@@ -8959,6 +9027,107 @@ async function openPluginsView() {
   await pluginRuntime.refreshCatalog({ silent: pluginRuntime.state.catalog.length > 0 });
 }
 
+function cleanupUnusedBlobUrl(url) {
+  if (!url || !String(url).startsWith('blob:')) return;
+  if (sharedState.modal?.ownedBlobUrl === url) return;
+  for (const p of panes.values()) {
+    if (p?.viewer?.ownedBlobUrl === url) return;
+  }
+  try { URL.revokeObjectURL(url); } catch {}
+}
+
+function setViewerTarget(viewer, file, { artifact = null, ownedBlobUrl = '', initialZoom = null } = {}) {
+  const prevBlob = viewer.ownedBlobUrl || '';
+  viewer.file = file || null;
+  viewer.artifact = artifact || null;
+  viewer.zoom = initialZoom ? createViewerZoomState(initialZoom) : createViewerZoomState();
+  viewer.ownedBlobUrl = ownedBlobUrl || '';
+  if (prevBlob && prevBlob !== viewer.ownedBlobUrl) {
+    cleanupUnusedBlobUrl(prevBlob);
+  }
+}
+
+function findLastViewerPane() {
+  const targetId = selectViewerPaneId({
+    panes,
+    lastViewerPaneId,
+    activePaneId: state?.paneId ?? null,
+    visibleIds: layout.visibleCells,
+  });
+  return targetId != null ? panes.get(targetId) || null : null;
+}
+
+function openViewerView(file = undefined, opts = {}) {
+  state.narrowSidebarOpen = false;
+  state.navigation.visit('viewer');
+  state.rightView = 'viewer';
+  if (!state.viewer) state.viewer = createViewerState();
+  if (file !== undefined) {
+    setViewerTarget(state.viewer, file, opts);
+  }
+  lastViewerPaneId = state.paneId;
+  savePaneLayout();
+  draw();
+}
+
+function closeMediaModal(modal) {
+  if (sharedState.modal === modal) {
+    state.modal = null;
+    draw();
+  }
+}
+
+function openMediaViewer(file, opts = {}) {
+  if (!file?.url) return false;
+  const targetPane = findLastViewerPane();
+  if (targetPane) {
+    const prevModal = sharedState.modal;
+    if (prevModal?.kind === 'media-preview' || prevModal?.kind === 'artifact-detail') {
+      state.modal = null;
+    }
+    if (!targetPane.viewer) targetPane.viewer = createViewerState();
+    setViewerTarget(targetPane.viewer, file, {
+      artifact: opts.artifact || null,
+      ownedBlobUrl: opts.ownedBlobUrl || '',
+    });
+    lastViewerPaneId = targetPane.paneId;
+    state.narrowSidebarOpen = false;
+    if (targetPane.paneId !== state.paneId) {
+      activatePane(targetPane.paneId);
+    } else {
+      savePaneLayout();
+      draw();
+    }
+    return true;
+  }
+  state.modal = {
+    kind: 'media-preview',
+    file,
+    artifact: opts.artifact || null,
+    ownedBlobUrl: opts.ownedBlobUrl || '',
+    fullscreen: false,
+    viewer: createViewerZoomState(),
+    _viewerHandled: true,
+  };
+  draw();
+  return true;
+}
+
+function embedModalInViewerPane(modal) {
+  if (!modal?.file?.url) return;
+  const file = modal.file;
+  const artifact = modal.artifact || null;
+  const initialZoom = modal.viewer ? createViewerZoomState(modal.viewer) : null;
+  const ownedBlobUrl = modal.ownedBlobUrl || '';
+  if (modal.ownedBlobUrl) modal.ownedBlobUrl = '';
+  if (sharedState.modal === modal) state.modal = null;
+  editingLayout = false;
+  const openInCurrent = () => openViewerView(file, { artifact, ownedBlobUrl, initialZoom });
+  if (!layout.choices().length || !openInNewPane(openInCurrent)) {
+    openInCurrent();
+  }
+}
+
 async function openCloudLocationInStorage(art) {
   state.modal = null;
   await openStorageView(art.dirRel || '.', art.relPath || '', 'cloud');
@@ -9090,16 +9259,19 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
         const blob = await ownerFiles.read(modal);
         if (state.modal !== modal) return;
         const url = URL.createObjectURL(blob);
-        const detail = { kind: 'artifact-detail', artifact: { name: baseName, source: 'pc', ownerDevice,
-          localPath: cleanP, url, size: blob.size, kind: image ? 'image' : 'video', deviceId: ownerDevice } };
-        const pane = state;
-        pane.modal = detail;
-        const timer = setInterval(() => {
-          if (pane.modal === detail) return;
-          URL.revokeObjectURL(url);
-          clearInterval(timer);
-        }, 1000);
-        draw();
+        const art = {
+          name: baseName,
+          source: 'pc',
+          ownerDevice,
+          localPath: cleanP,
+          url,
+          downloadUrl: url,
+          size: blob.size,
+          kind: image ? 'image' : 'video',
+          deviceId: ownerDevice,
+        };
+        state.modal = null;
+        openMediaViewer(art, { artifact: art, ownedBlobUrl: url });
         return;
       }
       modal.content = await ownerFiles.read(modal, true);
@@ -10552,7 +10724,8 @@ window.__amadeusBack = () => {
     state.rightView === 'artifacts' ||
     state.rightView === 'storage' ||
     state.rightView === 'console' ||
-    state.rightView === 'plugins'
+    state.rightView === 'plugins' ||
+    state.rightView === 'viewer'
   ) {
     state.navigation.visit('chat', state.activeKey);
     state.rightView = 'chat';
@@ -10648,7 +10821,7 @@ function init() {
     onRedraw: () => draw(),
     onPreviewImage: (file) => {
       if (!file?.url) return;
-      state.modal = { kind: 'media-preview', file };
+      openMediaViewer(file);
       draw();
     },
   });

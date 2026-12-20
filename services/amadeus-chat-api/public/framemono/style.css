@@ -78,5 +78,7 @@ input.fm-wide-caret:focus,textarea.fm-wide-caret:focus{caret-color:transparent}
 .fm-pane-activate:focus-visible{outline:1px solid var(--fm-light,var(--fm-pos));outline-offset:-2px}
 .fm-overlay-scrim{position:absolute;inset:0;z-index:20;background:var(--fm-scrim,rgba(12,8,22,0.72));pointer-events:auto}
 .fm-overlay-box{position:absolute;z-index:21;pointer-events:auto}
+.fm-media-viewport{position:absolute;z-index:4;overflow:hidden;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none}
+.fm-media-viewport>img,.fm-media-viewport>video{position:absolute;left:0;top:0;max-width:none;max-height:none;margin:0;padding:0;border:0;user-select:none;-webkit-user-select:none;-webkit-user-drag:none;will-change:transform}
 .fm-drag{position:absolute;z-index:6;pointer-events:auto;--wails-draggable:drag;-webkit-app-region:drag;cursor:default}
 .fm-splitter{position:absolute;z-index:7;pointer-events:auto;cursor:col-resize;touch-action:none;background:transparent}

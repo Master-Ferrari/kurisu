@@ -32,7 +32,7 @@ export const glyphs = (text) => {
 
 // UI delimiters & box-drawing glyphs occupy one cell even when Unicode classifies them as wide.
 const singleCellBrackets = new Set([
-  ...'(){}<>«»‹›⟨⟩⟪⟫〈〉《》❨❩❪❫❬❭❮❯❰❱❲❳❴❵⦅⦆⦃⦄⦗⦘⦋⦌┌┐└┘╭╮╰╯╔╗╚╝├┤┬┴┼╠╣┣┫│┃┆║→←↑↓▸▾▴◂▹◃▲▼◆◇◈■□︵︶⊞≡⌘‖↻⌕❐●○◐•♪⑂✎✦×−─━═☐☑✓✕🔒🔓［］【】〖〗〔〕⟦⟧「」『』⌈⌉⌊⌋',
+  ...'(){}<>«»‹›⟨⟩⟪⟫〈〉《》❨❩❪❫❬❭❮❯❰❱❲❳❴❵⦅⦆⦃⦄⦗⦘⦋⦌┌┐└┘╭╮╰╯╔╗╚╝├┤┬┴┼╠╣┣┫│┃┆║→←↑↓▸▾▴◂▹◃▲▼◆◇◈■□︵︶⊞≡⌘‖↻⌕❐⛶●○◐•♪⑂✎✦×−─━═☐☑✓✕🔒🔓［］【】〖〗〔〕⟦⟧「」『』⌈⌉⌊⌋',
 ]);
 
 export function widthOf(glyph) {

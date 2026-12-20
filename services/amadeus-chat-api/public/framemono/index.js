@@ -1,4 +1,5 @@
 import { hasPtMonoGlyph } from './font-coverage.js';
+import { createZoomMediaEntry, updateZoomMediaEntry } from './zoom-media.js';
 import { Grid, glyphs, widthOf, textWidth, fitText, wrapText, wrapWords, STATUS_GLYPHS } from './grid.js';
 import {
   buildMessageSelectionRegion,
@@ -36,7 +37,7 @@ const BOX_GLYPHS = new Set([
   '╭', '╮', '╯', '╰',
   '├', '┤', '┬', '┴', '┼',
   '═', '║',
-  '−', '□', '❐', '×', '↻', '⌕', '‖', '▸', '▾', '▴', '■', '🔒', '🔓',
+  '−', '□', '❐', '⛶', '×', '↻', '⌕', '‖', '▸', '▾', '▴', '■', '🔒', '🔓',
 ]);
 
 const INPUT_GLYPHS = ['░', ...STATUS_GLYPHS, ...[...BOX_GLYPHS].filter(g => g >= '─' && g <= '╿')];
@@ -240,6 +241,19 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel, bold = false
       c.lineTo(bx + side, by);
       c.lineTo(bx + side, by + side);
       c.lineTo(fx + side, by + side);
+      break;
+    }
+    case '⛶': {
+      const hw = Math.max(2.5, Math.min(cw * 0.38, ch * 0.25));
+      const arm = Math.max(1.8, hw * 0.56);
+      const lx = Math.round(cx - hw) + half;
+      const rx = Math.round(cx + hw) + half;
+      const ty = Math.round(cy - hw) + half;
+      const by = Math.round(cy + hw) + half;
+      c.moveTo(lx, ty + arm); c.lineTo(lx, ty); c.lineTo(lx + arm, ty);
+      c.moveTo(rx - arm, ty); c.lineTo(rx, ty); c.lineTo(rx, ty + arm);
+      c.moveTo(rx, by - arm); c.lineTo(rx, by); c.lineTo(rx - arm, by);
+      c.moveTo(lx + arm, by); c.lineTo(lx, by); c.lineTo(lx, by - arm);
       break;
     }
     case '×': {
@@ -2403,6 +2417,7 @@ export class FrameMono {
   reconcile(item) {
     const previous = this.nodes.get(item.id);
     if (previous?.ink && previous.item.type !== item.type) previous.ink.remove();
+    if ((item.type === 'image' || item.type === 'video') && item.zoomable) return this.reconcileZoomMedia(item);
     if (item.type === 'pane') return this.reconcilePane(item);
     if (item.type === 'selectableText') {
       this.reconcileTextRegion(item);
@@ -2684,6 +2699,29 @@ export class FrameMono {
     if (tag === 'input' || tag === 'textarea') this.syncInputInk(entry);
   }
 
+  reconcileZoomMedia(item) {
+    const mediaTag = item.type === 'video' ? 'video' : 'img';
+    let entry = this.nodes.get(item.id);
+    if (entry && (!entry.isZoomMedia || entry.mediaTag !== mediaTag)) {
+      entry.view?.dispose();
+      entry.caretMirror?.remove();
+      entry.rail?.remove();
+      entry.scrim?.remove();
+      entry.el.remove();
+      this.nodes.delete(item.id);
+      entry = null;
+    }
+    if (!entry) {
+      entry = createZoomMediaEntry(this.layer, item);
+      this.nodes.set(item.id, entry);
+    }
+    updateZoomMediaEntry(entry, item, {
+      cellWidth: this.cellWidth,
+      cellHeight: this.cellHeight,
+      background: this.palette.background,
+    });
+  }
+
   reconcileSplitter(item) {
     let entry = this.nodes.get(item.id);
     if (entry && !entry.isSplitter) {
@@ -2946,6 +2984,8 @@ export class FrameMono {
     }
     const scrimTopRows = Math.max(0, Number(item.scrimTopRows ?? 0) || 0);
     scrim.style.top = scrimTopRows > 0 ? scrimTopRows * this.cellHeight + 'px' : '0';
+    const scrimBottomRows = Math.max(0, Number(item.scrimBottomRows ?? 0) || 0);
+    scrim.style.bottom = scrimBottomRows > 0 ? scrimBottomRows * this.cellHeight + 'px' : '0';
     Object.assign(el.style, {
       left: item.x * this.cellWidth + 'px',
       top: item.y * this.cellHeight + 'px',

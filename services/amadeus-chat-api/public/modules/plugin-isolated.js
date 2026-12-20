@@ -23,7 +23,7 @@ function bootstrap() {
   const MARK_RE = /^[\p{Mark}\u200d\ufe0f]+$/u;
   const PICTO_RE = /\p{Extended_Pictographic}/u;
   const SINGLE_CELL_SYMS = new Set([
-    ...'(){}<>«»‹›⟨⟩⟪⟫〈〉《》┌┐└┘╭╮╰╯╔╗╚╝├┤┬┴┼╠╣┣┫│┃┆║→←↑↓▸▾▴◂▹◃▲▼◆◇◈■□⊞≡⌘‖↻⌕❐●○◐•♪⑂✎✦×−─━═☐☑✓✕',
+    ...'(){}<>«»‹›⟨⟩⟪⟫〈〉《》┌┐└┘╭╮╰╯╔╗╚╝├┤┬┴┼╠╣┣┫│┃┆║→←↑↓▸▾▴◂▹◃▲▼◆◇◈■□⊞≡⌘‖↻⌕❐⛶●○◐•♪⑂✎✦×−─━═☐☑✓✕',
   ]);
   function isSimple1Cell(s) {
     for (let i = 0; i < s.length; i++) {

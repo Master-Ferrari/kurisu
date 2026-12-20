@@ -4,6 +4,7 @@ import { ownerRoots } from './owner-files.js';
 import { pcDisplayName } from './workspace.js';
 import { formatBytes, formatShortTime } from './formatters.js';
 import { actionButton } from './ui-actions.js';
+import { resolveArtifactMediaFile } from './media-viewer.js';
 
 export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, headerReserve = 0, headerInset = 0, sheet = null) {
   const {
@@ -25,6 +26,11 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
       const local = state.pcMount;
       const target = getNative?.()?.ownerFile && art.deviceId && art.deviceId === local?.deviceId ? 'local' : art.deviceId;
       ctx.openMarkdownArtifactByPath(art.localPath, art.name, target || '');
+      return;
+    }
+    const mediaFile = resolveArtifactMediaFile(art);
+    if (mediaFile && ctx.openMediaViewer) {
+      ctx.openMediaViewer(mediaFile, { artifact: art });
       return;
     }
     state.modal = { kind: 'artifact-detail', artifact: art };

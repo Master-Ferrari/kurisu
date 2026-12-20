@@ -38,6 +38,7 @@ import "./test-scroll-jump.mjs";
 import "./test-sidebar-drag.mjs";
 import "./test-project-menu.mjs";
 import "./test-links-tray.mjs";
+import "./test-media-viewer.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";

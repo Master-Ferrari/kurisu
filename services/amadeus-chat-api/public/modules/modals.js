@@ -52,6 +52,7 @@ import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 import { buildClientsModal } from './clients-modal.js?v=1.0.9';
 import { buildSettingsModal } from './settings-modal.js?v=1.0.2';
+import { buildViewerModalOverlay, createViewerZoomState } from './media-viewer.js';
 
 /**
  * Shared chat-settings form used BOTH in the `chat-settings` modal overlay ("настройки диалога")
@@ -870,6 +871,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       const isVideo = isVideoMedia({ ...a, url: previewUrl });
       items.push({
         id: 'ad-media',
+        zoomable: true,
+        viewerState: m.viewer || (m.viewer = createViewerZoomState()),
         type: isVideo ? 'video' : 'image',
         x: 3,
         y: 4,
@@ -1113,91 +1116,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   }
 
   if (m.kind === 'media-preview' && m.file) {
-    const f = m.file;
-    const isVideo = isVideoMedia(f);
-    const mediaNodeId = isVideo ? 'mp-video' : 'mp-img';
-    const fallbackLabel = isVideo ? 'видео' : 'изображение';
-    const w = Math.max(36, Math.min(state.cols - 4, 86));
-    const h = Math.max(16, Math.min(state.rows - 4, 34));
-    const x = Math.floor((state.cols - w) / 2);
-    const y = Math.floor((state.rows - h) / 2);
-    const sz = formatBytes(f.size);
-    const items = [
-      { id: 'mp-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText(f.name || fallbackLabel, w - 10, true), color: PALETTE.muted },
-      modalCloseBtn('mp-close', w),
-      {
-        id: mediaNodeId,
-        type: isVideo ? 'video' : 'image',
-        x: 2,
-        y: 2,
-        width: w - 4,
-        height: h - 4,
-        src: f.url,
-        fit: 'contain',
-        ...(isVideo ? { controls: true, muted: false, preload: 'auto' } : {}),
-        label: f.name || fallbackLabel,
-        bg: PALETTE.background,
-      },
-    ];
-    const dlBtn = {
-      id: 'mp-dl',
-      text: '[↓ скачать]',
-      label: `скачать ${f.name || 'файл'}`,
-      onActivate: () => downloadMediaFile(f),
-    };
-    let footerItems;
-    if (copyMediaFile && f.url) {
-      const copyKey = `media:${f.url}`;
-      const isCopying = state.copyingMediaKey === copyKey;
-      const isCopied = state.copiedCodeKey === copyKey;
-      const copyText = isCopying
-        ? '[копирование…]'
-        : isCopied
-          ? '[скопировано]'
-          : isVideo
-            ? '[копировать кадр]'
-            : '[копировать]';
-      const copyBtn = {
-        id: 'mp-cp',
-        text: copyText,
-        disabled: isCopying,
-        label: isVideo ? 'скопировать текущий кадр в буфер' : 'скопировать изображение в буфер',
-        onActivate: () => copyMediaFile(f, { nodeId: mediaNodeId, copyKey }),
-      };
-      footerItems = modalFooterPair(w, h, copyBtn, dlBtn, 'mp-act-dot');
-    } else {
-      const dlW = textWidth(dlBtn.text);
-      footerItems = [{ ...dlBtn, type: 'button', x: Math.max(2, w - dlW - 2), y: h - 1, bg: PALETTE.background }];
-    }
-    const leftBtnX = footerItems.reduce((min, it) => Math.min(min, it.x), w - 2);
-    if (sz) {
-      const szText = ` ${sz} `;
-      const szW = textWidth(szText);
-      if (2 + szW + 1 <= leftBtnX) {
-        items.push({
-          id: 'mp-sz',
-          type: 'text',
-          x: 2,
-          y: h - 1,
-          width: szW,
-          text: szText,
-          color: PALETTE.muted,
-          bg: PALETTE.background,
-        });
-      }
-    }
-    items.push(...footerItems);
-    return {
-      id: 'modal-overlay',
-      type: 'overlay',
-      x,
-      y,
-      width: w,
-      height: h,
-      label: f.name || fallbackLabel,
-      onDismiss: () => { state.modal = null; draw(); },
-      items,
-    };
+    return buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair });
   }
 
   if (m.kind === 'chat-settings') {
