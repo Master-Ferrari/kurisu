@@ -9,10 +9,11 @@ if [[ -t 1 ]]; then
   c_bold=$'\033[1m'
   c_dim=$'\033[2m'
   c_ok=$'\033[32m'
+  c_warn=$'\033[33m'
   c_err=$'\033[31m'
   c_reset=$'\033[0m'
 else
-  c_bold='' c_dim='' c_ok='' c_err='' c_reset=''
+  c_bold='' c_dim='' c_ok='' c_warn='' c_err='' c_reset=''
 fi
 
 hr() { printf '%s────────────────────────────────────────%s\n' "$c_dim" "$c_reset"; }
@@ -193,7 +194,7 @@ setup() {
   [[ ${TEST_ONLY:-0} != 1 || $proxy == 0 ]] || die 'TEST_ONLY=1 requires external proxy mode (CADDY=0)'
 
   if [[ -z ${AMADEUS_HUB_URL+x} && -z ${DOMAIN:-} && ${NONINTERACTIVE:-0} != 1 ]]; then
-    printf '\n%shub connection%s %s(web and core updates)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
+    printf '\n%shub connection%s %s(web, core, and client updates)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
     printf '  %s1%s  official hub (recommended)\n' "$c_bold" "$c_reset"
     printf '  %s2%s  standalone (no hub)\n' "$c_bold" "$c_reset"
     while true; do
@@ -242,6 +243,29 @@ container_state() {
   if [[ -n $s ]]; then printf '%s' "$s"; else printf 'stopped'; fi
 }
 
+domain_guide() {
+  printf '\n%sdomain setup%s ' "$c_bold" "$c_reset"
+  if [[ $proxy == 1 ]]; then
+    printf '%s(automatic caddy)%s\n' "$c_dim" "$c_reset"
+    printf '  1. point DNS A / AAAA record for %s to this machine public IP\n' "$domain"
+    printf '  2. allow inbound TCP ports 80 and 443\n'
+  else
+    printf '%s(external proxy or tunnel)%s\n' "$c_dim" "$c_reset"
+    printf '  1. route https://%s to http://127.0.0.1:%s\n' "$domain" "$port"
+    printf '  2. preserve Host header and disable response buffering (SSE / WebSocket)\n'
+  fi
+}
+
+check_domain() {
+  [[ ${NONINTERACTIVE:-0} != 1 && ${AMADEUS_SKIP_DOMAIN_CHECK:-0} != 1 ]] || return 0
+  if curl -fsS --connect-timeout 4 --max-time 6 "https://$domain/app/" >/dev/null 2>&1; then
+    printf '%-10s %sreachable%s\n' 'domain' "$c_ok" "$c_reset"
+  else
+    printf '%-10s %snot reachable yet%s\n' 'domain' "$c_warn" "$c_reset"
+    domain_guide
+  fi
+}
+
 status() {
   local state cstate badge
   state=$(container_state "$name")
@@ -259,7 +283,7 @@ status() {
       printf '%-10s %s %s(%s-caddy)%s\n' 'caddy' "${c_err}${cstate}${c_reset}" "$c_dim" "$name" "$c_reset"
     fi
   fi
-  printf '%-10s https://%s/app/\n' 'core' "$domain"
+  printf '%-10s https://%s/app/\n' 'web' "$domain"
   printf '%-10s https://%s/app/admin/\n' 'admin' "$domain"
   if [[ $proxy == 0 ]]; then
     printf '%-10s http://127.0.0.1:%s\n' 'upstream' "$port"
@@ -373,19 +397,23 @@ update() {
 }
 
 menu() {
-  local state running choice cmd
+  local state running choice cmd checked=0
   while true; do
     header 'Amadeus / core'
     status || :
+    if [[ $checked == 0 ]]; then
+      check_domain || :
+      checked=1
+    fi
     state=$(container_state "$name")
     if [[ $state == running ]]; then
       running=1
-      printf '\n  %s1%s  stop\n  %s2%s  restart\n  %s3%s  logs\n  %s4%s  update\n  %s5%s  change bot token\n  %s0%s  exit\n\n' \
+      printf '\n  %s1%s  stop\n  %s2%s  restart\n  %s3%s  logs\n  %s4%s  update container\n  %s5%s  change bot token\n  %s0%s  exit\n\n' \
         "$c_bold" "$c_reset" "$c_bold" "$c_reset" "$c_bold" "$c_reset" \
         "$c_bold" "$c_reset" "$c_bold" "$c_reset" "$c_bold" "$c_reset"
     else
       running=0
-      printf '\n  %s1%s  start\n  %s2%s  logs\n  %s3%s  update\n  %s4%s  change bot token\n  %s0%s  exit\n\n' \
+      printf '\n  %s1%s  start\n  %s2%s  logs\n  %s3%s  update container\n  %s4%s  change bot token\n  %s0%s  exit\n\n' \
         "$c_bold" "$c_reset" "$c_bold" "$c_reset" "$c_bold" "$c_reset" \
         "$c_bold" "$c_reset" "$c_bold" "$c_reset"
     fi
@@ -416,7 +444,8 @@ menu() {
 
 case ${1:-menu} in
   deploy) deploy "$2" ;;
-  start|stop|status|update|menu) "$1" ;;
+  status) status; check_domain || : ;;
+  start|stop|update|menu) "$1" ;;
   restart) stop; start ;;
   logs)
     printf '\n'

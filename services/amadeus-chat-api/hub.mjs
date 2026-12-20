@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { WEB_VERSION } from "./public/sdk/version.js";
+import { CORE_VERSION } from "./core-version.mjs";
 
 const official = "https://amadeus-hub.master-ferrari.com";
 const officialKey = "MCowBQYDK2VwAyEAWm8HgT+HqfSCMC9y7erIcVupYtljtppI37zRsf4ay4w=";
@@ -18,24 +19,64 @@ export function checkIndex({ manifest, signature }, key, floor = 0) {
   if (manifest.schema !== 1 || !Number.isSafeInteger(manifest.sequence) || manifest.sequence < floor ||
       !Number.isSafeInteger(manifest.web.version) || manifest.web.minCoreProtocol !== 1)
     fail("unsupported or stale hub release");
+  if (manifest.core !== undefined && manifest.core !== null) {
+    const c = manifest.core;
+    if (!Number.isSafeInteger(c.version) || c.version < 1 || c.minContainerProtocol !== 1 ||
+        !validHash(c.sha256) || !Number.isSafeInteger(c.size) || c.size < 1 || c.size > 128 * 1024 ** 2)
+      fail("unsupported core hub release");
+  }
   return manifest;
 }
 
-export function createHub(dir, transport = fetch) {
+export function createHub(dir, transport = fetch, opts = {}) {
+  const currentCoreVersion = opts.currentCoreVersion ?? CORE_VERSION;
+  const releaseStatePath = opts.releaseStatePath ?? process.env.AMADEUS_CORE_RELEASE_STATE ??
+    (dir ? path.join(path.dirname(dir), "core-release.json") : null);
+  const releasesDir = opts.releasesDir ?? process.env.AMADEUS_CORE_RELEASES_DIR ??
+    (dir ? path.join(path.dirname(dir), "core-releases") : null);
+  const isCoreSupported = () => Boolean(
+    (opts.coreSupported ?? (process.env.AMADEUS_CORE_ONLY === "1")) && releasesDir && releaseStatePath
+  );
+
   let config = {
     url: process.env.AMADEUS_HUB_URL || official,
-    enabled: !!process.env.AMADEUS_HUB_URL, web: true, native: true, catalog: true,
+    enabled: !!process.env.AMADEUS_HUB_URL, web: true, core: true, native: true, catalog: true,
   };
   const key = process.env.AMADEUS_HUB_KEY || officialKey;
   let index, controller, error = "", timer, active;
+  let preparingCore = false;
+  let onCoreUpdateAvailable = typeof opts.onCoreUpdateAvailable === "function" ? opts.onCoreUpdateAvailable : null;
   const file = name => path.join(dir, name);
   function atomic(name, data) {
     fs.writeFileSync(file(name + ".tmp"), data, { mode: 0o600 });
     fs.renameSync(file(name + ".tmp"), file(name));
   }
+  function readReleaseState() {
+    if (!releaseStatePath || !fs.existsSync(releaseStatePath)) {
+      return { good: 0, next: 0, trial: 0, previous: 0, lastError: "", lastUpdatedAt: 0, notifiedVersion: 0 };
+    }
+    try {
+      return {
+        good: 0, next: 0, trial: 0, previous: 0, lastError: "", lastUpdatedAt: 0, notifiedVersion: 0,
+        ...JSON.parse(fs.readFileSync(releaseStatePath, "utf8")),
+      };
+    } catch {
+      return { good: 0, next: 0, trial: 0, previous: 0, lastError: "", lastUpdatedAt: 0, notifiedVersion: 0 };
+    }
+  }
+  function writeReleaseState(patch) {
+    if (!releaseStatePath) return;
+    const nextState = { ...readReleaseState(), ...patch };
+    fs.mkdirSync(path.dirname(releaseStatePath), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(releaseStatePath + ".tmp", JSON.stringify(nextState), { mode: 0o600 });
+    fs.renameSync(releaseStatePath + ".tmp", releaseStatePath);
+    return nextState;
+  }
   if (dir) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (fs.existsSync(file("config"))) config = JSON.parse(fs.readFileSync(file("config")));
+    if (fs.existsSync(file("config"))) {
+      config = { core: true, ...JSON.parse(fs.readFileSync(file("config"))) };
+    }
     if (key && fs.existsSync(file("index"))) {
       try { index = checkIndex(JSON.parse(fs.readFileSync(file("index"))), key); }
       catch (e) { error = e.message; }
@@ -74,6 +115,19 @@ export function createHub(dir, transport = fetch) {
     }).finally(() => pending.delete(dest)));
     return pending.get(dest);
   }
+  function maybeNotifyCoreAvailable(nextCore) {
+    if (!isCoreSupported() || !config.core || !nextCore || nextCore.version <= currentCoreVersion || !onCoreUpdateAvailable) {
+      return;
+    }
+    const state = readReleaseState();
+    if ((state.notifiedVersion || 0) >= nextCore.version) return;
+    Promise.resolve(onCoreUpdateAvailable({
+      currentVersion: currentCoreVersion,
+      availableVersion: nextCore.version,
+    })).then(sent => {
+      if (sent) writeReleaseState({ notifiedVersion: nextCore.version });
+    }).catch(() => {});
+  }
   async function sync(signal) {
     const raw = await get("index.json", 1024 * 1024, signal);
     const next = checkIndex(JSON.parse(raw), key, index?.sequence);
@@ -101,12 +155,14 @@ export function createHub(dir, transport = fetch) {
     }
     signal.throwIfAborted();
     if (index && next.web.version < index.web.version) fail("web rollback");
+    if (index?.core && next.core && next.core.version < index.core.version) fail("core rollback");
     atomic("index", raw);
     index = next;
     error = "";
+    maybeNotifyCoreAvailable(next.core);
   }
   function refresh() {
-    if (!enabled() || active) return;
+    if (!enabled() || active) return active;
     controller ??= new AbortController();
     const signal = controller.signal;
     active = sync(signal).catch(e => { if (!signal.aborted) error = e.message; })
@@ -134,6 +190,8 @@ export function createHub(dir, transport = fetch) {
       if (typeof input[k] !== "boolean") fail("invalid hub settings");
       next[k] = input[k];
     }
+    if (input.core !== undefined && typeof input.core !== "boolean") fail("invalid hub settings");
+    next.core = input.core === undefined ? Boolean(config.core ?? true) : input.core;
     atomic("config", JSON.stringify(next));
     stop();
     config = next;
@@ -153,11 +211,81 @@ export function createHub(dir, transport = fetch) {
       config.native && Object.hasOwn(index.native, name) && index.native[name];
     return spec ? blob(spec, controller.signal) : null;
   }
-  return { start, stop, configure, webRoot, artifact, catalog, refresh,
+  function coreStatus() {
+    const state = readReleaseState();
+    const latestVersion = enabled() && index?.core ? index.core.version : null;
+    const availableVersion = enabled() && config.core && latestVersion && latestVersion > currentCoreVersion
+      ? latestVersion : null;
+    return {
+      supported: isCoreSupported(),
+      currentVersion: currentCoreVersion,
+      latestVersion,
+      availableVersion,
+      updating: Boolean(preparingCore),
+      pendingNext: state.next || 0,
+      lastError: state.lastError || "",
+      lastUpdatedAt: state.lastUpdatedAt || 0,
+    };
+  }
+  async function prepareCoreUpdate() {
+    if (!isCoreSupported()) fail("core self-update is only available in managed Core containers");
+    if (!enabled()) fail("hub is disabled");
+    if (!config.core) fail("core updates are disabled in hub settings");
+    if (preparingCore) fail("core update is already in progress");
+    preparingCore = true;
+    try {
+      controller ??= new AbortController();
+      const signal = controller.signal;
+      if (!index?.core || index.core.version <= currentCoreVersion) {
+        await refresh();
+      }
+      const spec = index?.core;
+      if (!spec || spec.version <= currentCoreVersion) fail("core is already up to date");
+      if (spec.minContainerProtocol !== 1) fail("core update requires a newer container image");
+      const src = await blob(spec, signal);
+      const files = JSON.parse(gunzipSync(fs.readFileSync(src), { maxOutputLength: 128 * 1024 ** 2 }));
+      if (!files["api/server.mjs"] || !files["relay/relay.mjs"] || !files["api/core-version.mjs"] ||
+          !Buffer.from(files["api/core-version.mjs"], "base64").toString().includes("CORE_VERSION = " + spec.version + ";")) {
+        fail("inconsistent core release");
+      }
+      fs.mkdirSync(releasesDir, { recursive: true, mode: 0o700 });
+      const dest = path.join(releasesDir, "v" + spec.version);
+      const tmp = fs.mkdtempSync(path.join(releasesDir, "staging-"));
+      try {
+        for (const [name, data] of Object.entries(files)) {
+          const parts = name.split("/");
+          if (!["api", "relay"].includes(parts[0]) || parts.length < 2 ||
+              !parts.every(part => /^[a-zA-Z0-9_][\w.-]*$/.test(part))) {
+            fail("invalid core path");
+          }
+          const out = path.join(tmp, name);
+          fs.mkdirSync(path.dirname(out), { recursive: true });
+          fs.writeFileSync(out, Buffer.from(data, "base64"));
+        }
+        fs.rmSync(dest, { recursive: true, force: true });
+        fs.renameSync(tmp, dest);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+      writeReleaseState({ next: spec.version, lastError: "" });
+      return { ok: true, currentVersion: currentCoreVersion, targetVersion: spec.version };
+    } finally {
+      preparingCore = false;
+    }
+  }
+  function setCoreUpdateListener(fn) {
+    onCoreUpdateAvailable = typeof fn === "function" ? fn : null;
+    if (index?.core) maybeNotifyCoreAvailable(index.core);
+  }
+  return {
+    start, stop, configure, webRoot, artifact, catalog, refresh,
+    coreStatus, prepareCoreUpdate, setCoreUpdateListener,
     release: () => enabled() && index ? { web: config.web ? index.web.version : null,
+      core: config.core && index.core ? index.core.version : null,
       desktop: config.native ? index.desktop : null, changelog: index.changelog } : null,
-    status: () => ({ ...config, ready: Boolean(dir && key), error, sequence: index?.sequence }),
-    desktop: () => enabled() && config.native && index?.desktop || null };
+    status: () => ({ ...config, ready: Boolean(dir && key), error, sequence: index?.sequence, coreUpdate: coreStatus() }),
+    desktop: () => enabled() && config.native && index?.desktop || null,
+  };
 }
 
 export const hub = createHub(process.env.AMADEUS_HUB_DIR);

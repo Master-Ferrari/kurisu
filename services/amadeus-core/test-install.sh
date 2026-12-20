@@ -3,7 +3,7 @@ set -euo pipefail
 src=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 export AMADEUS_CORE_DIR="$work/core" NAME="core-smoke-$$" ENGINE=${ENGINE:-docker}
-export AMADEUS_HUB_URL='' NONINTERACTIVE=1
+export AMADEUS_HUB_URL='' NONINTERACTIVE=1 AMADEUS_SKIP_DOMAIN_CHECK=1
 cleanup() {
   "$ENGINE" rm -f "$NAME" >/dev/null 2>&1 || :
   "$ENGINE" rm -f "$NAME-previous" >/dev/null 2>&1 || :

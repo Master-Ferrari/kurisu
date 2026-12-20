@@ -2314,7 +2314,7 @@ function listMenu(id, key, labels, text) {
 
 async function openHub() {
   try {
-    const cfg = await api('/admin/api/hub');
+    let cfg = await api('/admin/api/hub');
     const dialog = document.createElement('dialog');
     dialog.style.cssText = 'background:#171324;color:inherit;border:1px solid currentColor;padding:1.4em;font:inherit;max-width:90vw';
     dialog.innerHTML = `<form method="dialog" style="display:grid;gap:1em">
@@ -2322,22 +2322,84 @@ async function openHub() {
       <label><input type="checkbox" name="enabled"> связь с хабом</label>
       <label>адрес <input name="url" type="url" required size="36"></label>
       <label><input type="checkbox" name="web"> автообновление веба</label>
+      <label><input type="checkbox" name="core"> обновления core</label>
       <label><input type="checkbox" name="native"> нативные клиенты</label>
       <label><input type="checkbox" name="catalog"> глобальный каталог</label>
+      <div data-core-box style="display:none;border-top:1px solid currentColor;padding-top:0.8em;gap:0.5em">
+        <div data-core-status></div>
+        <div>
+          <button type="button" data-action="check">(проверить)</button>
+          <button type="button" data-action="update" style="display:none">(обновить core)</button>
+        </div>
+      </div>
       <output></output>
       <div><button value="save">(сохранить)</button> <button value="cancel" formnovalidate>(отмена)</button></div>
     </form>`;
     for (const el of dialog.querySelectorAll('input')) {
       if (el.type === 'url') el.value = cfg.url;
-      else el.checked = cfg[el.name];
+      else el.checked = cfg[el.name] !== false && Boolean(cfg[el.name]);
     }
     for (const el of dialog.querySelectorAll('button')) {
       el.style.cssText = 'font:inherit;background:none;border:none;cursor:pointer';
-      el.style.color = el.value === 'save' ? PALETTE.positive : PALETTE.muted;
+      const isPositive = el.value === 'save' || el.dataset.action === 'update';
+      el.style.color = isPositive ? PALETTE.positive : PALETTE.muted;
     }
     const output = dialog.querySelector('output');
-    output.textContent = !cfg.ready ? 'ключ хаба не настроен' : cfg.error ||
-      (cfg.sequence ? 'релиз от ' + new Date(cfg.sequence).toLocaleString() : 'нет релизов');
+    const coreBox = dialog.querySelector('[data-core-box]');
+    const coreStatusEl = dialog.querySelector('[data-core-status]');
+    const checkBtn = dialog.querySelector('[data-action="check"]');
+    const updateBtn = dialog.querySelector('[data-action="update"]');
+    const renderStatus = (data) => {
+      cfg = data;
+      output.textContent = !data.ready ? 'ключ хаба не настроен' : data.error ||
+        (data.sequence ? 'релиз от ' + new Date(data.sequence).toLocaleString() : 'нет релизов');
+      const cu = data.coreUpdate;
+      if (!cu?.supported) {
+        coreBox.style.display = 'none';
+        return;
+      }
+      coreBox.style.display = 'grid';
+      const rs = data.safeRestart?.state;
+      if (rs && rs !== 'idle') {
+        coreStatusEl.textContent = `core v${cu.currentVersion} · обновление запущено (${rs})`;
+        updateBtn.style.display = 'none';
+      } else if (cu.availableVersion) {
+        coreStatusEl.textContent = `core v${cu.currentVersion} · доступна v${cu.availableVersion}`;
+        updateBtn.style.display = '';
+      } else if (cu.lastError) {
+        coreStatusEl.textContent = `core v${cu.currentVersion} · ${cu.lastError}`;
+        updateBtn.style.display = 'none';
+      } else {
+        coreStatusEl.textContent = `core v${cu.currentVersion} · актуально`;
+        updateBtn.style.display = 'none';
+      }
+    };
+    renderStatus(cfg);
+    checkBtn.onclick = async () => {
+      checkBtn.disabled = true;
+      coreStatusEl.textContent = 'проверка обновлений core...';
+      try {
+        renderStatus(await api('/admin/api/core/update', { method: 'POST', body: JSON.stringify({ action: 'check' }) }));
+      } catch (err) {
+        output.textContent = err.message;
+      } finally {
+        checkBtn.disabled = false;
+      }
+    };
+    updateBtn.onclick = async () => {
+      updateBtn.disabled = true;
+      checkBtn.disabled = true;
+      coreStatusEl.textContent = 'загрузка и запуск обновления core...';
+      try {
+        const res = await api('/admin/api/core/update', { method: 'POST', body: JSON.stringify({ action: 'apply' }) });
+        coreStatusEl.textContent = `core v${res.currentVersion} → v${res.targetVersion} · перезапуск...`;
+        updateBtn.style.display = 'none';
+      } catch (err) {
+        output.textContent = err.message;
+        updateBtn.disabled = false;
+        checkBtn.disabled = false;
+      }
+    };
     dialog.onsubmit = async e => {
       if (e.submitter?.value !== 'save') return;
       e.preventDefault();
@@ -2345,7 +2407,7 @@ async function openHub() {
       for (const el of dialog.querySelectorAll('input'))
         body[el.name] = el.type === 'url' ? el.value : el.checked;
       try {
-        await api('/admin/api/hub', { method: 'POST', body: JSON.stringify(body) });
+        renderStatus(await api('/admin/api/hub', { method: 'POST', body: JSON.stringify(body) }));
         dialog.close();
       } catch (err) { output.textContent = err.message; }
     };

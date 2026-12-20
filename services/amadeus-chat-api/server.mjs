@@ -56,6 +56,7 @@ import { isValidOwner } from "./user-scope.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import { hub } from "./hub.mjs";
+import { publicOrigin } from "./public-origin.mjs";
 const BUNDLED_PUBLIC = path.join(__dirname, "public");
 
 const PORT = Number(process.env.AMADEUS_CHAT_PORT || 24785);
@@ -611,6 +612,26 @@ export function createChatApiServer({
         return;
       }
 
+      const notifyCoreAdmin = async (text) => {
+        if (process.env.AMADEUS_CORE_ONLY !== "1") return false;
+        const tok = String(botToken || "").trim();
+        const chatId = String(process.env.AMADEUS_ADMIN_ID || "").trim();
+        if (!tok || !chatId) return false;
+        try {
+          const resp = await fetchImpl(`https://api.telegram.org/bot${tok}/sendMessage`, {
+            method: "POST",
+            redirect: "error",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
+            signal: AbortSignal.timeout(10000),
+          });
+          const data = await resp.json().catch(() => null);
+          return Boolean(resp.ok && data?.ok);
+        } catch {
+          return false;
+        }
+      };
+
       if (
         await handleAdminRoutes({
           nodes,
@@ -622,6 +643,8 @@ export function createChatApiServer({
           adminService,
           chatOrchestrator,
           nodeLimitHistory,
+          safeRestart,
+          notifyCoreAdmin,
           botToken,
           fetchImpl,
           resolveOwnerUsername,
@@ -962,6 +985,32 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     onSafeRestart: (info) => triggerSafeRestartExit(info),
   });
 
+  if (coreOnly) {
+    const coreBotToken = String(process.env.AMADEUS_TELEGRAM_BOT_TOKEN || "").trim();
+    const coreOrigin = publicOrigin();
+    hub.setCoreUpdateListener(async ({ currentVersion, availableVersion }) => {
+      if (!coreBotToken || !owner) return false;
+      try {
+        const text = [
+          `Amadeus Core update available: v${currentVersion} -> v${availableVersion}.`,
+          "",
+          "Open admin panel to update:",
+          `${coreOrigin}/app/admin/`,
+        ].join("\n");
+        const resp = await fetch(`https://api.telegram.org/bot${coreBotToken}/sendMessage`, {
+          method: "POST",
+          redirect: "error",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ chat_id: owner, text, disable_web_page_preview: true }),
+          signal: AbortSignal.timeout(10000),
+        });
+        const data = await resp.json().catch(() => null);
+        return Boolean(resp.ok && data?.ok);
+      } catch {
+        return false;
+      }
+    });
+  }
   hub.start();
   nodes.updates.monitor();
   let exiting = false;

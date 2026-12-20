@@ -1,4 +1,5 @@
 import { hub } from "../hub.mjs";
+import { publicOrigin } from "../public-origin.mjs";
 import { readJsonBody, sendAccessApproval, sendJson, telegramSend } from "./helpers.mjs";
 
 export async function handleAdminRoutes({
@@ -11,6 +12,8 @@ export async function handleAdminRoutes({
   adminService,
   chatOrchestrator = null,
   nodeLimitHistory = null,
+  safeRestart = null,
+  notifyCoreAdmin = null,
   botToken,
   fetchImpl,
   resolveOwnerUsername,
@@ -128,7 +131,49 @@ export async function handleAdminRoutes({
           return sendJson(res, 415, { error: "expected json" }), true;
         hub.configure(await readJsonBody(req, 2048));
       }
-      sendJson(res, 200, hub.status());
+      sendJson(res, 200, {
+        ...hub.status(),
+        safeRestart: safeRestart ? safeRestart.status() : null,
+      });
+      return true;
+    }
+    if (req.method === "POST" && pathname === "/admin/api/core/update") {
+      if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+        sendJson(res, 415, { error: "expected json" });
+        return true;
+      }
+      const body = (await readJsonBody(req, 2048)) || {};
+      const action = body.action || "apply";
+      if (action === "check") {
+        await hub.refresh();
+        sendJson(res, 200, {
+          ...hub.status(),
+          safeRestart: safeRestart ? safeRestart.status() : null,
+        });
+        return true;
+      }
+      if (action === "apply") {
+        const prep = await hub.prepareCoreUpdate();
+        if (typeof notifyCoreAdmin === "function") {
+          const origin = publicOrigin();
+          await notifyCoreAdmin([
+            `Amadeus Core update started: v${prep.currentVersion} -> v${prep.targetVersion}.`,
+            "",
+            `Admin panel: ${origin}/app/admin/`,
+          ].join("\n")).catch(() => {});
+        }
+        const restart = safeRestart
+          ? safeRestart.request({ mode: "fast", reason: `core-update-v${prep.targetVersion}` })
+          : null;
+        sendJson(res, 200, {
+          ok: true,
+          ...prep,
+          restart,
+          hub: hub.status(),
+        });
+        return true;
+      }
+      sendJson(res, 400, { error: "invalid action" });
       return true;
     }
     if (req.method === "POST" && pathname === "/admin/api/nodes") {
