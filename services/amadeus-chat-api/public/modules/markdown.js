@@ -29,6 +29,8 @@ export function setMermaidFontMetrics(fontSize, fontFamily, cellWidth = 0, cellH
 
 export { setMathFontMetrics };
 
+export const SHORT_BUBBLE_FRAME_W = 18;
+
 let mdUiHandlers = { onRedraw: null, onPreviewImage: null };
 const carouselSlideIndex = new Map();
 const markdownBlockRenderers = new Map();
@@ -902,15 +904,18 @@ export function renderMarkdownBlocksToItems(
         const copyW = textWidth(copyTxt);
         const label = b.info ? `${b.lang} · ${b.info}` : b.lang;
         const codeHead = fitText(`╭─ ${label} `, Math.max(4, codeW - copyW - 1), true);
-        const codeRule = Math.max(1, codeW - textWidth(codeHead) - copyW);
+        const codeTopW = Math.min(codeW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(codeHead) + 1 + copyW));
+        const codeRule = Math.max(1, codeTopW - textWidth(codeHead) - copyW);
+        const codeHeadW = Math.max(1, codeTopW - copyW);
+        const codeBotW = Math.max(2, Math.min(codeW, SHORT_BUBBLE_FRAME_W));
 
         if (railColor) destItems.push({ id: `${idPrefix}-cr-${bIdx}-top`, type: 'text', x: 1, y: curY, width: 2, text: '│ ', color: railColor });
         destItems.push(
-          { id: `${idPrefix}-ch-${bIdx}`, type: 'text', x: bodyX, y: curY, width: Math.max(1, codeW - copyW), text: codeHead + '─'.repeat(codeRule), color: PALETTE.dim },
+          { id: `${idPrefix}-ch-${bIdx}`, type: 'text', x: bodyX, y: curY, width: codeHeadW, text: codeHead + '─'.repeat(codeRule), color: PALETTE.dim },
           {
             id: `${idPrefix}-cp-${bIdx}`,
             type: 'button',
-            x: bodyX + Math.max(1, codeW - copyW),
+            x: bodyX + codeHeadW,
             y: curY,
             text: copyTxt,
             color: PALETTE.dim,
@@ -933,7 +938,7 @@ export function renderMarkdownBlocksToItems(
         });
 
         if (railColor) destItems.push({ id: `${idPrefix}-cb-r-${bIdx}`, type: 'text', x: 1, y: curY, width: 2, text: '│ ', color: railColor });
-        destItems.push({ id: `${idPrefix}-cb-${bIdx}`, type: 'text', x: bodyX, y: curY, width: codeW, text: '╰' + '─'.repeat(Math.max(1, codeW - 1)), color: PALETTE.dim });
+        destItems.push({ id: `${idPrefix}-cb-${bIdx}`, type: 'text', x: bodyX, y: curY, width: codeBotW, text: '╰' + '─'.repeat(Math.max(1, codeBotW - 1)), color: PALETTE.dim });
         curY++;
         return curY;
       };
@@ -992,7 +997,10 @@ export function renderMarkdownBlocksToItems(
       const btns = [toggleTxt, ...(zoomTxt ? [zoomTxt] : []), copyTxt];
       const btnsTotalW = btns.reduce((acc, s, i) => acc + textWidth(s) + (i > 0 ? 1 : 0), 0);
       const headLbl = fitText('╭─ mermaid ', Math.max(4, boxW - btnsTotalW - 1), true);
-      const ruleW = Math.max(1, boxW - textWidth(headLbl) - btnsTotalW);
+      const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headLbl) + 1 + btnsTotalW));
+      const ruleW = Math.max(1, topW - textWidth(headLbl) - btnsTotalW);
+      const headAreaW = Math.max(1, topW - btnsTotalW);
+      const botW = Math.max(2, Math.min(boxW, SHORT_BUBBLE_FRAME_W));
 
       pushRail(`${idPrefix}-mr-${bIdx}-top`);
       items.push({
@@ -1000,11 +1008,11 @@ export function renderMarkdownBlocksToItems(
         type: 'text',
         x: bodyX,
         y,
-        width: Math.max(1, boxW - btnsTotalW),
+        width: headAreaW,
         text: headLbl + '─'.repeat(ruleW),
         color: PALETTE.dim,
       });
-      let bx = bodyX + Math.max(1, boxW - btnsTotalW);
+      let bx = bodyX + headAreaW;
       items.push({
         id: `${idPrefix}-mtog-${bIdx}`,
         type: 'button',
@@ -1148,8 +1156,8 @@ export function renderMarkdownBlocksToItems(
         type: 'text',
         x: bodyX,
         y,
-        width: boxW,
-        text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
+        width: botW,
+        text: '╰' + '─'.repeat(Math.max(1, botW - 1)),
         color: PALETTE.dim,
       });
       y++;
@@ -1164,7 +1172,10 @@ export function renderMarkdownBlocksToItems(
       const btns = [toggleTxt, ...(zoomTxt ? [zoomTxt] : []), copyTxt];
       const btnsTotalW = btns.reduce((acc, s, i) => acc + textWidth(s) + (i > 0 ? 1 : 0), 0);
       const headLbl = fitText('╭─ latex ', Math.max(4, boxW - btnsTotalW - 1), true);
-      const ruleW = Math.max(1, boxW - textWidth(headLbl) - btnsTotalW);
+      const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headLbl) + 1 + btnsTotalW));
+      const ruleW = Math.max(1, topW - textWidth(headLbl) - btnsTotalW);
+      const headAreaW = Math.max(1, topW - btnsTotalW);
+      const botW = Math.max(2, Math.min(boxW, SHORT_BUBBLE_FRAME_W));
 
       pushRail(`${idPrefix}-txr-${bIdx}-top`);
       items.push({
@@ -1173,11 +1184,11 @@ export function renderMarkdownBlocksToItems(
         frameChrome: true,
         x: bodyX,
         y,
-        width: Math.max(1, boxW - btnsTotalW),
+        width: headAreaW,
         text: headLbl + '─'.repeat(ruleW),
         color: PALETTE.dim,
       });
-      let bx = bodyX + Math.max(1, boxW - btnsTotalW);
+      let bx = bodyX + headAreaW;
       items.push({
         id: `${idPrefix}-txtog-${bIdx}`,
         type: 'button',
@@ -1326,8 +1337,8 @@ export function renderMarkdownBlocksToItems(
         frameChrome: true,
         x: bodyX,
         y,
-        width: boxW,
-        text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
+        width: botW,
+        text: '╰' + '─'.repeat(Math.max(1, botW - 1)),
         color: PALETTE.dim,
       });
       y++;
@@ -1344,7 +1355,10 @@ export function renderMarkdownBlocksToItems(
       const dotsStr = total > 1 && total <= 10 ? ' ' + slides.map((_, si) => (si === curIdx ? '●' : '○')).join('') + ' ' : ' ';
       const titleBase = `╭─ карусель · ${curIdx + 1}/${total}${dotsStr}`;
       const headText = fitText(titleBase, Math.max(8, boxW - navW - 1), true);
-      const ruleW = Math.max(1, boxW - textWidth(headText) - navW);
+      const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headText) + 1 + navW));
+      const ruleW = Math.max(1, topW - textWidth(headText) - navW);
+      const headAreaW = Math.max(1, topW - navW);
+      const botW = Math.max(2, Math.min(boxW, SHORT_BUBBLE_FRAME_W));
 
       pushRail(`${idPrefix}-carr-${bIdx}-top`);
       items.push({
@@ -1352,12 +1366,12 @@ export function renderMarkdownBlocksToItems(
         type: 'text',
         x: bodyX,
         y,
-        width: Math.max(1, boxW - navW),
+        width: headAreaW,
         text: headText + '─'.repeat(ruleW),
         color: PALETTE.dim,
       });
       if (total > 1) {
-        const navX = bodyX + Math.max(1, boxW - navW);
+        const navX = bodyX + headAreaW;
         items.push(
           {
             id: `${idPrefix}-carprev-${bIdx}`,
@@ -1433,8 +1447,8 @@ export function renderMarkdownBlocksToItems(
         type: 'text',
         x: bodyX,
         y,
-        width: boxW,
-        text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
+        width: botW,
+        text: '╰' + '─'.repeat(Math.max(1, botW - 1)),
         color: PALETTE.dim,
       });
       y++;
@@ -1514,7 +1528,9 @@ export function renderMarkdownBlocksToItems(
       const aW = Math.max(8, alertW - 2);
       const labelText = fitText(st.label, Math.max(1, alertW - 5), true);
       const headW = 3 + textWidth(labelText);
-      const ruleW = Math.max(0, alertW - headW);
+      const alertTopW = Math.min(alertW, Math.max(SHORT_BUBBLE_FRAME_W, headW + 2));
+      const ruleW = Math.max(0, alertTopW - headW);
+      const alertBotW = Math.max(2, Math.min(alertW, SHORT_BUBBLE_FRAME_W));
       pushRail(`${idPrefix}-al-rh-${bIdx}`);
       items.push({
         id: `${idPrefix}-al-h-${bIdx}`,
@@ -1564,8 +1580,8 @@ export function renderMarkdownBlocksToItems(
         type: 'rich',
         x: bodyX,
         y,
-        width: alertW,
-        runs: [{ text: '╰' + '─'.repeat(Math.max(1, alertW - 1)), decoration: true, color: st.color }],
+        width: alertBotW,
+        runs: [{ text: '╰' + '─'.repeat(Math.max(1, alertBotW - 1)), decoration: true, color: st.color }],
       });
       y++;
     } else if (b.kind === 'quote') {

@@ -3,6 +3,7 @@ import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatCountdownCompact, formatElapsed, formatShortTime, formatTokensShort } from './formatters.js';
 import {
+  SHORT_BUBBLE_FRAME_W,
   chatRefLabel,
   extractExplorerLinks,
   getMarkdownBlockRenderersVersion,
@@ -728,15 +729,16 @@ export function buildMessageItems(ctx, innerW, viewH) {
         }
       }
 
-      const headerLeft = fitText(`╭─ ${headTitle} `, maxBoxW - 3, true);
-      const boxW = Math.min(maxBoxW, Math.max(textWidth(headerLeft) + 4, contentMaxW + 2, 28));
-      const topFill = Math.max(1, boxW - textWidth(headerLeft));
+      const headerLeft = fitText(`╭─ ${headTitle} `, Math.max(4, maxBoxW - 2), true);
+      const topW = Math.min(maxBoxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headerLeft) + 1));
+      const topFill = Math.max(1, topW - textWidth(headerLeft));
+      const botW = Math.max(2, Math.min(maxBoxW, SHORT_BUBBLE_FRAME_W));
       items.push({
         id: `wait-${idx}-top`,
         type: 'text',
         x: 1,
         y: y++,
-        width: boxW,
+        width: topW,
         text: headerLeft + '─'.repeat(topFill),
         color: railColor,
       });
@@ -847,8 +849,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
         type: 'text',
         x: 1,
         y,
-        width: boxW,
-        text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
+        width: botW,
+        text: '╰' + '─'.repeat(Math.max(1, botW - 1)),
         color: railColor,
       });
       applyMessageTextBg(items, msgStartItem, PALETTE.background);
@@ -1103,7 +1105,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
         ? (m.kind === 'mcp_decision' ? 'доступ к мсп' : 'вопрос')
         : `${who}${modelMetaTag}${originTag}`;
       const headerLeft = fitText(`╭─ ${headerTitle} `, maxBubbleTopW - 3, true);
-      const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
+      const bubbleLineW = isInteractionAnswer
+        ? Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 1, SHORT_BUBBLE_FRAME_W))
+        : Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
       const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
       items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: bubbleLineW, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
       y++;

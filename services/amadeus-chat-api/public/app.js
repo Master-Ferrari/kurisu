@@ -95,7 +95,7 @@ import {
   normalizeConsoleFavorites,
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
-import { parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.12';
+import { SHORT_BUBBLE_FRAME_W, parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.12';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.30';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.2';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
@@ -4666,7 +4666,10 @@ function buildMainItems() {
     const copyTxt = isCopied ? '[скопировано]' : '[копировать]';
     const copyW = textWidth(copyTxt);
     const snipBoxW = legInnerW;
-    const ruleW = Math.max(1, snipBoxW - 1 - copyW);
+    const snipTopW = Math.min(snipBoxW, Math.max(SHORT_BUBBLE_FRAME_W, 2 + copyW));
+    const ruleW = Math.max(1, snipTopW - 1 - copyW);
+    const headAreaW = Math.max(1, snipTopW - copyW);
+    const snipBotW = Math.max(2, Math.min(snipBoxW, SHORT_BUBBLE_FRAME_W));
     const doCopyLegacyRef = () => {
       copyTextToClipboard(legSnippetText);
       state.copiedCodeKey = copyKey;
@@ -4686,14 +4689,14 @@ function buildMainItems() {
         type: 'text',
         x: lx,
         y: ly,
-        width: Math.max(1, snipBoxW - copyW),
+        width: headAreaW,
         text: '╭' + '─'.repeat(ruleW),
         color: PALETTE.dim,
       },
       {
         id: 'btn-copy-legacy-ref',
         type: 'button',
-        x: lx + Math.max(1, snipBoxW - copyW),
+        x: lx + headAreaW,
         y: ly,
         text: copyTxt,
         color: PALETTE.dim,
@@ -4722,8 +4725,8 @@ function buildMainItems() {
       type: 'text',
       x: lx,
       y: ly,
-      width: snipBoxW,
-      text: '╰' + '─'.repeat(Math.max(1, snipBoxW - 1)),
+      width: snipBotW,
+      text: '╰' + '─'.repeat(Math.max(1, snipBotW - 1)),
       color: PALETTE.dim,
     });
   } else {

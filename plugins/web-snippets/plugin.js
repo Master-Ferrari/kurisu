@@ -617,10 +617,14 @@ export default function mountWebSnippets(amadeus) {
         else break;
       }
 
+      const SHORT_BUBBLE_FRAME_W = 18;
       const btnsTotalW = actionButtons.reduce((acc, b, idx) => acc + textWidth(b.text) + (idx > 0 ? 1 : 0), 0);
       const headRoom = Math.max(4, boxW - btnsTotalW - (btnsTotalW ? 1 : 0));
       const headLbl = fitText(`╭─ ${displayTitle} `, headRoom, true);
-      const ruleW = Math.max(1, boxW - textWidth(headLbl) - btnsTotalW);
+      const topFrameW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headLbl) + 1 + btnsTotalW));
+      const ruleW = Math.max(1, topFrameW - textWidth(headLbl) - btnsTotalW);
+      const headAreaW = Math.max(1, topFrameW - btnsTotalW);
+      const botFrameW = Math.max(2, Math.min(boxW, SHORT_BUBBLE_FRAME_W));
 
       emitOuterRail(`${blockKey}-rt`, y);
       items.push({
@@ -629,12 +633,12 @@ export default function mountWebSnippets(amadeus) {
         frameChrome: true,
         x: bodyX,
         y,
-        width: Math.max(1, boxW - btnsTotalW),
+        width: headAreaW,
         text: headLbl + '─'.repeat(ruleW),
         color: p.dim,
       });
 
-      let bx = bodyX + Math.max(1, boxW - btnsTotalW);
+      let bx = bodyX + headAreaW;
       for (const btn of actionButtons) {
         items.push({
           id: btn.id,
@@ -729,8 +733,8 @@ export default function mountWebSnippets(amadeus) {
         frameChrome: true,
         x: bodyX,
         y,
-        width: boxW,
-        text: '╰' + '─'.repeat(Math.max(1, boxW - 1)),
+        width: botFrameW,
+        text: '╰' + '─'.repeat(Math.max(1, botFrameW - 1)),
         color: p.dim,
       });
       y++;

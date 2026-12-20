@@ -385,6 +385,11 @@ test("web-snippets plugin manifest, document hardening, and runtime lifecycle wo
   assert.equal(iframeItem.referrerPolicy, "no-referrer");
   assert.ok(iframeItem.srcdoc.includes('<div id="app">ok</div>'));
   assert.ok(iframeItem.srcdoc.includes("default-src 'none'"));
+  const wsnpHead = after.items.find((it) => String(it.id).endsWith("-hd"));
+  const wsnpBot = after.items.find((it) => String(it.id).endsWith("-bt"));
+  assert.equal(wsnpHead?.text, "╭─ виджет · осциллятор ─");
+  assert.equal(wsnpBot?.text, "╰─────────────────");
+  assert.equal(wsnpBot?.width, 18);
 
   // Expanding opens a FrameMono modal overlay via onDraw and hides the inline iframe.
   const expandBtn = after.items.find((it) => String(it.id).endsWith("-exp"));
@@ -440,3 +445,140 @@ test("web-snippets plugin manifest, document hardening, and runtime lifecycle wo
   assert.equal(afterUnload.items.some((it) => it.type === "iframe"), false);
   assert.ok(afterUnload.items.some((it) => String(it.id).startsWith("m0-ch-")));
 });
+
+test("non-message dialog bubbles use compact 18-char top and bottom frames while preserving full body width", async (t) => {
+  const { SHORT_BUBBLE_FRAME_W } = await import("./public/modules/markdown.js?v=3.0.12");
+  assert.equal(SHORT_BUBBLE_FRAME_W, 18);
+
+  const md = [
+    "```js",
+    "const veryLongLine = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';",
+    "```",
+    "",
+    "```mermaid",
+    "graph TD; A-->B;",
+    "```",
+    "",
+    "$$a^2 + b^2 = c^2$$",
+    "",
+    "````carousel",
+    "Слайд 1",
+    "<!-- slide -->",
+    "Слайд 2",
+    "````",
+    "",
+    "> [!NOTE]",
+    "> Заметка с достаточно длинным текстом внутри",
+  ].join("\n");
+
+  const blocks = parseMessageBlocks(md);
+  const rendered = renderMarkdownBlocksToItems(blocks, { idPrefix: "s0", startY: 0, bodyX: 3, bodyW: 90 });
+  const byId = (re) => rendered.items.find((it) => re.test(String(it.id)));
+
+  // Code block: compact top bar + 18-char bottom bar, while body stays full width
+  const codeHead = byId(/^s0-ch-/);
+  const codeCopy = byId(/^s0-cp-/);
+  const codeBot = byId(/^s0-cb-/);
+  assert.equal(codeHead.text, "╭─ js ─");
+  assert.equal(codeCopy.x, codeHead.x + codeHead.width);
+  assert.equal(codeBot.text, "╰─────────────────");
+  assert.equal(codeBot.text.length, 18);
+  assert.equal(codeBot.width, 18);
+
+  // Mermaid block
+  const mmdHead = byId(/^s0-mh-/);
+  const mmdBot = byId(/^s0-mb-/);
+  assert.equal(mmdHead.text, "╭─ mermaid ─");
+  assert.equal(mmdBot.text, "╰─────────────────");
+  assert.equal(mmdBot.width, 18);
+
+  // LaTeX block
+  const mathHead = byId(/^s0-txh-/);
+  const mathBot = byId(/^s0-txb-/);
+  assert.equal(mathHead.text, "╭─ latex ─");
+  assert.equal(mathBot.text, "╰─────────────────");
+  assert.equal(mathBot.width, 18);
+
+  // Carousel block
+  const carHead = byId(/^s0-carh-/);
+  const carBot = byId(/^s0-carb-/);
+  assert.ok(carHead.text.endsWith("─") && !carHead.text.endsWith("──"), `unexpected carousel header fill: ${carHead.text}`);
+  assert.equal(carBot.text, "╰─────────────────");
+  assert.equal(carBot.width, 18);
+
+  // Alert block: exact 18-char top and bottom
+  const alHead = byId(/^s0-al-h-/);
+  const alRule = byId(/^s0-al-hr-/);
+  const alBot = byId(/^s0-al-b-/);
+  assert.equal(alHead.width + alRule.width, 18);
+  assert.equal(alBot.runs[0].text, "╰─────────────────");
+  assert.equal(alBot.width, 18);
+
+  // Wait pseudo-message and interaction answer pseudo-message in messages.js
+  const { registerHooks } = await import("node:module");
+  const hook = registerHooks({
+    resolve(spec, ctx, next) {
+      const url = spec.startsWith("/app/") ? new URL("./public/" + spec.slice(5), import.meta.url).href : spec;
+      return next(url, ctx);
+    },
+  });
+  t.after(() => hook.deregister());
+
+  const { buildMessageItems } = await import("./public/modules/messages.js");
+  const built = buildMessageItems(
+    {
+      state: {
+        activeKey: "v3:codex:wait-frame-test",
+        messages: [
+          {
+            role: "user",
+            kind: "question_answer",
+            entryId: "qa-1",
+            timestamp: Date.now(),
+            text: "ответ пользователя",
+          },
+        ],
+        queuedTurns: [],
+        pendingWaits: [
+          {
+            id: "w-1",
+            kind: "chat",
+            targets: [
+              {
+                title: "очень длинное название дочернего диалога субагента для проверки ширины",
+                ref: "amadeus://chat/v3:codex:child",
+                done: false,
+                liveStatus: "читает файлы и проверяет тесты",
+              },
+            ],
+          },
+        ],
+        me: { owner: "1", username: "okabe" },
+        messageBodyExpansion: new Map(),
+        chatSearch: { query: "" },
+        animFrame: 0,
+      },
+      activeSession: () => ({ key: "v3:codex:wait-frame-test", source: "codex" }),
+      isSelfChatActive: () => false,
+      getQueueForSession: () => [],
+      getNative: () => null,
+      draw: () => {},
+      showNotice: () => {},
+      copyCode: () => {},
+    },
+    100,
+    30
+  );
+
+  const qaTop = built.items.find((it) => it.id === "mh-0");
+  assert.equal(qaTop.text, "╭─ вопрос ────────");
+  assert.equal(qaTop.width, 18);
+
+  const waitTop = built.items.find((it) => it.id === "wait-1-top");
+  const waitBot = built.items.find((it) => it.id === "wait-1-bot");
+  assert.equal(waitTop.text, "╭─ ожидание ──────");
+  assert.equal(waitTop.width, 18);
+  assert.equal(waitBot.text, "╰─────────────────");
+  assert.equal(waitBot.width, 18);
+});
+
