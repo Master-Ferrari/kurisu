@@ -7,6 +7,32 @@ import { isValidOwner } from "./user-scope.mjs";
 
 const VALID_THINKING = new Set(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
 const VALID_ENGINE = new Set(["", "openclaw", "codex", "agy"]);
+const VALID_INTRO_CHAT_MODE = new Set(["on", "off"]);
+const VALID_INTRO_SUBCHAT_MODE = new Set(["on", "off", "copy"]);
+
+export function normalizeIntroChatMode(raw, fallback = "on") {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return VALID_INTRO_CHAT_MODE.has(s) ? s : fallback;
+}
+
+export function normalizeIntroSubchatMode(raw, fallback = "copy") {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return VALID_INTRO_SUBCHAT_MODE.has(s) ? s : fallback;
+}
+
+export function resolveProjectIntroWords(project, { isSubchat = false } = {}) {
+  if (!project || typeof project !== "object") return "";
+  const chatMode = normalizeIntroChatMode(project.introChatMode, "on");
+  const subchatMode = normalizeIntroSubchatMode(project.introSubchatMode, "copy");
+  const chatText = typeof project.introWords === "string" ? project.introWords.trim() : "";
+  const subchatText = typeof project.subchatIntroWords === "string" ? project.subchatIntroWords.trim() : "";
+  if (isSubchat) {
+    if (subchatMode === "off") return "";
+    if (subchatMode === "on") return subchatText;
+    return chatMode === "on" ? chatText : "";
+  }
+  return chatMode === "on" ? chatText : "";
+}
 
 function normalizeDefaults(raw = {}) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -91,6 +117,9 @@ export function createProjectsStore({ filePath = null } = {}) {
             name: String(p.name || "проект").trim().slice(0, 60) || "проект",
             defaults: normalizeDefaults(p.defaults),
             introWords: String(p.introWords || ""),
+            subchatIntroWords: String(p.subchatIntroWords || ""),
+            introChatMode: normalizeIntroChatMode(p.introChatMode, "on"),
+            introSubchatMode: normalizeIntroSubchatMode(p.introSubchatMode, "copy"),
             createdAt: Number(p.createdAt || Date.now()),
             updatedAt: Number(p.updatedAt || p.createdAt || Date.now()),
           });
@@ -180,6 +209,9 @@ export function createProjectsStore({ filePath = null } = {}) {
       owner: p.owner,
       name: p.name,
       introWords: p.introWords,
+      subchatIntroWords: typeof p.subchatIntroWords === "string" ? p.subchatIntroWords : "",
+      introChatMode: normalizeIntroChatMode(p.introChatMode, "on"),
+      introSubchatMode: normalizeIntroSubchatMode(p.introSubchatMode, "copy"),
       defaults: {
         nodeId: p.defaults?.nodeId || "",
         workspace: normalizeWorkspaceSpec(p.defaults?.workspace),
@@ -226,7 +258,17 @@ export function createProjectsStore({ filePath = null } = {}) {
     return partial ? format(partial) : null;
   }
 
-  function create(owner, { name = "", defaults = {}, introWords = "" } = {}) {
+  function create(
+    owner,
+    {
+      name = "",
+      defaults = {},
+      introWords = "",
+      subchatIntroWords = "",
+      introChatMode = "on",
+      introSubchatMode = "copy",
+    } = {}
+  ) {
     const ownerStr = String(owner || "");
     if (!isValidOwner(ownerStr)) throw Object.assign(new Error("Invalid owner"), { status: 400 });
     const cleanName = String(name || "").trim().slice(0, 60);
@@ -238,6 +280,9 @@ export function createProjectsStore({ filePath = null } = {}) {
       owner: ownerStr,
       name: cleanName,
       introWords: typeof introWords === "string" ? introWords.trim() : "",
+      subchatIntroWords: typeof subchatIntroWords === "string" ? subchatIntroWords.trim() : "",
+      introChatMode: normalizeIntroChatMode(introChatMode, "on"),
+      introSubchatMode: normalizeIntroSubchatMode(introSubchatMode, "copy"),
       defaults: normalizeDefaults(defaults),
       createdAt: now,
       updatedAt: now,
@@ -247,7 +292,7 @@ export function createProjectsStore({ filePath = null } = {}) {
     return format(rec);
   }
 
-  function patch(id, owner, { name, defaults, introWords } = {}) {
+  function patch(id, owner, { name, defaults, introWords, subchatIntroWords, introChatMode, introSubchatMode } = {}) {
     const rec = projects.get(String(id || ""));
     if (!rec || rec.owner !== String(owner || "")) {
       throw Object.assign(new Error("проект не найден"), { status: 404 });
@@ -258,6 +303,9 @@ export function createProjectsStore({ filePath = null } = {}) {
       rec.name = cleanName;
     }
     if (typeof introWords === "string") rec.introWords = introWords.trim();
+    if (typeof subchatIntroWords === "string") rec.subchatIntroWords = subchatIntroWords.trim();
+    if (introChatMode !== undefined) rec.introChatMode = normalizeIntroChatMode(introChatMode, rec.introChatMode || "on");
+    if (introSubchatMode !== undefined) rec.introSubchatMode = normalizeIntroSubchatMode(introSubchatMode, rec.introSubchatMode || "copy");
     if (defaults && typeof defaults === "object") {
       rec.defaults = mergeDefaults(rec.defaults, defaults);
     }

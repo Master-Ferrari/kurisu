@@ -30,34 +30,68 @@ export function getUnreadProjectSessions(sessions, projectId, isWorking = null) 
   });
 }
 
-function introFields(modal, y, width, draw, opts = {}) {
-  const {
-    height = 3,
-    labelWidth = width,
-    gap = 1,
-    onSubmit,
-  } = opts;
-  return [
-    { id: 'intro-label', type: 'text', x: 3, y, width: labelWidth, text: 'вступительные слова', color: PALETTE.muted },
-    {
-      id: 'intro-input',
-      type: 'textarea',
-      x: 3,
-      y: y + gap,
-      width,
-      height,
-      noUnderline: true,
-      enterNewline: true,
-      placeholder: 'добавить вступительные слова…',
-      label: 'вступительные слова',
-      value: modal.introWords || '',
-      onInput: (value) => {
-        modal.introWords = value;
-        draw();
-      },
-      ...(onSubmit ? { onSubmit } : {}),
+const INTRO_CHAT_MODES = [
+  { id: 'on', label: 'есть' },
+  { id: 'off', label: 'нет' },
+];
+
+const INTRO_SUBCHAT_MODES = [
+  { id: 'on', label: 'есть' },
+  { id: 'off', label: 'нет' },
+  { id: 'copy', label: 'копировать', menuLabel: 'копировать как у чатов' },
+];
+
+function normIntroChatMode(raw) {
+  return raw === 'off' ? 'off' : 'on';
+}
+
+function normIntroSubchatMode(raw) {
+  return raw === 'on' || raw === 'off' || raw === 'copy' ? raw : 'copy';
+}
+
+function introSummaryText(src) {
+  const chatMode = normIntroChatMode(src?.introChatMode);
+  const subchatMode = normIntroSubchatMode(src?.introSubchatMode);
+  const chatLabel = chatMode === 'on' ? (String(src?.introWords || '').trim() ? 'есть' : 'пусто') : 'нет';
+  const subLabel =
+    subchatMode === 'off'
+      ? 'нет'
+      : subchatMode === 'copy'
+        ? 'копировать'
+        : String(src?.subchatIntroWords || '').trim()
+          ? 'есть'
+          : 'пусто';
+  return `чаты: ${chatLabel} · подчаты: ${subLabel}`;
+}
+
+function openProjectIntroModal(state, draw, frame, { proj = null, forProjectCreate = null } = {}) {
+  const src = forProjectCreate || proj || {};
+  const introChatMode = normIntroChatMode(src.introChatMode);
+  const introSubchatMode = normIntroSubchatMode(src.introSubchatMode);
+  const introWords = String(src.introWords || '');
+  const subchatIntroWords = String(src.subchatIntroWords || '');
+  state.modal = {
+    kind: 'project-intro',
+    projectId: proj?.id || '',
+    projectName: proj?.name || '',
+    forProjectCreate: forProjectCreate || null,
+    introChatMode,
+    introSubchatMode,
+    introWords,
+    subchatIntroWords,
+    initial: {
+      introChatMode,
+      introSubchatMode,
+      introWords,
+      subchatIntroWords,
     },
-  ];
+    busy: false,
+  };
+  draw();
+  setTimeout(() => {
+    if (introChatMode === 'on') frame.focus('pi-chat-input');
+    else if (introSubchatMode === 'on') frame.focus('pi-subchat-input');
+  }, 0);
 }
 
 function modalFooterPair(w, h, cancel, ok, dotId = 'm-act-dot') {
@@ -418,65 +452,41 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
   if (m.kind === 'project-menu') {
     const proj = (state.projects || []).find((p) => p.id === m.projectId);
     if (!proj) return null;
-    m.introWords ??= proj.introWords || '';
-    const isIntroDirty = m.introWords !== (proj.introWords || '');
-    const saveIntro = async () => {
-      if (m.busy || m.introWords === (proj.introWords || '')) return;
-      const text = m.introWords;
-      m.busy = true;
-      draw();
-      const saved = await saveProjectSettings(proj.id, { introWords: text });
-      if (saved && m.introWords === text) m.introWords = text.trim();
-      m.busy = false;
-      draw();
-    };
     const allInProjCount = (state.sessions || []).filter((s) => s.projectId === proj.id).length;
     const unreadSessions = getUnreadProjectSessions(state.sessions, proj.id, isSessionWorking);
     const w = Math.min(state.cols - 4, 68);
-    const innerW = Math.max(12, w - 6);
 
     const renTxt = '[переименовать]';
     const defTxt = '[настроить стандартный чат]';
-    const saveTxt = '[сохранить]';
+    const introTxt = '[вступительное слово]';
     const readTxt = '[прочесть]';
     const disTxt = '[расформировать]';
     const delTxt = '[удалить вместе с чатами]';
 
-    const topInline = textWidth(renTxt) + 2 + textWidth(defTxt) <= innerW;
-    const saveInline = textWidth('вступительные слова') + 2 + textWidth(saveTxt) <= innerW;
-
-    const botTexts = [readTxt, disTxt, delTxt];
-    const botPos = [];
-    let bx = 3;
-    let brow = 0;
-    for (const txt of botTexts) {
-      const bw = textWidth(txt);
-      if (bx > 3 && bx + bw > w - 3) {
-        brow += 1;
-        bx = 3;
+    const layoutRowButtons = (texts) => {
+      const pos = [];
+      let bx = 3;
+      let brow = 0;
+      for (const txt of texts) {
+        const bw = textWidth(txt);
+        if (bx > 3 && bx + bw > w - 3) {
+          brow += 1;
+          bx = 3;
+        }
+        pos.push({ x: bx, row: brow });
+        bx += bw + 2;
       }
-      botPos.push({ x: bx, row: brow });
-      bx += bw + 2;
-    }
+      return { pos, rows: brow + 1 };
+    };
 
-    const topRows = topInline ? 1 : 2;
-    const div1 = 1 + topRows;
-    const introHeaderY = div1 + 1;
-    const introGap = 1;
-    const introInputY = introHeaderY + introGap;
-    const saveExtra = saveInline ? 0 : 1;
-    const botRows = brow + 1;
-    const fixedH = introInputY + saveExtra + botRows + 2;
-    const introH = Math.max(4, Math.min(10, state.rows - 4 - fixedH));
-    const div2 = introInputY + introH + saveExtra;
-    const botY = div2 + 1;
-    const h = div2 + botRows + 2;
+    const topLayout = layoutRowButtons([renTxt, defTxt, introTxt]);
+    const botLayout = layoutRowButtons([readTxt, disTxt, delTxt]);
+
+    const div1 = 1 + topLayout.rows;
+    const botY = div1 + 1;
+    const h = div1 + botLayout.rows + 2;
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
-
-    const saveX = saveInline ? w - 3 - textWidth(saveTxt) : 3;
-    const saveY = saveInline ? introHeaderY : introInputY + introH;
-    const introLabelW = saveInline ? Math.max(8, saveX - 5) : innerW;
 
     return {
       id: 'modal-overlay',
@@ -500,14 +510,14 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           height: h,
           title: fitText(`проект · ${proj.name}`, w - 10, true),
           color: PALETTE.muted,
-          dividers: [div1, div2],
+          dividers: [div1],
         },
         modalCloseBtn('pm-close', w),
         {
           id: 'pm-ren',
           type: 'button',
-          x: 3,
-          y: 1,
+          x: topLayout.pos[0].x,
+          y: 1 + topLayout.pos[0].row,
           text: renTxt,
           onActivate: () => {
             state.modal = { kind: 'project-rename', projectId: proj.id, name: proj.name || '' };
@@ -518,8 +528,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
         {
           id: 'pm-def',
           type: 'button',
-          x: topInline ? 3 + textWidth(renTxt) + 2 : 3,
-          y: topInline ? 1 : 2,
+          x: topLayout.pos[1].x,
+          y: 1 + topLayout.pos[1].row,
           text: defTxt,
           onActivate: () => {
             refreshNodes?.().catch(() => {});
@@ -541,51 +551,34 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
             draw();
           },
         },
-        ...introFields(m, introHeaderY, innerW, draw, {
-          height: introH,
-          labelWidth: introLabelW,
-          gap: introGap,
-          onSubmit: saveIntro,
-        }),
         {
-          id: 'pm-save-intro',
+          id: 'pm-intro',
           type: 'button',
-          x: saveX,
-          y: saveY,
-          text: saveTxt,
-          disabled: m.busy || !isIntroDirty,
-          onActivate: saveIntro,
+          x: topLayout.pos[2].x,
+          y: 1 + topLayout.pos[2].row,
+          text: introTxt,
+          label: 'настроить вступительное слово проекта',
+          onActivate: () => openProjectIntroModal(state, draw, frame, { proj }),
         },
         {
           id: 'pm-read',
           type: 'button',
-          x: botPos[0].x,
-          y: botY + botPos[0].row,
+          x: botLayout.pos[0].x,
+          y: botY + botLayout.pos[0].row,
           text: readTxt,
           disabled: m.busy || !unreadSessions.length,
           onActivate: async () => {
             if (m.busy || !unreadSessions.length || typeof markProjectRead !== 'function') return;
-            if (!isIntroDirty) {
-              state.modal = null;
-              draw();
-              await markProjectRead(proj.id);
-              return;
-            }
-            m.busy = true;
+            state.modal = null;
             draw();
-            try {
-              await markProjectRead(proj.id);
-            } finally {
-              m.busy = false;
-              draw();
-            }
+            await markProjectRead(proj.id);
           },
         },
         {
           id: 'pm-dis',
           type: 'button',
-          x: botPos[1].x,
-          y: botY + botPos[1].row,
+          x: botLayout.pos[1].x,
+          y: botY + botLayout.pos[1].row,
           text: disTxt,
           onActivate: async () => {
             state.modal = null;
@@ -596,8 +589,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
         {
           id: 'pm-del',
           type: 'button',
-          x: botPos[2].x,
-          y: botY + botPos[2].row,
+          x: botLayout.pos[2].x,
+          y: botY + botLayout.pos[2].row,
           text: delTxt,
           intent: 'danger',
           onActivate: () => {
@@ -611,6 +604,431 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           },
         },
       ],
+    };
+  }
+
+  // 0b. Project intro words modal (separate prompt settings for chats & subchats)
+  if (m.kind === 'project-intro') {
+    const isForCreate = Boolean(m.forProjectCreate);
+    const proj = isForCreate ? null : (state.projects || []).find((p) => p.id === m.projectId);
+    if (!isForCreate && !proj) return null;
+
+    const chatMode = normIntroChatMode(m.introChatMode);
+    const subchatMode = normIntroSubchatMode(m.introSubchatMode);
+    const hasChatField = chatMode === 'on';
+    const hasSubchatField = subchatMode === 'on';
+    const twoFields = hasChatField && hasSubchatField;
+    const noFields = !hasChatField && !hasSubchatField;
+
+    const w = twoFields
+      ? Math.max(36, Math.min(state.cols - 4, 108))
+      : Math.max(36, Math.min(state.cols - 4, 76));
+    const innerW = Math.max(16, w - 4);
+    const splitHoriz = twoFields && w >= 58;
+    const splitVert = twoFields && !splitHoriz;
+
+    const chatOpt = INTRO_CHAT_MODES.find((o) => o.id === chatMode) || INTRO_CHAT_MODES[0];
+    const subOpt = INTRO_SUBCHAT_MODES.find((o) => o.id === subchatMode) || INTRO_SUBCHAT_MODES[2];
+    const chatBtnTxt = `[чаты: ${chatOpt.label}]`;
+    const subBtnTxt = `[подчаты: ${subOpt.label}]`;
+    const topInline = textWidth(chatBtnTxt) + 2 + textWidth(subBtnTxt) <= innerW;
+    const chatBtnX = 2;
+    const chatBtnY = 1;
+    const subBtnX = topInline ? 2 + textWidth(chatBtnTxt) + 2 : 2;
+    const subBtnY = topInline ? 1 : 2;
+    const topDivY = topInline ? 2 : 3;
+    const bodyY = topDivY + 1;
+
+    const emptyNotice =
+      subchatMode === 'copy'
+        ? 'у чатов вступительное слово отключено — подчаты копируют настройку чатов, поэтому промпт не отправляется.'
+        : 'вступительное слово отключено для чатов и подчатов.';
+    const emptyLines = noFields ? wrapWords(emptyNotice, Math.max(12, w - 6)) : [];
+
+    const h = noFields
+      ? Math.max(8, topDivY + emptyLines.length + 4)
+      : splitVert
+        ? Math.max(18, Math.min(state.rows - 4, 30))
+        : splitHoriz
+          ? Math.max(16, Math.min(state.rows - 4, 26))
+          : Math.max(14, Math.min(state.rows - 4, 24));
+    const x = Math.floor((state.cols - w) / 2);
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
+
+    const init = m.initial || {
+      introChatMode: 'on',
+      introSubchatMode: 'copy',
+      introWords: '',
+      subchatIntroWords: '',
+    };
+    const isChanged =
+      chatMode !== normIntroChatMode(init.introChatMode) ||
+      subchatMode !== normIntroSubchatMode(init.introSubchatMode) ||
+      String(m.introWords || '') !== String(init.introWords || '') ||
+      String(m.subchatIntroWords || '') !== String(init.subchatIntroWords || '');
+
+    const dismiss = () => {
+      if (m.busy) return;
+      state.modal = isForCreate ? m.forProjectCreate : null;
+      draw();
+    };
+
+    const save = async () => {
+      if (m.busy) return;
+      if (isForCreate) {
+        m.forProjectCreate.introChatMode = chatMode;
+        m.forProjectCreate.introSubchatMode = subchatMode;
+        m.forProjectCreate.introWords = String(m.introWords || '');
+        m.forProjectCreate.subchatIntroWords = String(m.subchatIntroWords || '');
+        state.modal = m.forProjectCreate;
+        draw();
+        return;
+      }
+      if (!isChanged) return;
+      m.busy = true;
+      draw();
+      const saved = await saveProjectSettings(proj.id, {
+        introChatMode: chatMode,
+        introSubchatMode: subchatMode,
+        introWords: String(m.introWords || ''),
+        subchatIntroWords: String(m.subchatIntroWords || ''),
+      });
+      if (state.modal === m) {
+        m.busy = false;
+        if (saved) state.modal = null;
+        draw();
+      }
+    };
+
+    const footerPair = modalFooterPair(
+      w,
+      h,
+      { id: 'pi-cancel', text: '[отмена]', disabled: Boolean(m.busy), label: 'отмена', onActivate: dismiss },
+      {
+        id: 'pi-save',
+        text: isForCreate ? '[применить]' : m.busy ? '[сохранение…]' : '[сохранить]',
+        intent: 'success',
+        disabled: Boolean(m.busy) || (!isForCreate && !isChanged),
+        label: isForCreate ? 'применить вступительное слово' : 'сохранить вступительное слово',
+        onActivate: save,
+      },
+      'pi-act-dot'
+    );
+    const cancelX = footerPair[0]?.x ?? w;
+
+    const dividers = [topDivY];
+    let midDivY = 0;
+    let topInputH = 0;
+    let botLabelY = 0;
+    let botInputY = 0;
+    let botInputH = 0;
+    if (splitVert) {
+      const avail = Math.max(6, h - 1 - bodyY);
+      const rem = Math.max(2, avail - 3);
+      topInputH = Math.max(1, Math.floor(rem / 2));
+      midDivY = bodyY + 1 + topInputH;
+      botLabelY = midDivY + 1;
+      botInputY = botLabelY + 1;
+      botInputH = Math.max(1, h - 1 - botInputY);
+      dividers.push(midDivY);
+    }
+
+    const titleText = isForCreate
+      ? 'вступительное слово · новый проект'
+      : `вступительное слово · ${proj.name}`;
+
+    const items = [
+      {
+        id: 'pi-box',
+        type: 'box',
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+        title: fitText(titleText, Math.max(10, w - 10), true),
+        color: PALETTE.muted,
+        dividers,
+      },
+      { ...modalCloseBtn('pi-close', w, dismiss), disabled: Boolean(m.busy) },
+      {
+        id: 'pi-chat-mode',
+        type: 'menu',
+        compact: true,
+        x: chatBtnX,
+        y: chatBtnY,
+        width: textWidth(chatBtnTxt),
+        text: chatBtnTxt,
+        label: 'вступительное слово для чатов',
+        disabled: Boolean(m.busy),
+        options: INTRO_CHAT_MODES.map((opt) => ({
+          text: (opt.id === chatMode ? '● ' : '  ') + opt.label,
+          onActivate: () => {
+            m.introChatMode = opt.id;
+            draw();
+          },
+        })),
+      },
+      {
+        id: 'pi-subchat-mode',
+        type: 'menu',
+        compact: true,
+        x: subBtnX,
+        y: subBtnY,
+        width: textWidth(subBtnTxt),
+        text: subBtnTxt,
+        label: 'вступительное слово для подчатов',
+        disabled: Boolean(m.busy),
+        options: INTRO_SUBCHAT_MODES.map((opt) => ({
+          text: (opt.id === subchatMode ? '● ' : '  ') + (opt.menuLabel || opt.label),
+          onActivate: () => {
+            m.introSubchatMode = opt.id;
+            draw();
+          },
+        })),
+      },
+    ];
+
+    if (splitHoriz) {
+      const sepX = Math.floor(w / 2);
+      const leftX = 2;
+      const leftW = Math.max(12, sepX - 3);
+      const rightX = sepX + 2;
+      const rightW = Math.max(12, w - 2 - rightX);
+      const inputY = bodyY + 1;
+      const inputH = Math.max(2, h - 1 - inputY);
+
+      items.push({
+        id: 'pi-vsep-top',
+        type: 'text',
+        x: sepX,
+        y: topDivY,
+        width: 1,
+        text: '┬',
+        color: PALETTE.muted,
+        bg: PALETTE.background,
+      });
+      for (let sy = bodyY; sy < h - 1; sy++) {
+        items.push({
+          id: `pi-vsep-${sy}`,
+          type: 'text',
+          x: sepX,
+          y: sy,
+          width: 1,
+          text: '│',
+          color: PALETTE.muted,
+        });
+      }
+      if (sepX < cancelX - 1) {
+        items.push({
+          id: 'pi-vsep-bot',
+          type: 'text',
+          x: sepX,
+          y: h - 1,
+          width: 1,
+          text: '┴',
+          color: PALETTE.muted,
+          bg: PALETTE.background,
+        });
+      }
+
+      items.push(
+        {
+          id: 'pi-chat-lbl',
+          type: 'text',
+          x: leftX,
+          y: bodyY,
+          width: leftW,
+          text: fitText('для чатов', leftW, true),
+          color: PALETTE.muted,
+        },
+        {
+          id: 'pi-chat-input',
+          type: 'textarea',
+          x: leftX,
+          y: inputY,
+          width: leftW,
+          height: inputH,
+          noUnderline: true,
+          enterNewline: true,
+          placeholder: 'добавить вступительное слово для чатов…',
+          label: 'вступительное слово для чатов',
+          value: m.introWords || '',
+          onInput: (value) => {
+            m.introWords = value;
+            draw();
+          },
+        },
+        {
+          id: 'pi-subchat-lbl',
+          type: 'text',
+          x: rightX,
+          y: bodyY,
+          width: rightW,
+          text: fitText('для подчатов', rightW, true),
+          color: PALETTE.muted,
+        },
+        {
+          id: 'pi-subchat-input',
+          type: 'textarea',
+          x: rightX,
+          y: inputY,
+          width: rightW,
+          height: inputH,
+          noUnderline: true,
+          enterNewline: true,
+          placeholder: 'добавить вступительное слово для подчатов…',
+          label: 'вступительное слово для подчатов',
+          value: m.subchatIntroWords || '',
+          onInput: (value) => {
+            m.subchatIntroWords = value;
+            draw();
+          },
+        }
+      );
+    } else if (splitVert) {
+      items.push(
+        {
+          id: 'pi-chat-lbl',
+          type: 'text',
+          x: 2,
+          y: bodyY,
+          width: innerW,
+          text: fitText('для чатов', innerW, true),
+          color: PALETTE.muted,
+        },
+        {
+          id: 'pi-chat-input',
+          type: 'textarea',
+          x: 2,
+          y: bodyY + 1,
+          width: innerW,
+          height: topInputH,
+          noUnderline: true,
+          enterNewline: true,
+          placeholder: 'добавить вступительное слово для чатов…',
+          label: 'вступительное слово для чатов',
+          value: m.introWords || '',
+          onInput: (value) => {
+            m.introWords = value;
+            draw();
+          },
+        },
+        {
+          id: 'pi-subchat-lbl',
+          type: 'text',
+          x: 2,
+          y: botLabelY,
+          width: innerW,
+          text: fitText('для подчатов', innerW, true),
+          color: PALETTE.muted,
+        },
+        {
+          id: 'pi-subchat-input',
+          type: 'textarea',
+          x: 2,
+          y: botInputY,
+          width: innerW,
+          height: botInputH,
+          noUnderline: true,
+          enterNewline: true,
+          placeholder: 'добавить вступительное слово для подчатов…',
+          label: 'вступительное слово для подчатов',
+          value: m.subchatIntroWords || '',
+          onInput: (value) => {
+            m.subchatIntroWords = value;
+            draw();
+          },
+        }
+      );
+    } else if (hasChatField) {
+      const inputY = bodyY + 1;
+      const inputH = Math.max(2, h - 1 - inputY);
+      const lbl = subchatMode === 'copy' ? 'для чатов и подчатов' : 'для чатов';
+      items.push(
+        {
+          id: 'pi-chat-lbl',
+          type: 'text',
+          x: 2,
+          y: bodyY,
+          width: innerW,
+          text: fitText(lbl, innerW, true),
+          color: PALETTE.muted,
+        },
+        {
+          id: 'pi-chat-input',
+          type: 'textarea',
+          x: 2,
+          y: inputY,
+          width: innerW,
+          height: inputH,
+          noUnderline: true,
+          enterNewline: true,
+          placeholder: 'добавить вступительное слово для чатов…',
+          label: 'вступительное слово для чатов',
+          value: m.introWords || '',
+          onInput: (value) => {
+            m.introWords = value;
+            draw();
+          },
+        }
+      );
+    } else if (hasSubchatField) {
+      const inputY = bodyY + 1;
+      const inputH = Math.max(2, h - 1 - inputY);
+      items.push(
+        {
+          id: 'pi-subchat-lbl',
+          type: 'text',
+          x: 2,
+          y: bodyY,
+          width: innerW,
+          text: fitText('для подчатов', innerW, true),
+          color: PALETTE.muted,
+        },
+        {
+          id: 'pi-subchat-input',
+          type: 'textarea',
+          x: 2,
+          y: inputY,
+          width: innerW,
+          height: inputH,
+          noUnderline: true,
+          enterNewline: true,
+          placeholder: 'добавить вступительное слово для подчатов…',
+          label: 'вступительное слово для подчатов',
+          value: m.subchatIntroWords || '',
+          onInput: (value) => {
+            m.subchatIntroWords = value;
+            draw();
+          },
+        }
+      );
+    } else {
+      emptyLines.forEach((line, idx) => {
+        items.push({
+          id: `pi-empty-${idx}`,
+          type: 'text',
+          x: 3,
+          y: bodyY + 1 + idx,
+          width: Math.max(12, w - 6),
+          text: line,
+          color: PALETTE.dim,
+        });
+      });
+    }
+
+    items.push(...footerPair);
+
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'вступительное слово проекта',
+      onDismiss: dismiss,
+      items,
     };
   }
 
@@ -653,26 +1071,38 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
       }
       m.busy = true;
       draw();
-      await createCustomProject(name, {
-        nodeId,
-        workspace: m.workspace || { mode: 'none' },
-        mcps: cloneMcpList(m.mcps),
-        engine,
-        model: effectiveModel,
-        thinkingLevel: curThink,
-        mirrorTelegram: curMirrorTg,
-        readIntroWords,
-        readOnly: curPerm.readOnly,
-        autoApprove: curPerm.autoApprove,
-      }, m.introWords || '');
+      await createCustomProject(
+        name,
+        {
+          nodeId,
+          workspace: m.workspace || { mode: 'none' },
+          mcps: cloneMcpList(m.mcps),
+          engine,
+          model: effectiveModel,
+          thinkingLevel: curThink,
+          mirrorTelegram: curMirrorTg,
+          readIntroWords,
+          readOnly: curPerm.readOnly,
+          autoApprove: curPerm.autoApprove,
+        },
+        m.introWords || '',
+        {
+          subchatIntroWords: m.subchatIntroWords || '',
+          introChatMode: normIntroChatMode(m.introChatMode),
+          introSubchatMode: normIntroSubchatMode(m.introSubchatMode),
+        }
+      );
       state.modal = null;
       draw();
     };
 
     const introDividerY = defaultsSec.endY + 1;
     const introY = introDividerY + 1;
-    const introH = Math.max(2, Math.min(5, state.rows - 4 - (introY + 2)));
-    const totalH = introY + 1 + introH + 1;
+    const introBtnTxt = '[вступительное слово]';
+    const introInfo = introSummaryText(m);
+    const fieldW = w - 6;
+    const introInfoInline = textWidth(introBtnTxt) + 2 + textWidth(introInfo) <= fieldW;
+    const totalH = introY + (introInfoInline ? 2 : 3);
     const y = Math.max(1, Math.floor((state.rows - totalH) / 2));
     const createText = m.busy ? '[создание…]' : '[создать]';
     const dismissCreate = () => {
@@ -703,13 +1133,13 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           dividers: [nameDividerY, defaultsSec.modelDividerY, introDividerY],
         },
         { ...modalCloseBtn('pc-close', w, dismissCreate), disabled: Boolean(m.busy) },
-        { id: 'pc-lbl', type: 'text', x: 3, y: lblY, width: w - 6, text: 'название проекта:', color: PALETTE.muted },
+        { id: 'pc-lbl', type: 'text', x: 3, y: lblY, width: fieldW, text: 'название проекта:', color: PALETTE.muted },
         {
           id: 'pc-input',
           type: 'input',
           x: 3,
           y: inputY,
-          width: w - 6,
+          width: fieldW,
           value: m.name || '',
           label: 'название проекта',
           maxLength: 60,
@@ -719,7 +1149,25 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           onSubmit: submit,
         },
         ...defaultsSec.items,
-        ...introFields(m, introY, w - 6, draw, { height: introH }),
+        {
+          id: 'pc-intro-btn',
+          type: 'button',
+          x: 3,
+          y: introY,
+          text: introBtnTxt,
+          label: 'настроить вступительное слово проекта',
+          disabled: Boolean(m.busy),
+          onActivate: () => openProjectIntroModal(state, draw, frame, { forProjectCreate: m }),
+        },
+        {
+          id: 'pc-intro-summary',
+          type: 'text',
+          x: introInfoInline ? 3 + textWidth(introBtnTxt) + 2 : 3,
+          y: introInfoInline ? introY : introY + 1,
+          width: introInfoInline ? Math.max(8, fieldW - textWidth(introBtnTxt) - 2) : fieldW,
+          text: fitText(introInfo, introInfoInline ? Math.max(8, fieldW - textWidth(introBtnTxt) - 2) : fieldW, true),
+          color: PALETTE.dim,
+        },
         ...modalFooterPair(
           w,
           totalH,

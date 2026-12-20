@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { createQueuedTurns } from "./queued-turns.mjs";
 import { createChatWaits } from "./chat-waits.mjs";
+import { resolveProjectIntroWords } from "./projects.mjs";
 import { countSpecialToolCalls } from "./user-limits.mjs";
 import { mergeDiffEntries } from "./diff-utils.mjs";
 import {
@@ -948,7 +949,9 @@ export function createChatOrchestrator(opts) {
         await refreshTurnWorkspace(false);
         let introWords = "";
         if (!compact && session.readIntroWords && session.projectId && db.beginProjectVisit(session.key, session.projectId)) {
-          introWords = opts.projectsStore.getForOwner(session.projectId, ownerStr)?.introWords || "";
+          const project = opts.projectsStore.getForOwner(session.projectId, ownerStr);
+          const isSubchat = Boolean(db.getSessionBranch?.(ownerStr, session.key)?.parentKey);
+          introWords = resolveProjectIntroWords(project, { isSubchat });
         }
         let lastPromptContext = db.getPromptContext(session.key);
         const mergedTools = [];

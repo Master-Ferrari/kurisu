@@ -38,37 +38,29 @@ test("project-menu removes extra vertical blank rows and wraps cleanly", async (
       assert.ok(overlay, `overlay should build for ${cols}x${rows}`);
       const byId = (id) => overlay.items.find((i) => i.id === id);
       const box = byId("pm-box");
-      const [div1, div2] = box.dividers;
+      assert.equal(box.dividers.length, 1, `single divider at ${cols}x${rows}`);
+      const [div1] = box.dividers;
 
       const ren = byId("pm-ren");
       const def = byId("pm-def");
-      const introLbl = byId("intro-label");
-      const introInput = byId("intro-input");
-      const saveBtn = byId("pm-save-intro");
+      const introBtn = byId("pm-intro");
       const readBtn = byId("pm-read");
       const disBtn = byId("pm-dis");
       const delBtn = byId("pm-del");
 
       // Top section: no blank row above, no blank row between wrapped rows, no blank row before div1
       assert.equal(ren.y, 1, `ren.y at ${cols}x${rows}`);
-      assert.ok(def.y === 1 || def.y === 2, `def.y=${def.y} at ${cols}x${rows}`);
-      assert.equal(div1, def.y + 1, `div1 right after top buttons at ${cols}x${rows}`);
-
-      // Intro section: label right after div1, textarea right after label, div2 right after textarea/save
-      assert.equal(introLbl.y, div1 + 1);
-      assert.equal(introInput.y, introLbl.y + 1);
-      const saveInline = saveBtn.y === introLbl.y;
-      if (saveInline) {
-        assert.equal(div2, introInput.y + introInput.height);
-      } else {
-        assert.equal(saveBtn.y, introInput.y + introInput.height);
-        assert.equal(div2, saveBtn.y + 1);
+      assert.equal(introBtn.text, "[вступительное слово]");
+      const topYs = [...new Set([ren.y, def.y, introBtn.y])].sort((a, b) => a - b);
+      for (let i = 1; i < topYs.length; i++) {
+        assert.equal(topYs[i] - topYs[i - 1], 1, `no blank row between top rows at ${cols}x${rows}`);
       }
+      assert.equal(div1, Math.max(...topYs) + 1, `div1 right after top buttons at ${cols}x${rows}`);
 
-      // Bottom section: starts right after div2, step=1 when wrapped, bottom border right after last row
+      // Bottom section: starts right after div1, step=1 when wrapped, bottom border right after last row
       const bots = [readBtn, disBtn, delBtn];
       assert.equal(readBtn.text, "[прочесть]");
-      assert.equal(readBtn.y, div2 + 1);
+      assert.equal(readBtn.y, div1 + 1);
       const botYs = [...new Set(bots.map((b) => b.y))].sort((a, b) => a - b);
       for (let i = 1; i < botYs.length; i++) {
         assert.equal(botYs[i] - botYs[i - 1], 1, `no blank row between bottom rows at ${cols}x${rows}`);
@@ -151,29 +143,6 @@ test("getUnreadProjectSessions and (прочесть) button behavior", async (t
   await readBtn.onActivate();
   assert.deepEqual(calls, ["p1"]);
   assert.equal(stateClean.modal, null);
-
-  // Keeps modal open when intro words have unsaved edits
-  const stateDirty = {
-    cols: 100,
-    rows: 40,
-    projects: [{ id: "p1", name: "DEMO", introWords: "abc" }],
-    sessions: [{ key: "s1", projectId: "p1", unread: true, lastTurnStatus: "complete" }],
-    modal: { kind: "project-menu", projectId: "p1", introWords: "abc edited" },
-  };
-  const dirtyOverlay = buildModalOverlay({
-    state: stateDirty,
-    draw() {},
-    isSessionWorking: () => false,
-    markProjectRead: async (pid) => {
-      calls.push(pid);
-      stateDirty.sessions[0].unread = false;
-      return 1;
-    },
-  });
-  await dirtyOverlay.items.find((i) => i.id === "pm-read").onActivate();
-  assert.deepEqual(calls, ["p1", "p1"]);
-  assert.ok(stateDirty.modal, "modal stays open to preserve unsaved introWords");
-  assert.equal(stateDirty.modal.busy, false);
 });
 
 test("project-defaults and project-create match new-dialog grid and support nodeId + readIntroWords", async (t) => {
@@ -322,7 +291,7 @@ test("project-defaults and project-create match new-dialog grid and support node
   pcOverlay.items.find((i) => i.id === "pc-node").options[1].onActivate();
   pcOverlay.items.find((i) => i.id === "pc-intro").onActivate();
   const pcOverlay2 = buildModalOverlay(pcCtx);
-  assert.ok(pcOverlay2.items.find((i) => i.id === "intro-input").y > pcOverlay2.items.find((i) => i.id === "pc-box").dividers[2]);
+  assert.ok(pcOverlay2.items.find((i) => i.id === "pc-intro-btn").y > pcOverlay2.items.find((i) => i.id === "pc-box").dividers[2]);
   await pcOverlay2.items.find((i) => i.id === "pc-ok").onActivate();
   assert.equal(createdProjects.length, 1);
   assert.equal(createdProjects[0][0], "LAB");
@@ -330,6 +299,211 @@ test("project-defaults and project-create match new-dialog grid and support node
   assert.equal(createdProjects[0][1].engine, "agy");
   assert.equal(createdProjects[0][1].readIntroWords, false);
   assert.equal(createdProjects[0][2], "hi");
+  assert.deepEqual(createdProjects[0][3], {
+    subchatIntroWords: "",
+    introChatMode: "on",
+    introSubchatMode: "copy",
+  });
+});
+
+test("project-intro modal supports chat/subchat modes, split layout, saving and project-create return", async (t) => {
+  const hook = registerHooks({
+    resolve(spec, ctx, next) {
+      const url = spec.startsWith("/app/")
+        ? new URL("./public/" + spec.slice(5), import.meta.url).href
+        : spec;
+      return next(url, ctx);
+    },
+  });
+  t.after(() => hook.deregister());
+
+  const { buildModalOverlay } = await import("./public/modules/modals.js");
+
+  // Open project-intro from project-menu
+  const saved = [];
+  const state = {
+    cols: 120,
+    rows: 40,
+    projects: [
+      {
+        id: "p1",
+        name: "AMADEUS",
+        introWords: "chat intro",
+        subchatIntroWords: "sub intro",
+        introChatMode: "on",
+        introSubchatMode: "copy",
+      },
+    ],
+    sessions: [],
+    modal: { kind: "project-menu", projectId: "p1" },
+  };
+  const ctx = {
+    state,
+    frame: { focus() {} },
+    draw() {},
+    saveProjectSettings: async (id, patch) => {
+      saved.push([id, patch]);
+      Object.assign(state.projects[0], patch);
+      return true;
+    },
+  };
+
+  const menuOverlay = buildModalOverlay(ctx);
+  menuOverlay.items.find((i) => i.id === "pm-intro").onActivate();
+  assert.equal(state.modal.kind, "project-intro");
+
+  // Default: chat=on, subchat=copy -> 1 textarea (pi-chat-input), save disabled initially
+  let ov = buildModalOverlay(ctx);
+  let byId = (id) => ov.items.find((i) => i.id === id);
+  assert.equal(byId("pi-chat-mode").text, "[чаты: есть]");
+  assert.equal(byId("pi-subchat-mode").text, "[подчаты: копировать]");
+  assert.equal(byId("pi-chat-mode").options.length, 2);
+  assert.equal(byId("pi-subchat-mode").options.length, 3);
+  assert.ok(byId("pi-chat-input"));
+  assert.equal(byId("pi-subchat-input"), undefined);
+  assert.equal(byId("pi-save").disabled, true);
+
+  // Switch subchat to "есть" -> 2 textareas split side-by-side on wide screen
+  byId("pi-subchat-mode").options[0].onActivate();
+  ov = buildModalOverlay(ctx);
+  byId = (id) => ov.items.find((i) => i.id === id);
+  assert.equal(byId("pi-subchat-mode").text, "[подчаты: есть]");
+  const chatIn = byId("pi-chat-input");
+  const subIn = byId("pi-subchat-input");
+  const vsep = byId("pi-vsep-top");
+  assert.ok(chatIn && subIn && vsep, "both inputs and vertical divider rendered");
+  assert.equal(chatIn.y, subIn.y, "side-by-side inputs share top row");
+  assert.ok(chatIn.x + chatIn.width < vsep.x && vsep.x < subIn.x, "inputs sit on opposite sides of vertical divider");
+  assert.equal(byId("pi-save").disabled, false);
+
+  // On narrow screen (< 58 cols), two fields split vertically with horizontal divider
+  state.cols = 46;
+  ov = buildModalOverlay(ctx);
+  byId = (id) => ov.items.find((i) => i.id === id);
+  assert.equal(byId("pi-box").dividers.length, 2, "vertical split uses horizontal mid divider");
+  assert.ok(byId("pi-chat-input").y < byId("pi-box").dividers[1]);
+  assert.ok(byId("pi-subchat-input").y > byId("pi-box").dividers[1]);
+
+  // Edit subchat text and save
+  state.cols = 120;
+  ov = buildModalOverlay(ctx);
+  byId = (id) => ov.items.find((i) => i.id === id);
+  byId("pi-subchat-input").onInput("new subchat intro");
+  await buildModalOverlay(ctx).items.find((i) => i.id === "pi-save").onActivate();
+  assert.equal(saved.length, 1);
+  assert.deepEqual(saved[0], [
+    "p1",
+    {
+      introChatMode: "on",
+      introSubchatMode: "on",
+      introWords: "chat intro",
+      subchatIntroWords: "new subchat intro",
+    },
+  ]);
+  assert.equal(state.modal, null);
+
+  // chat=off, subchat=on -> only subchat textarea
+  state.modal = {
+    kind: "project-intro",
+    projectId: "p1",
+    introChatMode: "off",
+    introSubchatMode: "on",
+    introWords: "chat intro",
+    subchatIntroWords: "only sub",
+    initial: { introChatMode: "off", introSubchatMode: "on", introWords: "chat intro", subchatIntroWords: "only sub" },
+  };
+  ov = buildModalOverlay(ctx);
+  assert.equal(ov.items.find((i) => i.id === "pi-chat-input"), undefined);
+  assert.ok(ov.items.find((i) => i.id === "pi-subchat-input"));
+
+  // chat=off, subchat=off / copy -> 0 textareas, empty notice shown
+  for (const subMode of ["off", "copy"]) {
+    state.modal.introSubchatMode = subMode;
+    ov = buildModalOverlay(ctx);
+    assert.equal(ov.items.find((i) => i.id === "pi-chat-input"), undefined);
+    assert.equal(ov.items.find((i) => i.id === "pi-subchat-input"), undefined);
+    assert.ok(ov.items.find((i) => i.id === "pi-empty-0"));
+  }
+
+  // Opening from project-create returns changes back to project-create modal
+  const createModal = {
+    kind: "project-create",
+    name: "NEWP",
+    nodeId: "nd1",
+    engine: "openclaw",
+    readIntroWords: true,
+    introWords: "",
+  };
+  state.modal = createModal;
+  const createOv = buildModalOverlay(ctx);
+  createOv.items.find((i) => i.id === "pc-intro-btn").onActivate();
+  assert.equal(state.modal.kind, "project-intro");
+  let piOv = buildModalOverlay(ctx);
+  piOv.items.find((i) => i.id === "pi-chat-input").onInput("main prompt");
+  piOv.items.find((i) => i.id === "pi-subchat-mode").options[1].onActivate(); // off
+  piOv = buildModalOverlay(ctx);
+  await piOv.items.find((i) => i.id === "pi-save").onActivate();
+  assert.equal(state.modal, createModal);
+  assert.equal(createModal.introWords, "main prompt");
+  assert.equal(createModal.introChatMode, "on");
+  assert.equal(createModal.introSubchatMode, "off");
+});
+
+test("resolveProjectIntroWords and projectsStore persist chat/subchat intro modes", async (t) => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { createProjectsStore, resolveProjectIntroWords } = await import("./projects.mjs");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-proj-intro-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const filePath = path.join(tmp, "projects.json");
+  const owner = "2002";
+
+  // Legacy project file without mode fields defaults to chat=on, subchat=copy
+  fs.writeFileSync(
+    filePath,
+    JSON.stringify({
+      projects: [{ id: "prj_legacy", owner, name: "OLD", introWords: "legacy intro", defaults: {} }],
+    }),
+    "utf8"
+  );
+  const store1 = createProjectsStore({ filePath });
+  const legacyProj = store1.getForOwner("prj_legacy", owner);
+  assert.equal(legacyProj.introChatMode, "on");
+  assert.equal(legacyProj.introSubchatMode, "copy");
+  assert.equal(legacyProj.subchatIntroWords, "");
+  assert.equal(resolveProjectIntroWords(legacyProj, { isSubchat: false }), "legacy intro");
+  assert.equal(resolveProjectIntroWords(legacyProj, { isSubchat: true }), "legacy intro");
+
+  // Patch to separate chat and subchat prompts, verify persistence
+  store1.patch("prj_legacy", owner, {
+    introWords: "for chats",
+    subchatIntroWords: "for subchats",
+    introChatMode: "on",
+    introSubchatMode: "on",
+  });
+  const store2 = createProjectsStore({ filePath });
+  const reloaded = store2.getForOwner("prj_legacy", owner);
+  assert.equal(reloaded.introChatMode, "on");
+  assert.equal(reloaded.introSubchatMode, "on");
+  assert.equal(reloaded.introWords, "for chats");
+  assert.equal(reloaded.subchatIntroWords, "for subchats");
+
+  // Exhaustive matrix of all 6 mode combinations
+  const base = { introWords: "CHAT", subchatIntroWords: "SUB" };
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "on", introSubchatMode: "copy" }, { isSubchat: false }), "CHAT");
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "on", introSubchatMode: "copy" }, { isSubchat: true }), "CHAT");
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "on", introSubchatMode: "off" }, { isSubchat: false }), "CHAT");
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "on", introSubchatMode: "off" }, { isSubchat: true }), "");
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "on", introSubchatMode: "on" }, { isSubchat: false }), "CHAT");
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "on", introSubchatMode: "on" }, { isSubchat: true }), "SUB");
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "off", introSubchatMode: "on" }, { isSubchat: false }), "");
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "off", introSubchatMode: "on" }, { isSubchat: true }), "SUB");
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "off", introSubchatMode: "off" }, { isSubchat: false }), "");
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "off", introSubchatMode: "off" }, { isSubchat: true }), "");
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "off", introSubchatMode: "copy" }, { isSubchat: false }), "");
+  assert.equal(resolveProjectIntroWords({ ...base, introChatMode: "off", introSubchatMode: "copy" }, { isSubchat: true }), "");
 });
 
 test("projects store and createDialog persist and inherit nodeId and readIntroWords", async (t) => {

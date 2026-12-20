@@ -114,7 +114,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.88';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.89';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -6609,9 +6609,14 @@ function setStreamingTargetText(fullText, pane = state) {
   }
 }
 
-async function createCustomProject(name, defaults = null, introWords = '') {
+async function createCustomProject(name, defaults = null, introWords = '', introExtra = null) {
   try {
-    const payload = { name, defaults, introWords };
+    const payload = {
+      name,
+      defaults,
+      introWords,
+      ...(introExtra && typeof introExtra === 'object' ? introExtra : {}),
+    };
     const res = await api('/app/api/projects', { method: 'POST', body: JSON.stringify(payload) });
     if (Array.isArray(res.projects)) state.projects = res.projects;
     else await refreshSessions();

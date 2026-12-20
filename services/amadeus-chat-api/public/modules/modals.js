@@ -44,7 +44,7 @@ import {
   getUnreadProjectSessions,
   PERMISSION_MODES,
   permissionModeOf,
-} from './projects-modals.js?v=3.0.22';
+} from './projects-modals.js?v=3.0.23';
 export { getUnreadProjectSessions };
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.3';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.10';
