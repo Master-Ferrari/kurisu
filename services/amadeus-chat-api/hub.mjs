@@ -40,7 +40,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
 
   let config = {
     url: process.env.AMADEUS_HUB_URL || official,
-    enabled: !!process.env.AMADEUS_HUB_URL, web: true, core: true, native: true, catalog: true,
+    enabled: !!process.env.AMADEUS_HUB_URL, web: true, core: true, autoCore: false, native: true, catalog: true,
   };
   const key = process.env.AMADEUS_HUB_KEY || officialKey;
   let index, controller, error = "", timer, active;
@@ -75,7 +75,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
   if (dir) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (fs.existsSync(file("config"))) {
-      config = { core: true, ...JSON.parse(fs.readFileSync(file("config"))) };
+      config = { core: true, autoCore: false, ...JSON.parse(fs.readFileSync(file("config"))) };
     }
     if (key && fs.existsSync(file("index"))) {
       try { index = checkIndex(JSON.parse(fs.readFileSync(file("index"))), key); }
@@ -120,12 +120,15 @@ export function createHub(dir, transport = fetch, opts = {}) {
       return;
     }
     const state = readReleaseState();
-    if ((state.notifiedVersion || 0) >= nextCore.version) return;
+    const alreadyNotified = (state.notifiedVersion || 0) >= nextCore.version;
+    if (alreadyNotified && !config.autoCore) return;
     Promise.resolve(onCoreUpdateAvailable({
       currentVersion: currentCoreVersion,
       availableVersion: nextCore.version,
+      autoCore: Boolean(config.autoCore),
+      alreadyNotified,
     })).then(sent => {
-      if (sent) writeReleaseState({ notifiedVersion: nextCore.version });
+      if (sent && !alreadyNotified) writeReleaseState({ notifiedVersion: nextCore.version });
     }).catch(() => {});
   }
   async function sync(signal) {
@@ -191,7 +194,9 @@ export function createHub(dir, transport = fetch, opts = {}) {
       next[k] = input[k];
     }
     if (input.core !== undefined && typeof input.core !== "boolean") fail("invalid hub settings");
+    if (input.autoCore !== undefined && typeof input.autoCore !== "boolean") fail("invalid hub settings");
     next.core = input.core === undefined ? Boolean(config.core ?? true) : input.core;
+    next.autoCore = input.autoCore === undefined ? Boolean(config.autoCore ?? false) : input.autoCore;
     atomic("config", JSON.stringify(next));
     stop();
     config = next;
@@ -273,13 +278,17 @@ export function createHub(dir, transport = fetch, opts = {}) {
       preparingCore = false;
     }
   }
+  function requestRestartMarker() {
+    if (!isCoreSupported()) return null;
+    return writeReleaseState({ restartRequestedAt: Date.now() });
+  }
   function setCoreUpdateListener(fn) {
     onCoreUpdateAvailable = typeof fn === "function" ? fn : null;
     if (index?.core) maybeNotifyCoreAvailable(index.core);
   }
   return {
     start, stop, configure, webRoot, artifact, catalog, refresh,
-    coreStatus, prepareCoreUpdate, setCoreUpdateListener,
+    coreStatus, prepareCoreUpdate, requestRestartMarker, setCoreUpdateListener,
     release: () => enabled() && index ? { web: config.web ? index.web.version : null,
       core: config.core && index.core ? index.core.version : null,
       desktop: config.native ? index.desktop : null, changelog: index.changelog } : null,

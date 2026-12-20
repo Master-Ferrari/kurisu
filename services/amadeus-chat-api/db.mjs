@@ -2756,6 +2756,13 @@ export function createAmadeusDb({ dbPath }) {
     reconcileStaleRunningSubagents,
     findSessionByEngineThreadId,
     findSessionKeyBySubagentExternalId,
+    createBackupSnapshot(destPath) {
+      const safePath = path.resolve(destPath);
+      fs.rmSync(safePath, { force: true });
+      const escaped = safePath.replace(/'/g, "''");
+      db.exec(`VACUUM INTO '${escaped}'`);
+      return safePath;
+    },
     close,
   };
 }

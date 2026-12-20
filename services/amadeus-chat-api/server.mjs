@@ -635,12 +635,14 @@ export function createChatApiServer({
       if (
         await handleAdminRoutes({
           nodes,
+          db,
           req,
           res,
           pathname,
           authenticateInternalKeyOnly,
           authenticateApi,
           adminService,
+          accessRequests,
           chatOrchestrator,
           nodeLimitHistory,
           safeRestart,
@@ -965,7 +967,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
 
   let triggerSafeRestartExit = () => {};
-  const { server, shutdown, nodes } = createChatApiServer({
+  const { server, shutdown, nodes, safeRestart } = createChatApiServer({
     baseOwner: process.env.AMADEUS_BASE_NODE_OWNER || null,
     nodeConfig: process.env.AMADEUS_NODES ? JSON.parse(fs.readFileSync(process.env.AMADEUS_NODES, "utf8")) : null,
     amadeusConfig,
@@ -988,15 +990,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (coreOnly) {
     const coreBotToken = String(process.env.AMADEUS_TELEGRAM_BOT_TOKEN || "").trim();
     const coreOrigin = publicOrigin();
-    hub.setCoreUpdateListener(async ({ currentVersion, availableVersion }) => {
+    const sendCoreAlert = async (text) => {
       if (!coreBotToken || !owner) return false;
       try {
-        const text = [
-          `Amadeus Core update available: v${currentVersion} -> v${availableVersion}.`,
-          "",
-          "Open admin panel to update:",
-          `${coreOrigin}/app/admin/`,
-        ].join("\n");
         const resp = await fetch(`https://api.telegram.org/bot${coreBotToken}/sendMessage`, {
           method: "POST",
           redirect: "error",
@@ -1009,6 +1005,33 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       } catch {
         return false;
       }
+    };
+    let autoUpdateTriggered = 0;
+    hub.setCoreUpdateListener(async ({ currentVersion, availableVersion, autoCore, alreadyNotified }) => {
+      let sent = Boolean(alreadyNotified);
+      if (!alreadyNotified) {
+        sent = await sendCoreAlert([
+          `Amadeus Core update available: v${currentVersion} -> v${availableVersion}.`,
+          "",
+          "Open admin panel to update:",
+          `${coreOrigin}/app/admin/`,
+        ].join("\n"));
+      }
+      if (autoCore && autoUpdateTriggered < availableVersion) {
+        autoUpdateTriggered = availableVersion;
+        try {
+          const prep = await hub.prepareCoreUpdate();
+          await sendCoreAlert([
+            `Amadeus Core auto-update started: v${prep.currentVersion} -> v${prep.targetVersion}.`,
+            "",
+            `Admin panel: ${coreOrigin}/app/admin/`,
+          ].join("\n"));
+          safeRestart?.request({ mode: "fast", reason: `core-auto-update-v${prep.targetVersion}` });
+        } catch (err) {
+          console.error("[amadeus-core] auto-update failed:", err?.message || err);
+        }
+      }
+      return sent;
     });
   }
   hub.start();

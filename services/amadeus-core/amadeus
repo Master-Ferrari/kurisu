@@ -266,8 +266,21 @@ check_domain() {
   fi
 }
 
+lan_ip() {
+  local ip=''
+  if command -v ip >/dev/null 2>&1; then
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
+  elif command -v hostname >/dev/null 2>&1; then
+    ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  fi
+  ip=${ip%$'\r'}
+  if [[ $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ && $ip != 127.* ]]; then
+    printf '%s' "$ip"
+  fi
+}
+
 status() {
-  local state cstate badge
+  local state cstate badge lip
   state=$(container_state "$name")
   if [[ $state == running ]]; then
     badge="${c_ok}running${c_reset}"
@@ -285,6 +298,12 @@ status() {
   fi
   printf '%-10s https://%s/app/\n' 'web' "$domain"
   printf '%-10s https://%s/app/admin/\n' 'admin' "$domain"
+  lip=$(lan_ip || true)
+  if [[ -n $lip ]]; then
+    printf '%-10s http://%s:%s/app/admin/\n' 'lan admin' "$lip" "$port"
+  else
+    printf '%-10s http://<lan-ip>:%s/app/admin/\n' 'lan admin' "$port"
+  fi
   if [[ $proxy == 0 ]]; then
     printf '%-10s http://127.0.0.1:%s\n' 'upstream' "$port"
   fi
@@ -307,9 +326,9 @@ run() {
   local args=()
   if [[ $proxy == 1 ]]; then
     "$engine" network inspect "$name-net" >/dev/null 2>&1 || "$engine" network create "$name-net" >/dev/null || return 1
-    args=(--network "$name-net")
+    args=(--network "$name-net" -p "$port:24781")
   else
-    args=(-p "127.0.0.1:$port:24781")
+    args=(-p "$port:24781")
     if [[ -n $net ]]; then args+=(--network "$net"); fi
   fi
   "$engine" run -d --name "$name" --label "amadeus.install=$PWD" --restart unless-stopped "${args[@]}" \

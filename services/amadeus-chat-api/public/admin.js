@@ -2314,42 +2314,112 @@ function listMenu(id, key, labels, text) {
 
 async function openHub() {
   try {
-    let cfg = await api('/admin/api/hub');
+    let settings = await api('/admin/api/core/settings');
+    let cfg = settings.hub || await api('/admin/api/hub');
     const dialog = document.createElement('dialog');
-    dialog.style.cssText = 'background:#171324;color:inherit;border:1px solid currentColor;padding:1.4em;font:inherit;max-width:90vw';
-    dialog.innerHTML = `<form method="dialog" style="display:grid;gap:1em">
-      <strong>хаб</strong>
-      <label><input type="checkbox" name="enabled"> связь с хабом</label>
-      <label>адрес <input name="url" type="url" required size="36"></label>
-      <label><input type="checkbox" name="web"> автообновление веба</label>
-      <label><input type="checkbox" name="core"> обновления core</label>
-      <label><input type="checkbox" name="native"> нативные клиенты</label>
-      <label><input type="checkbox" name="catalog"> глобальный каталог</label>
-      <div data-core-box style="display:none;border-top:1px solid currentColor;padding-top:0.8em;gap:0.5em">
-        <div data-core-status></div>
-        <div>
-          <button type="button" data-action="check">(проверить)</button>
-          <button type="button" data-action="update" style="display:none">(обновить core)</button>
+    dialog.style.cssText = 'background:#171324;color:inherit;border:1px solid currentColor;padding:1.4em;font:inherit;max-width:92vw;width:38em;max-height:88vh;overflow:auto';
+    dialog.innerHTML = `<form method="dialog" style="display:grid;gap:0.9em">
+      <strong>настройки</strong>
+
+      <div data-core-cfg style="display:none;border-top:1px solid currentColor;padding-top:0.8em;gap:0.6em">
+        <strong>домен и бот</strong>
+        <label style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">домен core
+          <input name="coreDomain" type="text" placeholder="core.example.org" size="28">
+          <button type="button" data-action="check-domain">(проверить домен)</button>
+        </label>
+        <div data-domain-status style="opacity:0.85"></div>
+        <label style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">токен бота
+          <input name="botToken" type="password" autocomplete="new-password" placeholder="оставить пустым чтобы не менять" size="30">
+        </label>
+        <div data-bot-status style="opacity:0.85"></div>
+        <label><input type="checkbox" name="corePoll"> telegram poller</label>
+      </div>
+
+      <div style="border-top:1px solid currentColor;padding-top:0.8em;display:grid;gap:0.55em">
+        <strong>хаб и автообновления</strong>
+        <label><input type="checkbox" name="enabled"> связь с хабом</label>
+        <label style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">адрес
+          <input name="url" type="url" required size="34">
+        </label>
+        <label><input type="checkbox" name="web"> автообновление веба</label>
+        <label><input type="checkbox" name="core"> проверять обновления core</label>
+        <label><input type="checkbox" name="autoCore"> автообновление core</label>
+        <label><input type="checkbox" name="native"> нативные клиенты</label>
+        <label><input type="checkbox" name="catalog"> глобальный каталог</label>
+        <div data-core-box style="display:none;padding-top:0.4em;gap:0.45em">
+          <div data-core-status></div>
+          <div style="display:flex;gap:0.8em;flex-wrap:wrap">
+            <button type="button" data-action="check">(проверить)</button>
+            <button type="button" data-action="update" style="display:none">(обновить core)</button>
+          </div>
         </div>
       </div>
-      <output></output>
-      <div><button value="save">(сохранить)</button> <button value="cancel" formnovalidate>(отмена)</button></div>
+
+      <div style="border-top:1px solid currentColor;padding-top:0.8em;display:grid;gap:0.55em">
+        <strong>обслуживание</strong>
+        <div style="display:flex;gap:0.8em;flex-wrap:wrap">
+          <button type="button" data-action="backup-db">(скачать бд)</button>
+          <button type="button" data-action="logs" style="display:none">(журнал)</button>
+          <button type="button" data-action="restart-core" style="display:none">(перезапустить core)</button>
+        </div>
+        <pre data-core-logs style="display:none;max-height:14em;overflow:auto;margin:0;padding:0.6em;border:1px solid currentColor;white-space:pre-wrap;word-break:break-word;font-size:0.85em"></pre>
+      </div>
+
+      <output style="min-height:1.2em"></output>
+      <div style="display:flex;gap:0.8em"><button value="save">(сохранить)</button> <button value="cancel" formnovalidate>(отмена)</button></div>
     </form>`;
-    for (const el of dialog.querySelectorAll('input')) {
-      if (el.type === 'url') el.value = cfg.url;
-      else el.checked = cfg[el.name] !== false && Boolean(cfg[el.name]);
+
+    const q = sel => dialog.querySelector(sel);
+    const domainInput = q('input[name="coreDomain"]');
+    const botInput = q('input[name="botToken"]');
+    const pollInput = q('input[name="corePoll"]');
+    const coreCfgBox = q('[data-core-cfg]');
+    const domainStatusEl = q('[data-domain-status]');
+    const botStatusEl = q('[data-bot-status]');
+    const output = q('output');
+    const coreBox = q('[data-core-box]');
+    const coreStatusEl = q('[data-core-status]');
+    const checkDomainBtn = q('[data-action="check-domain"]');
+    const checkBtn = q('[data-action="check"]');
+    const updateBtn = q('[data-action="update"]');
+    const backupBtn = q('[data-action="backup-db"]');
+    const logsBtn = q('[data-action="logs"]');
+    const restartBtn = q('[data-action="restart-core"]');
+    const logsPre = q('[data-core-logs]');
+
+    const hubFields = ['enabled', 'url', 'web', 'core', 'autoCore', 'native', 'catalog'];
+    for (const name of hubFields) {
+      const el = q(`input[name="${name}"]`);
+      if (!el) continue;
+      if (el.type === 'url') el.value = cfg.url || '';
+      else if (name === 'autoCore') el.checked = Boolean(cfg.autoCore);
+      else el.checked = cfg[name] !== false && Boolean(cfg[name]);
     }
     for (const el of dialog.querySelectorAll('button')) {
-      el.style.cssText = 'font:inherit;background:none;border:none;cursor:pointer';
+      el.style.cssText = 'font:inherit;background:none;border:none;cursor:pointer;padding:0';
       const isPositive = el.value === 'save' || el.dataset.action === 'update';
       el.style.color = isPositive ? PALETTE.positive : PALETTE.muted;
     }
-    const output = dialog.querySelector('output');
-    const coreBox = dialog.querySelector('[data-core-box]');
-    const coreStatusEl = dialog.querySelector('[data-core-status]');
-    const checkBtn = dialog.querySelector('[data-action="check"]');
-    const updateBtn = dialog.querySelector('[data-action="update"]');
-    const renderStatus = (data) => {
+
+    const renderCoreSettings = (s) => {
+      settings = s;
+      if (!s?.supported) {
+        coreCfgBox.style.display = 'none';
+        logsBtn.style.display = 'none';
+        restartBtn.style.display = 'none';
+        return;
+      }
+      coreCfgBox.style.display = 'grid';
+      logsBtn.style.display = '';
+      restartBtn.style.display = '';
+      domainInput.value = s.domain || '';
+      pollInput.checked = Boolean(s.poll);
+      botStatusEl.textContent = s.botConfigured
+        ? `бот настроен · ${s.botMasked || 'ok'}`
+        : 'бот не настроен';
+    };
+
+    const renderHubStatus = (data) => {
       cfg = data;
       output.textContent = !data.ready ? 'ключ хаба не настроен' : data.error ||
         (data.sequence ? 'релиз от ' + new Date(data.sequence).toLocaleString() : 'нет релизов');
@@ -2359,9 +2429,9 @@ async function openHub() {
         return;
       }
       coreBox.style.display = 'grid';
-      const rs = data.safeRestart?.state;
+      const rs = data.safeRestart?.state || settings.safeRestart?.state;
       if (rs && rs !== 'idle') {
-        coreStatusEl.textContent = `core v${cu.currentVersion} · обновление запущено (${rs})`;
+        coreStatusEl.textContent = `core v${cu.currentVersion} · обновление запущено · ${rs}`;
         updateBtn.style.display = 'none';
       } else if (cu.availableVersion) {
         coreStatusEl.textContent = `core v${cu.currentVersion} · доступна v${cu.availableVersion}`;
@@ -2374,18 +2444,40 @@ async function openHub() {
         updateBtn.style.display = 'none';
       }
     };
-    renderStatus(cfg);
+
+    renderCoreSettings(settings);
+    renderHubStatus({ ...cfg, safeRestart: settings.safeRestart });
+
+    checkDomainBtn.onclick = async () => {
+      checkDomainBtn.disabled = true;
+      domainStatusEl.textContent = 'проверка домена...';
+      try {
+        const res = await api('/admin/api/core/check-domain', {
+          method: 'POST',
+          body: JSON.stringify({ domain: domainInput.value.trim() }),
+        });
+        domainStatusEl.textContent = res.reachable
+          ? `домен доступен · https://${res.domain}/app/`
+          : `домен пока недоступен · направь https://${res.domain} на порт core и сохрани заголовок host`;
+      } catch (err) {
+        domainStatusEl.textContent = err.message;
+      } finally {
+        checkDomainBtn.disabled = false;
+      }
+    };
+
     checkBtn.onclick = async () => {
       checkBtn.disabled = true;
       coreStatusEl.textContent = 'проверка обновлений core...';
       try {
-        renderStatus(await api('/admin/api/core/update', { method: 'POST', body: JSON.stringify({ action: 'check' }) }));
+        renderHubStatus(await api('/admin/api/core/update', { method: 'POST', body: JSON.stringify({ action: 'check' }) }));
       } catch (err) {
         output.textContent = err.message;
       } finally {
         checkBtn.disabled = false;
       }
     };
+
     updateBtn.onclick = async () => {
       updateBtn.disabled = true;
       checkBtn.disabled = true;
@@ -2400,15 +2492,93 @@ async function openHub() {
         checkBtn.disabled = false;
       }
     };
+
+    backupBtn.onclick = async () => {
+      backupBtn.disabled = true;
+      output.textContent = 'подготовка бэкапа бд...';
+      try {
+        const res = await fetch(ADMIN_BASE + '/api/backup/db', { credentials: 'include' });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.error || `HTTP ${res.status}`);
+        }
+        const blob = await res.blob();
+        const cd = res.headers.get('content-disposition') || '';
+        const match = /filename="([^"]+)"/.exec(cd);
+        const filename = match ? match[1] : 'amadeus-backup.db';
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        output.textContent = `бд сохранена · ${filename}`;
+      } catch (err) {
+        output.textContent = err.message;
+      } finally {
+        backupBtn.disabled = false;
+      }
+    };
+
+    logsBtn.onclick = async () => {
+      logsBtn.disabled = true;
+      try {
+        const res = await api('/admin/api/core/logs');
+        logsPre.textContent = res.text || 'журнал пуст';
+        logsPre.style.display = 'block';
+        logsPre.scrollTop = logsPre.scrollHeight;
+      } catch (err) {
+        output.textContent = err.message;
+      } finally {
+        logsBtn.disabled = false;
+      }
+    };
+
+    restartBtn.onclick = async () => {
+      restartBtn.disabled = true;
+      output.textContent = 'перезапуск core...';
+      try {
+        await api('/admin/api/core/restart', { method: 'POST', body: '{}' });
+        output.textContent = 'core перезапускается...';
+      } catch (err) {
+        output.textContent = err.message;
+        restartBtn.disabled = false;
+      }
+    };
+
     dialog.onsubmit = async e => {
       if (e.submitter?.value !== 'save') return;
       e.preventDefault();
-      const body = {};
-      for (const el of dialog.querySelectorAll('input'))
-        body[el.name] = el.type === 'url' ? el.value : el.checked;
+      const hubBody = {};
+      for (const name of hubFields) {
+        const el = q(`input[name="${name}"]`);
+        if (!el) continue;
+        hubBody[name] = el.type === 'url' ? el.value : el.checked;
+      }
       try {
-        renderStatus(await api('/admin/api/hub', { method: 'POST', body: JSON.stringify(body) }));
-        dialog.close();
+        const savedHub = await api('/admin/api/hub', { method: 'POST', body: JSON.stringify(hubBody) });
+        let restarted = false;
+        if (settings?.supported) {
+          const coreRes = await api('/admin/api/core/settings', {
+            method: 'POST',
+            body: JSON.stringify({
+              domain: domainInput.value.trim(),
+              poll: pollInput.checked,
+              botToken: botInput.value.trim(),
+            }),
+          });
+          restarted = Boolean(coreRes.restarting);
+          botInput.value = '';
+          renderCoreSettings(coreRes);
+        }
+        renderHubStatus(savedHub);
+        if (restarted) {
+          output.textContent = 'настройки сохранены · core перезапускается...';
+        } else {
+          dialog.close();
+        }
       } catch (err) { output.textContent = err.message; }
     };
     dialog.onclose = () => dialog.remove();
@@ -2474,9 +2644,10 @@ function buildFooterBar(items, showAuth = true) {
     const outX = cols - 1 - outW;
     items.push(action('ft-out', outX, footY, outText, logout, { label: 'выйти' }));
     rightStart = outX;
-    if (state.me?.admin && rightStart > fsTotalW + 8) {
-      rightStart -= 6;
-      items.push(action('ft-hub', rightStart, footY, '[хаб]', openHub, { label: 'хаб' }));
+    if (state.me?.admin && rightStart > fsTotalW + 14) {
+      const cfgText = '[настройки]';
+      rightStart -= textWidth(cfgText) + 1;
+      items.push(action('ft-hub', rightStart, footY, cfgText, openHub, { label: 'настройки' }));
     }
 
     const me = state.me?.username || state.me?.owner || '';

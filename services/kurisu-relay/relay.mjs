@@ -133,16 +133,30 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     return owner;
   }
 
+  function isHttpsRequest(req) {
+    if (req?.socket?.encrypted) return true;
+    const xfp = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    if (xfp === 'https') return true;
+    const cfv = String(req?.headers?.['cf-visitor'] || '');
+    if (cfv.includes('"https"')) return true;
+    return false;
+  }
+
+  function adminCookieSecureAttr(req) {
+    if (process.env.AMADEUS_CORE_ONLY === '1' && req && !isHttpsRequest(req)) return '';
+    return '; Secure';
+  }
+
   function makeAppCookieHeader(owner) {
     const expSec = Math.floor(clock() / 1000) + 30 * 24 * 3600;
     const sig = signAppCookie(owner, expSec);
     return `amadeus_app=${owner}.${expSec}.${sig}; Path=/app; HttpOnly; Secure; SameSite=Strict; Max-Age=${30 * 24 * 3600}`;
   }
 
-  function makeAdminCookieHeader(owner) {
+  function makeAdminCookieHeader(owner, req = null) {
     const expSec = Math.floor(clock() / 1000) + 7 * 24 * 3600;
     const sig = signAppCookie(owner, expSec);
-    return `amadeus_admin=${owner}.${expSec}.${sig}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${7 * 24 * 3600}`;
+    return `amadeus_admin=${owner}.${expSec}.${sig}; Path=/; HttpOnly${adminCookieSecureAttr(req)}; SameSite=Lax; Max-Age=${7 * 24 * 3600}`;
   }
 
   function verifySignedCookieValue(raw) {
@@ -468,7 +482,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           const r = await callChatApiJson('POST', '/admin/auth/login-token', data);
           const headers = {'Content-Type':'application/json','Cache-Control':'no-store'};
           if (r.status === 200 && r.data?.ok && r.data?.owner) {
-            headers['Set-Cookie'] = makeAdminCookieHeader(r.data.owner);
+            headers['Set-Cookie'] = makeAdminCookieHeader(r.data.owner, req);
           }
           res.writeHead(r.status, headers).end(JSON.stringify(r.data));
           return;
@@ -493,7 +507,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             if (allowedUsers && !allowedUsers.has(String(r.data.owner))) {
               await syncAllowedUsersFromChatApi();
             }
-            headers['Set-Cookie'] = makeAdminCookieHeader(r.data.owner);
+            headers['Set-Cookie'] = makeAdminCookieHeader(r.data.owner, req);
           }
           res.writeHead(r.status, headers).end(JSON.stringify(r.data));
           return;
@@ -507,7 +521,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': makeAdminCookieHeader(owner),
+            'Set-Cookie': makeAdminCookieHeader(owner, req),
           }).end(JSON.stringify({ ok: true, owner }));
           return;
         }
@@ -515,7 +529,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': 'amadeus_admin=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0',
+            'Set-Cookie': `amadeus_admin=; Path=/; HttpOnly${adminCookieSecureAttr(req)}; SameSite=Lax; Max-Age=0`,
           }).end(JSON.stringify({ ok: true }));
           return;
         }

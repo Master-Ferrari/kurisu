@@ -106,9 +106,9 @@ test("hub detects core updates, notifies once, and stages signed core bundle", a
   assert.equal(hub.status().error, "");
   assert.equal(hub.status().coreUpdate.availableVersion, 2);
   assert.equal(notified.length, 1);
-  assert.deepEqual(notified[0], { currentVersion: 1, availableVersion: 2 });
+  assert.deepEqual(notified[0], { currentVersion: 1, availableVersion: 2, autoCore: false, alreadyNotified: false });
 
-  // Second refresh must NOT re-notify for the same version.
+  // Second refresh must NOT re-notify for the same version when autoCore is false.
   await hub.refresh();
   await new Promise(r => setTimeout(r, 20));
   assert.equal(notified.length, 1);
