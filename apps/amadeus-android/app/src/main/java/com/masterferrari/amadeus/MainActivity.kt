@@ -20,6 +20,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -51,7 +52,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
 
         private const val DEFAULT_HOST = "amadeus.master-ferrari.com"
-        private const val APP_VERSION = "2.3.0"
+        private const val APP_VERSION = "2.3.1"
         private const val DEFAULT_BG = "#130E20"
         private const val NOTIF_CHANNEL_ID = "amadeus_alerts"
     }
@@ -356,15 +357,17 @@ class MainActivity : AppCompatActivity() {
                 this@MainActivity.filePathCallback?.onReceiveValue(null)
                 this@MainActivity.filePathCallback = filePathCallback
 
+                val allowMultiple = fileChooserParams == null ||
+                    fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                val mimeTypes = resolveChooserMimeTypes(fileChooserParams?.acceptTypes)
                 val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                    val acceptTypes = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }
-                    if (!acceptTypes.isNullOrEmpty() && acceptTypes.size == 1) {
-                        type = acceptTypes[0]
-                    } else if (!acceptTypes.isNullOrEmpty()) {
-                        putExtra(Intent.EXTRA_MIME_TYPES, acceptTypes.toTypedArray())
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
+                    if (mimeTypes.size == 1) {
+                        type = mimeTypes[0]
+                    } else if (mimeTypes.size > 1) {
+                        putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
                     }
                 }
                 return try {
@@ -402,6 +405,39 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun resolveChooserMimeTypes(rawAcceptTypes: Array<String>?): List<String> {
+        if (rawAcceptTypes.isNullOrEmpty()) return emptyList()
+        val tokens = rawAcceptTypes
+            .flatMap { it.split(',') }
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return emptyList()
+
+        val mimeMap = MimeTypeMap.getSingleton()
+        val resolved = LinkedHashSet<String>()
+        for (token in tokens) {
+            if (token == "*" || token == "*/*") return emptyList()
+            if (token.startsWith(".")) {
+                val ext = token.removePrefix(".")
+                val mime = if (ext.isNotEmpty()) mimeMap.getMimeTypeFromExtension(ext) else null
+                if (mime.isNullOrBlank() || mime == "*/*" || mime == "application/octet-stream") {
+                    return emptyList()
+                }
+                resolved.add(mime)
+            } else {
+                val slash = token.indexOf('/')
+                if (slash <= 0 || slash == token.lastIndex || token.indexOf('/', slash + 1) != -1 || token.any { it.isWhitespace() }) {
+                    return emptyList()
+                }
+                if (token == "application/octet-stream") {
+                    return emptyList()
+                }
+                resolved.add(token)
+            }
+        }
+        return resolved.toList()
     }
 
     private fun setupBackHandler() {

@@ -15,6 +15,7 @@ const CSP_POLICY = [
   "script-src 'unsafe-inline'",
   "style-src 'unsafe-inline'",
   'img-src data: blob:',
+  'media-src data: blob:',
   'font-src data:',
   "connect-src 'none'",
   "frame-src 'none'",
@@ -66,7 +67,10 @@ const WIDGET_GUIDE_MD = `# Интерактивные веб-сниппеты в
 
 ## Правила и возможности
 - В заголовке блока можно указать короткое название и опциональную начальную высоту: \`\`\`widget Синусоида height=260\`.
-- Сниппет запускается в изолированном \`<iframe sandbox="allow-scripts">\` **без сети и без CDN** (строгий CSP) — пиши самодостаточный vanilla HTML/CSS/SVG/Canvas/JS.
+- Сниппет запускается в изолированном \`<iframe sandbox="allow-scripts">\` **без сети и без CDN** (строгий CSP: разрешены локальные \`img-src data: blob:\` и \`media-src data: blob:\`) — пиши самодостаточный vanilla HTML/CSS/SVG/Canvas/JS.
+- **Самодостаточность и мобильные устройства:** чат могут открыть с телефона или другого устройства, где нет локальных папок ПК (вроде \`C:\\...\`). Для демонстраций, графиков и анимаций зашивай компактные данные/JSON или процедурный рендер прямо в код сниппета.
+- **Локальные файлы (\`<input type="file">\`):** добавляй выбор файла только когда делаешь именно локальный просмотрщик/инструмент для собственных файлов пользователя. Не указывай кастомные расширения в \`accept\` (например, \`accept=".myext"\` ломает системный пикер на старых Android) — лучше не задавать \`accept\` или использовать только стандартные MIME (\`image/*\`, \`audio/*\`, \`video/*\`).
+- **Когда нужен не сниппет:** для тяжёлых многофайловых веб-приложений, ассетов или отдельной публичной страницы используй MCP \`pages\` вместо инлайн-виджета.
 - Доступны CSS-переменные текущей темы и геометрии рамок \`╭─╯\` Amadeus:
   - цвета: \`--bg\`, \`--surface\`, \`--fg\`, \`--muted\`, \`--dim\`, \`--line\`, \`--accent\`, \`--green\`, \`--amber\`, \`--red\`, \`--code\`;
   - рамки и фаски (1:1 с канвас-рамками FrameMono): \`--border-width\`, \`--radius\`, \`--border\` (\`var(--border-width) solid var(--line)\`), \`--cell-w\`, \`--cell-h\`, \`--font-size\`, \`--font-mono\`.
@@ -362,7 +366,55 @@ canvas {
       } catch (e) {}
     },
   });
+  function sanitizeAndroidFileInput(el) {
+    if (!el || el.tagName !== 'INPUT' || String(el.type || '').toLowerCase() !== 'file') return;
+    var raw = el.getAttribute('accept');
+    if (!raw) return;
+    var parts = raw.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    var allMime = parts.length > 0 && parts.every(function (p) {
+      return /^[a-z0-9!#$&^_.+-]+\\/(?:\\*|[a-z0-9!#$&^_.+-]+)$/i.test(p) && p.toLowerCase() !== 'application/octet-stream';
+    });
+    if (!allMime) el.removeAttribute('accept');
+  }
+  var ua = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+  var amadeusAndroidMatch = ua.match(/AmadeusAndroid\\/(\\d+)\\.(\\d+)\\.(\\d+)/i);
+  var needsAndroidAcceptFix = Boolean(
+    amadeusAndroidMatch
+      ? (Number(amadeusAndroidMatch[1]) < 2 ||
+          (Number(amadeusAndroidMatch[1]) === 2 &&
+            (Number(amadeusAndroidMatch[2]) < 3 ||
+              (Number(amadeusAndroidMatch[2]) === 3 && Number(amadeusAndroidMatch[3]) < 1))))
+      : /Android/i.test(ua) && /; wv\\)/i.test(ua)
+  );
+  if (needsAndroidAcceptFix) {
+    var origInputClick = typeof HTMLInputElement !== 'undefined' && HTMLInputElement.prototype.click;
+    if (typeof origInputClick === 'function') {
+      HTMLInputElement.prototype.click = function () {
+        sanitizeAndroidFileInput(this);
+        return origInputClick.apply(this, arguments);
+      };
+    }
+    var origShowPicker = typeof HTMLInputElement !== 'undefined' && HTMLInputElement.prototype.showPicker;
+    if (typeof origShowPicker === 'function') {
+      HTMLInputElement.prototype.showPicker = function () {
+        sanitizeAndroidFileInput(this);
+        return origShowPicker.apply(this, arguments);
+      };
+    }
+    document.addEventListener('click', function (ev) {
+      var t = ev && ev.target;
+      if (t && t.tagName === 'INPUT') sanitizeAndroidFileInput(t);
+      if (t && t.closest) {
+        var lbl = t.closest('label');
+        if (lbl && lbl.control) sanitizeAndroidFileInput(lbl.control);
+      }
+    }, true);
+  }
   document.addEventListener('DOMContentLoaded', function () {
+    if (needsAndroidAcceptFix) {
+      var inputs = document.querySelectorAll('input[type="file"][accept]');
+      for (var i = 0; i < inputs.length; i++) sanitizeAndroidFileInput(inputs[i]);
+    }
     var root = document.getElementById('__amadeus_root');
     if (root && typeof ResizeObserver === 'function') {
       var ro = new ResizeObserver(scheduleResize);
@@ -905,7 +957,10 @@ export default function mountWebSnippets(amadeus) {
             description:
               'Полный шаблон и гайд по интерактивным веб-сниппетам в чате Amadeus. ' +
               'Чтобы встроить мини-вьюпорт прямо в ответ, используй fenced-блок ```widget Заголовок [height=260] ' +
-              '(алиасы: snippet, amadeus-snippet, html-snippet) с самодостаточным vanilla HTML/CSS/SVG/Canvas/JS без внешних CDN и сети (строгий CSP, sandbox="allow-scripts"). ' +
+              '(алиасы: snippet, amadeus-snippet, html-snippet) с самодостаточным vanilla HTML/CSS/SVG/Canvas/JS без внешних CDN и сети (строгий CSP с img-src/media-src data: blob:, sandbox="allow-scripts"). ' +
+              'Делай виджеты самодостаточными (чат могут открыть с телефона, не рассчитывай на локальные пути ПК вроде C:\\...); ' +
+              '<input type="file"> добавляй только для реального локального просмотрщика файлов пользователя и без кастомных расширений в accept; ' +
+              'для тяжёлых многофайловых веб-приложений и ассетов используй MCP pages. ' +
               'Под текущую тему и канвас-рамки ╭─╯ Amadeus уже проброшены CSS-переменные в :root: ' +
               'цвета (--bg, --surface, --fg, --muted, --dim, --line, --accent, --green, --amber, --red, --code) ' +
               'и точная геометрия рамок (--border-width, --radius, --border, --cell-w, --cell-h, --font-size, --font-mono; для контейнеров есть классы .box/.card/.panel), ' +

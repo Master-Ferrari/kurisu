@@ -20,8 +20,8 @@ android {
         applicationId = "com.masterferrari.amadeus"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.3.0"
+        versionCode = 6
+        versionName = "2.3.1"
     }
 
     signingConfigs {

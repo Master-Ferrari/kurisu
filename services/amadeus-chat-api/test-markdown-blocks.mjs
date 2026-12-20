@@ -268,6 +268,63 @@ test("web-snippets plugin manifest, document hardening, and runtime lifecycle wo
   );
   assert.ok(doc.includes('http-equiv="Content-Security-Policy"'), "must inject strict CSP");
   assert.ok(doc.includes("default-src 'none'"), "CSP must block network");
+  assert.ok(doc.includes("media-src data: blob:"), "CSP must allow offline local data:/blob: audio/video");
+  const bootstrapMatch = doc.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(bootstrapMatch, "must include bootstrap script");
+  assert.doesNotThrow(() => new Function(bootstrapMatch[1]), "bootstrap script inside srcdoc must be valid JS");
+  assert.ok(bootstrapMatch[1].includes("sanitizeAndroidFileInput"), "must include legacy Android WebView file input accept fix");
+
+  // Exercise the Android WebView < 2.3.1 file-input accept sanitizer against old vs fixed AmadeusAndroid UAs.
+  const runBootstrap = (ua) => {
+    const FakeInput = function () {};
+    FakeInput.prototype.click = function () {
+      this._clicked = true;
+    };
+    const listeners = {};
+    const fakeWin = {
+      parent: null,
+      addEventListener() {},
+    };
+    const fakeDoc = {
+      addEventListener(type, fn) {
+        listeners[type] = fn;
+      },
+      getElementById() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+    };
+    const fn = new Function("window", "document", "navigator", "HTMLInputElement", "requestAnimationFrame", bootstrapMatch[1]);
+    fn(fakeWin, fakeDoc, { userAgent: ua }, FakeInput, () => {});
+    const mkInput = (accept) => {
+      const attrs = new Map(accept ? [["accept", accept]] : []);
+      const el = Object.create(FakeInput.prototype);
+      el.tagName = "INPUT";
+      el.type = "file";
+      el.getAttribute = (k) => (attrs.has(k) ? attrs.get(k) : null);
+      el.removeAttribute = (k) => attrs.delete(k);
+      return el;
+    };
+    return { mkInput };
+  };
+  {
+    const { mkInput } = runBootstrap("Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 AmadeusAndroid/2.2.0");
+    const customExt = mkInput(".fimme");
+    customExt.click();
+    assert.equal(customExt.getAttribute("accept"), null, "old AmadeusAndroid must strip non-MIME accept=.fimme");
+    assert.equal(customExt._clicked, true);
+    const validMime = mkInput("image/*,video/mp4");
+    validMime.click();
+    assert.equal(validMime.getAttribute("accept"), "image/*,video/mp4", "valid MIME types stay intact");
+  }
+  {
+    const { mkInput } = runBootstrap("Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 AmadeusAndroid/2.3.1");
+    const customExt = mkInput(".fimme");
+    customExt.click();
+    assert.equal(customExt.getAttribute("accept"), ".fimme", "AmadeusAndroid 2.3.1+ relies on native MainActivity fix");
+  }
   assert.equal(doc.includes("evil.example"), false, "must strip meta/base/link/iframe tags");
   assert.equal(doc.includes("</script><script>alert(1)"), false, "must escape </script> in initialState JSON");
   assert.ok(doc.includes("--accent: #7ee6ff;"), "must inject Amadeus theme palette variables");
