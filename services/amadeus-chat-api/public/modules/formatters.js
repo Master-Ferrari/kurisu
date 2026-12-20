@@ -276,6 +276,8 @@ export function burnRateColor(rate) {
   return PALETTE.negative;
 }
 
+const QUOTA_PACE_HORIZON_FRACTION = 2 / 7;
+
 export function calcQuotaBudget(remainingPercent, resetAt, durationMs, now = Date.now()) {
   const dur = Number(durationMs || 0);
   const rst = Number(resetAt || 0);
@@ -289,7 +291,9 @@ export function calcQuotaBudget(remainingPercent, resetAt, durationMs, now = Dat
   const timeLeftFraction = remMs / dur;
   const remFraction = remPct / 100;
   const ratio = remFraction / timeLeftFraction;
-  const pace = remFraction > 0 ? timeLeftFraction / remFraction : Infinity;
+  const horizonFraction = Math.min(timeLeftFraction, QUOTA_PACE_HORIZON_FRACTION);
+  const horizonRem = remFraction - (timeLeftFraction - horizonFraction);
+  const pace = horizonRem > 0 ? horizonFraction / horizonRem : Infinity;
 
   let unitMs = 1000;
   let unit = 'с';
@@ -305,7 +309,7 @@ export function calcQuotaBudget(remainingPercent, resetAt, durationMs, now = Dat
   }
 
   const perUnit = remPct / (remMs / unitMs);
-  return { perUnit, unit, ratio, pace, timeLeftFraction };
+  return { perUnit, unit, ratio, pace, timeLeftFraction, horizonFraction, horizonRem };
 }
 
 export function formatQuotaBudget(budget) {
