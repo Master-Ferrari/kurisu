@@ -1,3 +1,5 @@
+const VALID_PRESETS = new Set(['actual', 'contain', 'cover']);
+
 export function createViewerZoomState(initial = null) {
   if (initial && typeof initial === 'object') {
     return {
@@ -7,10 +9,24 @@ export function createViewerZoomState(initial = null) {
       panY: Number.isFinite(Number(initial.panY)) ? Number(initial.panY) : 0,
       natW: Number.isFinite(Number(initial.natW)) ? Number(initial.natW) : 0,
       natH: Number.isFinite(Number(initial.natH)) ? Number(initial.natH) : 0,
+      vw: Number.isFinite(Number(initial.vw)) ? Number(initial.vw) : 0,
+      vh: Number.isFinite(Number(initial.vh)) ? Number(initial.vh) : 0,
       percent: Number.isFinite(Number(initial.percent)) ? Number(initial.percent) : null,
+      nextPreset: VALID_PRESETS.has(initial.nextPreset) ? initial.nextPreset : 'actual',
     };
   }
-  return { fit: true, scale: 1, panX: 0, panY: 0, natW: 0, natH: 0, percent: null };
+  return {
+    fit: true,
+    scale: 1,
+    panX: 0,
+    panY: 0,
+    natW: 0,
+    natH: 0,
+    vw: 0,
+    vh: 0,
+    percent: null,
+    nextPreset: 'actual',
+  };
 }
 
 export function computeFitScale(vw, vh, natW, natH) {
@@ -18,12 +34,46 @@ export function computeFitScale(vw, vh, natW, natH) {
   return Math.min(vw / natW, vh / natH);
 }
 
+export function computeCoverScale(vw, vh, natW, natH) {
+  if (!(vw > 0 && vh > 0 && natW > 0 && natH > 0)) return 1;
+  return Math.max(vw / natW, vh / natH);
+}
+
 export function zoomBounds(fitScale) {
   const f = Number.isFinite(fitScale) && fitScale > 0 ? fitScale : 1;
   return {
-    minScale: Math.max(0.05, Math.min(0.1, f * 0.25)),
-    maxScale: Math.max(16, f * 16),
+    minScale: Math.max(0.01, Math.min(0.1, f * 0.25)),
+    maxScale: Math.max(16, f * 16, 1),
   };
+}
+
+export function cycleViewerZoomPreset(vs) {
+  if (!vs || typeof vs !== 'object') return null;
+  const target = VALID_PRESETS.has(vs.nextPreset) ? vs.nextPreset : 'actual';
+  const hasDims = vs.vw > 0 && vs.vh > 0 && vs.natW > 0 && vs.natH > 0;
+  const fitScale = hasDims ? computeFitScale(vs.vw, vs.vh, vs.natW, vs.natH) : 1;
+  const coverScale = hasDims ? computeCoverScale(vs.vw, vs.vh, vs.natW, vs.natH) : 1;
+  let nextScale = 1;
+  let following = 'contain';
+  if (target === 'actual') {
+    nextScale = 1;
+    following = 'contain';
+  } else if (target === 'contain') {
+    nextScale = fitScale;
+    following = 'cover';
+  } else {
+    nextScale = coverScale;
+    following = 'actual';
+  }
+  const { minScale, maxScale } = zoomBounds(fitScale);
+  const clampedScale = Math.max(minScale, Math.min(Math.max(maxScale, coverScale), nextScale));
+  vs.fit = false;
+  vs.scale = clampedScale;
+  vs.panX = 0;
+  vs.panY = 0;
+  vs.percent = Math.max(1, Math.round(clampedScale * 100));
+  vs.nextPreset = following;
+  return { applied: target, scale: vs.scale, percent: vs.percent, nextPreset: vs.nextPreset };
 }
 
 export function clampZoomScale(scale, fitScale) {
@@ -137,17 +187,21 @@ export function createZoomMediaEntry(layer, item) {
     const vs = getState();
     const vw = Math.max(1, entry.vw);
     const vh = Math.max(1, entry.vh);
+    vs.vw = vw;
+    vs.vh = vh;
     const { natW, natH } = getNaturalSize();
     if (natW > 0 && natH > 0) {
       vs.natW = natW;
       vs.natH = natH;
       const fitScale = computeFitScale(vw, vh, natW, natH);
+      const coverScale = computeCoverScale(vw, vh, natW, natH);
       if (vs.fit) {
         vs.scale = fitScale;
         vs.panX = 0;
         vs.panY = 0;
       } else {
-        vs.scale = clampZoomScale(vs.scale, fitScale);
+        const { minScale, maxScale } = zoomBounds(fitScale);
+        vs.scale = Math.max(minScale, Math.min(Math.max(maxScale, coverScale), Number(vs.scale) || fitScale));
       }
       const clamped = clampPan(vs.panX, vs.panY, vw, vh, natW, natH, vs.scale);
       vs.panX = clamped.panX;
@@ -199,6 +253,7 @@ export function createZoomMediaEntry(layer, item) {
     vs.scale = step.scale;
     vs.panX = step.panX;
     vs.panY = step.panY;
+    vs.nextPreset = 'actual';
     applyTransform({ notify: true });
   };
 
@@ -299,6 +354,7 @@ export function createZoomMediaEntry(layer, item) {
         vs.scale = step.scale;
         vs.panX = step.panX;
         vs.panY = step.panY;
+        vs.nextPreset = 'actual';
         entry.suppressClickUntil = Date.now() + 260;
         applyTransform({ notify: true });
       }
@@ -370,6 +426,7 @@ export function createZoomMediaEntry(layer, item) {
       vs.fit = true;
       vs.panX = 0;
       vs.panY = 0;
+      vs.nextPreset = 'actual';
       applyTransform({ notify: true });
     } else {
       const fitScale = computeFitScale(Math.max(1, entry.vw), Math.max(1, entry.vh), natW, natH);

@@ -1,10 +1,10 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
-import { createViewerZoomState } from '../framemono/zoom-media.js';
+import { createViewerZoomState, cycleViewerZoomPreset } from '../framemono/zoom-media.js';
 import { PALETTE } from './constants.js';
 import { formatBytes } from './formatters.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 
-export { createViewerZoomState };
+export { createViewerZoomState, cycleViewerZoomPreset };
 
 export function createViewerState() {
   return {
@@ -80,6 +80,67 @@ export function formatViewerStatus(percent, sizeBytes, maxWidth) {
     if (textWidth(cand) <= limit) return cand;
   }
   return '';
+}
+
+function buildViewerBottomLeftItems({ prefix, y, maxWidth, leftBtnX, zoomState, sizeBytes, onCycle }) {
+  const gapLimit = Math.floor(Number(maxWidth) || 0);
+  const tightLimit = Number.isFinite(Number(leftBtnX)) ? Math.max(gapLimit, Math.floor(Number(leftBtnX)) - 2) : gapLimit;
+  if (tightLimit < 3) return [];
+  const rawPct = zoomState?.percent;
+  const hasPct = Number.isFinite(Number(rawPct)) && Number(rawPct) > 0;
+  const sz = sizeBytes ? formatBytes(sizeBytes) : '';
+  const out = [];
+  if (hasPct) {
+    const pct = Math.round(Number(rawPct));
+    const btnText = `[${pct}%]`;
+    const btnW = textWidth(btnText);
+    if (btnW <= tightLimit) {
+      out.push({
+        id: `${prefix}-zoom`,
+        type: 'button',
+        x: 2,
+        y,
+        text: btnText,
+        bg: PALETTE.background,
+        label: `масштаб ${pct}%`,
+        onActivate: onCycle,
+      });
+      if (sz) {
+        const szText = ` · ${sz} `;
+        const szW = textWidth(szText);
+        if (btnW + szW <= gapLimit) {
+          out.push({
+            id: `${prefix}-sz`,
+            type: 'text',
+            x: 2 + btnW,
+            y,
+            width: szW,
+            text: szText,
+            color: PALETTE.muted,
+            bg: PALETTE.background,
+          });
+        }
+      }
+    }
+    return out;
+  }
+  if (sz) {
+    const szText = ` ${sz} `;
+    const szW = textWidth(szText);
+    if (szW <= gapLimit) {
+      out.push({
+        id: `${prefix}-sz`,
+        type: 'text',
+        x: 2,
+        y,
+        width: szW,
+        text: szText,
+        color: PALETTE.muted,
+        bg: PALETTE.background,
+      });
+    }
+  }
+  return out;
 }
 
 function buildArtifactExtraOptions(ctx, art) {
@@ -309,20 +370,20 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
     }
   }
 
-  const statusText = formatViewerStatus(m.viewer.percent, f.size, leftBtnX - 3);
-  if (statusText) {
-    const stW = textWidth(statusText);
-    items.push({
-      id: 'mp-sz',
-      type: 'text',
-      x: 2,
+  items.push(
+    ...buildViewerBottomLeftItems({
+      prefix: 'mp',
       y: h - 1,
-      width: stW,
-      text: statusText,
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-    });
-  }
+      maxWidth: leftBtnX - 3,
+      leftBtnX,
+      zoomState: m.viewer,
+      sizeBytes: f.size,
+      onCycle: () => {
+        cycleViewerZoomPreset(m.viewer);
+        draw();
+      },
+    })
+  );
 
   items.push(...footerItems);
   return {
@@ -487,19 +548,20 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
     onActivate: () => downloadMediaFile(f),
   });
 
-  const statusText = formatViewerStatus(viewer.zoom.percent, f.size, leftBtnX - 3);
-  if (statusText) {
-    items.push({
-      id: 'vp-sz',
-      type: 'text',
-      x: 2,
+  items.push(
+    ...buildViewerBottomLeftItems({
+      prefix: 'vp',
       y: footerY,
-      width: textWidth(statusText),
-      text: statusText,
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-    });
-  }
+      maxWidth: leftBtnX - 3,
+      leftBtnX,
+      zoomState: viewer.zoom,
+      sizeBytes: f.size,
+      onCycle: () => {
+        cycleViewerZoomPreset(viewer.zoom);
+        draw();
+      },
+    })
+  );
   items.push(...footerBtns);
   return items;
 }

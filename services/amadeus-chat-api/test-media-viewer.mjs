@@ -6,10 +6,12 @@ import { textWidth, widthOf } from './public/framemono/grid.js';
 import {
   clampPan,
   clampZoomScale,
+  computeCoverScale,
   computeFitScale,
   computePinchStep,
   computeZoomStep,
   createViewerZoomState,
+  cycleViewerZoomPreset,
 } from './public/framemono/zoom-media.js';
 import {
   buildViewerPaneItems,
@@ -93,6 +95,49 @@ test('formatViewerStatus shows percentage and gracefully degrades on narrow widt
   assert.equal(formatViewerStatus(60, 12345, 2), '');
 });
 
+test('cycleViewerZoomPreset cycles 100% -> contain -> cover -> 100% as one-shot actions without locking mode', () => {
+  const vs = {
+    ...createViewerZoomState(),
+    vw: 1152,
+    vh: 800,
+    natW: 1920,
+    natH: 1080,
+    scale: 0.6,
+    percent: 60,
+  };
+  assert.equal(computeCoverScale(1152, 800, 1920, 1080), 800 / 1080);
+
+  // Click 1 -> 100%
+  const c1 = cycleViewerZoomPreset(vs);
+  assert.equal(c1.applied, 'actual');
+  assert.equal(vs.scale, 1);
+  assert.equal(vs.percent, 100);
+  assert.equal(vs.fit, false);
+  assert.equal(vs.panX, 0);
+  assert.equal(vs.panY, 0);
+
+  // Click 2 -> contain (вписать)
+  const c2 = cycleViewerZoomPreset(vs);
+  assert.equal(c2.applied, 'contain');
+  assert.ok(Math.abs(vs.scale - 0.6) < 1e-6);
+  assert.equal(vs.percent, 60);
+  assert.equal(vs.fit, false);
+
+  // Click 3 -> cover (заполнить)
+  const c3 = cycleViewerZoomPreset(vs);
+  assert.equal(c3.applied, 'cover');
+  assert.ok(Math.abs(vs.scale - 800 / 1080) < 1e-6);
+  assert.equal(vs.percent, 74);
+  assert.equal(vs.fit, false);
+
+  // Click 4 -> back to 100%
+  const c4 = cycleViewerZoomPreset(vs);
+  assert.equal(c4.applied, 'actual');
+  assert.equal(vs.scale, 1);
+  assert.equal(vs.percent, 100);
+  assert.equal(vs.fit, false);
+});
+
 test('viewer modal renders fullscreen toggle, dock button, zoom percentage, and spans app area in fullscreen', async (t) => {
   const hook = registerHooks({
     resolve(spec, ctx, next) {
@@ -109,7 +154,7 @@ test('viewer modal renders fullscreen toggle, dock button, zoom percentage, and 
       kind: 'media-preview',
       file: imgFile,
       fullscreen: false,
-      viewer: { ...createViewerZoomState(), percent: 60 },
+      viewer: { ...createViewerZoomState(), vw: 1152, vh: 800, natW: 1920, natH: 1080, scale: 0.6, percent: 60 },
     };
     const state = { cols, rows: 32, modal, sessions: [] };
     const ctx = {
@@ -123,7 +168,9 @@ test('viewer modal renders fullscreen toggle, dock button, zoom percentage, and 
     const closeBtn = overlay.items.find((i) => i.id === 'mp-close');
     const fsBtn = overlay.items.find((i) => i.id === 'mp-fullscreen');
     const dockBtn = overlay.items.find((i) => i.id === 'mp-dock');
+    const zoomBtn = overlay.items.find((i) => i.id === 'mp-zoom');
     const sz = overlay.items.find((i) => i.id === 'mp-sz');
+    const cp = overlay.items.find((i) => i.id === 'mp-cp');
     const media = overlay.items.find((i) => i.id === 'mp-img');
 
     assert.ok(closeBtn && fsBtn && dockBtn && media, `missing controls at cols=${cols}`);
@@ -133,9 +180,24 @@ test('viewer modal renders fullscreen toggle, dock button, zoom percentage, and 
     assert.ok(fsBtn.text.includes('⛶'));
     assert.ok(fsBtn.x + textWidth(fsBtn.text) < closeBtn.x, `fs overlaps close at cols=${cols}`);
     assert.ok(dockBtn.x + textWidth(dockBtn.text) < fsBtn.x, `dock overlaps fs at cols=${cols}`);
-    assert.ok(sz && sz.text.includes('60%'), `zoom status missing 60% at cols=${cols}`);
-    assert.equal(sz.x, 2);
-    assert.equal(sz.y, overlay.height - 1);
+    assert.ok(zoomBtn && zoomBtn.type === 'button' && zoomBtn.text === '[60%]', `zoom button missing at cols=${cols}`);
+    assert.equal(zoomBtn.x, 2);
+    assert.equal(zoomBtn.y, overlay.height - 1);
+    assert.ok(zoomBtn.x + textWidth(zoomBtn.text) < cp.x, `zoom button overlaps copy at cols=${cols}`);
+    if (sz) {
+      assert.equal(sz.x, zoomBtn.x + textWidth(zoomBtn.text));
+      assert.ok(sz.x + sz.width < cp.x, `size overlaps copy at cols=${cols}`);
+    }
+
+    // Clicking scale button cycles 100% -> 60% (fit) -> 74% (fill) -> 100%
+    zoomBtn.onActivate();
+    assert.equal(buildModalOverlay(ctx).items.find((i) => i.id === 'mp-zoom').text, '[100%]');
+    buildModalOverlay(ctx).items.find((i) => i.id === 'mp-zoom').onActivate();
+    assert.equal(buildModalOverlay(ctx).items.find((i) => i.id === 'mp-zoom').text, '[60%]');
+    buildModalOverlay(ctx).items.find((i) => i.id === 'mp-zoom').onActivate();
+    assert.equal(buildModalOverlay(ctx).items.find((i) => i.id === 'mp-zoom').text, '[74%]');
+    buildModalOverlay(ctx).items.find((i) => i.id === 'mp-zoom').onActivate();
+    assert.equal(buildModalOverlay(ctx).items.find((i) => i.id === 'mp-zoom').text, '[100%]');
 
     // Toggle fullscreen
     fsBtn.onActivate();
@@ -193,16 +255,22 @@ test('viewer pane renders empty state, zoomable image/video, status percentage, 
       0
     );
     const media = items.find((i) => i.id === 'vp-video');
+    const zoomBtn = items.find((i) => i.id === 'vp-zoom');
     const sz = items.find((i) => i.id === 'vp-sz');
     const dl = items.find((i) => i.id === 'vp-dl');
     const cp = items.find((i) => i.id === 'vp-cp');
     assert.ok(media && media.type === 'video' && media.zoomable === true && media.controls === true);
     assert.ok(dl && dl.x + textWidth(dl.text) <= width - 1);
     if (cp) assert.ok(cp.x + textWidth(cp.text) < dl.x);
+    if (zoomBtn) {
+      assert.equal(zoomBtn.type, 'button');
+      assert.equal(zoomBtn.x, 2);
+      assert.equal(zoomBtn.y, 23);
+      assert.equal(zoomBtn.text, '[75%]');
+      assert.ok(zoomBtn.x + textWidth(zoomBtn.text) < (cp ? cp.x : dl.x));
+    }
     if (sz) {
-      assert.equal(sz.x, 2);
       assert.equal(sz.y, 23);
-      assert.ok(sz.text.includes('75%'));
       assert.ok(sz.x + sz.width < (cp ? cp.x : dl.x));
     }
   }
