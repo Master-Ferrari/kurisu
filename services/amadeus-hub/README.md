@@ -1,5 +1,15 @@
 # Amadeus Hub
 
+Для раздачи установщика Core после успешной сборки Amadeus Core Docker обновите файл на хосте Hub из того же коммита. Из корня checkout выполните
+
+```sh
+install -d -m 755 "$RELEASES/core"
+install -m 644 services/amadeus-core/install.sh "$RELEASES/core/install.sh.new"
+mv "$RELEASES/core/install.sh.new" "$RELEASES/core/install.sh"
+```
+
+Контейнер отдаёт только /core/install.sh из этого каталога. Сам установщик получает номер сборки, ревизию и контрольные суммы из ветки amadeus-core-releases.
+
 Публикация из корня чистого checkout на Linux с Node 24. Закрытый ключ хранится вне образа и каталога публикации. Создайте его один раз через openssl genpkey -algorithm ed25519 в защищённой папке. Передайте публичный ключ Core по независимому каналу.
 
 ```sh

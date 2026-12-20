@@ -8,16 +8,29 @@ export MSYS_NO_PATHCONV=1
 dest=${AMADEUS_CORE_DIR:-"$HOME/.amadeus-core"}
 mkdir -p "$dest"
 dest=$(cd "$dest" && pwd)
-if [[ -f "$dest/config" && ${1:-} != update ]]; then
-  exec bash "$dest/amadeus" "${1:-menu}"
+if [[ -f "$dest/config" && -f "$dest/amadeus" && ${1:-} != update ]]; then
+  case ${1:-} in
+    install|--local|'') exec bash "$dest/amadeus" menu ;;
+    *) exec bash "$dest/amadeus" "$1" ;;
+  esac
 fi
+case ${1:-} in
+  install|--local|update|'') ;;
+  status|logs|start|stop|restart)
+    # Compatibility with containers created before the interactive setup.
+    engine=${ENGINE:-docker}
+    name=${NAME:-amadeus-core}
+    if [[ $1 == status ]]; then exec "$engine" inspect --format '{{.State.Status}}' "$name"; fi
+    exec "$engine" "$1" "$name" ;;
+  *) echo 'сначала запусти установщик' >&2; exit 2 ;;
+esac
 engine=${ENGINE:-docker}
 if [[ -f "$dest/config" ]]; then read -r engine < "$dest/config"; fi
 [[ $engine == docker || $engine == podman ]] || exit 2
 tmp=$(mktemp -d "$dest/.install.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 base=https://raw.githubusercontent.com/Master-Ferrari/kurisu
-download() { curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$1" -o "$2"; }
+download() { curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 100 --speed-time 30 --retry 3 "$1" -o "$2"; }
 digest() {
   if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi
 }

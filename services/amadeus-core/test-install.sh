@@ -5,7 +5,8 @@ work=$(mktemp -d)
 export AMADEUS_CORE_DIR="$work/core" NAME="core-smoke-$$" ENGINE=${ENGINE:-docker}
 export AMADEUS_HUB_URL='' NONINTERACTIVE=1
 cleanup() {
-  "$ENGINE" rm -f "$NAME" "$NAME-previous" >/dev/null 2>&1 || :
+  "$ENGINE" rm -f "$NAME" >/dev/null 2>&1 || :
+  "$ENGINE" rm -f "$NAME-previous" >/dev/null 2>&1 || :
   "$ENGINE" volume rm "$NAME-data" >/dev/null 2>&1 || :
   rm -rf "$work"
 }
