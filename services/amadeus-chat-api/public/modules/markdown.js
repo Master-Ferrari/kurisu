@@ -30,6 +30,7 @@ export function setMermaidFontMetrics(fontSize, fontFamily, cellWidth = 0, cellH
 export { setMathFontMetrics };
 
 export const SHORT_BUBBLE_FRAME_W = 18;
+export const SHORT_BUBBLE_BTN_GAP = 4;
 
 let mdUiHandlers = { onRedraw: null, onPreviewImage: null };
 const carouselSlideIndex = new Map();
@@ -904,7 +905,7 @@ export function renderMarkdownBlocksToItems(
         const copyW = textWidth(copyTxt);
         const label = b.info ? `${b.lang} · ${b.info}` : b.lang;
         const codeHead = fitText(`╭─ ${label} `, Math.max(4, codeW - copyW - 1), true);
-        const codeTopW = Math.min(codeW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(codeHead) + 1 + copyW));
+        const codeTopW = Math.min(codeW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(codeHead) + SHORT_BUBBLE_BTN_GAP + copyW));
         const codeRule = Math.max(1, codeTopW - textWidth(codeHead) - copyW);
         const codeHeadW = Math.max(1, codeTopW - copyW);
         const codeBotW = Math.max(2, Math.min(codeW, SHORT_BUBBLE_FRAME_W));
@@ -997,7 +998,7 @@ export function renderMarkdownBlocksToItems(
       const btns = [toggleTxt, ...(zoomTxt ? [zoomTxt] : []), copyTxt];
       const btnsTotalW = btns.reduce((acc, s, i) => acc + textWidth(s) + (i > 0 ? 1 : 0), 0);
       const headLbl = fitText('╭─ mermaid ', Math.max(4, boxW - btnsTotalW - 1), true);
-      const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headLbl) + 1 + btnsTotalW));
+      const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headLbl) + SHORT_BUBBLE_BTN_GAP + btnsTotalW));
       const ruleW = Math.max(1, topW - textWidth(headLbl) - btnsTotalW);
       const headAreaW = Math.max(1, topW - btnsTotalW);
       const botW = Math.max(2, Math.min(boxW, SHORT_BUBBLE_FRAME_W));
@@ -1172,7 +1173,7 @@ export function renderMarkdownBlocksToItems(
       const btns = [toggleTxt, ...(zoomTxt ? [zoomTxt] : []), copyTxt];
       const btnsTotalW = btns.reduce((acc, s, i) => acc + textWidth(s) + (i > 0 ? 1 : 0), 0);
       const headLbl = fitText('╭─ latex ', Math.max(4, boxW - btnsTotalW - 1), true);
-      const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headLbl) + 1 + btnsTotalW));
+      const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headLbl) + SHORT_BUBBLE_BTN_GAP + btnsTotalW));
       const ruleW = Math.max(1, topW - textWidth(headLbl) - btnsTotalW);
       const headAreaW = Math.max(1, topW - btnsTotalW);
       const botW = Math.max(2, Math.min(boxW, SHORT_BUBBLE_FRAME_W));
@@ -1355,7 +1356,7 @@ export function renderMarkdownBlocksToItems(
       const dotsStr = total > 1 && total <= 10 ? ' ' + slides.map((_, si) => (si === curIdx ? '●' : '○')).join('') + ' ' : ' ';
       const titleBase = `╭─ карусель · ${curIdx + 1}/${total}${dotsStr}`;
       const headText = fitText(titleBase, Math.max(8, boxW - navW - 1), true);
-      const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headText) + 1 + navW));
+      const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headText) + (navW ? SHORT_BUBBLE_BTN_GAP : 1) + navW));
       const ruleW = Math.max(1, topW - textWidth(headText) - navW);
       const headAreaW = Math.max(1, topW - navW);
       const botW = Math.max(2, Math.min(boxW, SHORT_BUBBLE_FRAME_W));
