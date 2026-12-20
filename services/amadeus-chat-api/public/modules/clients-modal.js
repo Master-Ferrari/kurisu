@@ -1,4 +1,4 @@
-import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
+import { fitButtonText, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { PALETTE } from './constants.js';
 import {
   compareCoreVersion,
@@ -258,7 +258,7 @@ export function buildClientsModal(ctx, m) {
       const highlightDesktop = desktopOutdated && !upd.busy;
       offActionBtns.push({
         id: 'upd-auto',
-        text: fitText(upd.busy ? '[обновление…]' : '[↑ обновить и перезапустить]', cardInnerW, true),
+        text: fitButtonText(upd.busy ? '[обновление…]' : '[↑ обновить и перезапустить]', cardInnerW, true),
         ...(highlightDesktop ? { color: PALETTE.green } : { intent: 'success' }),
         disabled: Boolean(upd.busy),
         label: 'скачать обновление, заменить приложение и перезапустить Amadeus',
@@ -269,7 +269,7 @@ export function buildClientsModal(ctx, m) {
       const highlightUi = webOutdated && !upd.busy;
       offActionBtns.push({
         id: 'cli-reload-ui',
-        text: fitText(webOutdated ? '[↑ перезапуск UI]' : '[перезапуск UI]', cardInnerW, true),
+        text: fitButtonText(webOutdated ? '[↑ перезапуск UI]' : '[перезапуск UI]', cardInnerW, true),
         ...(highlightUi ? { color: PALETTE.green } : {}),
         disabled: Boolean(upd.busy),
         label: 'перезапустить UI Amadeus',
@@ -326,7 +326,7 @@ export function buildClientsModal(ctx, m) {
         type: 'button',
         x: 2,
         y: cy++,
-        text: fitText(btn.text, cardInnerW, true),
+        text: fitButtonText(btn.text, cardInnerW, true),
         ...(highlightManual ? { color: PALETTE.green } : {}),
         intent: !highlightManual && !canSelfUpdate && curPlat === btn.plat ? 'success' : undefined,
         disabled: Boolean(upd.busy),
@@ -617,7 +617,7 @@ export function buildClientsModal(ctx, m) {
           type: 'button',
           x: 2,
           y: cy++,
-          text: fitText(`[↓ ${b.label}]`, cardInnerW, true),
+          text: fitButtonText(`[↓ ${b.label}]`, cardInnerW, true),
           intent: curPlat === b.target ? 'success' : undefined,
           onActivate: () => {
             downloadMediaFile({ name: filename, downloadUrl: url });

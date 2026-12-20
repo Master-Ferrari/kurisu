@@ -203,7 +203,7 @@ export function buildArtifactsPaneItems(ctx, rightX, panelTop, rightW, panelH, h
             x: bx + 1,
             y: by + Math.floor(previewH / 2) + 1,
             width: tileW - 2,
-            text: fitText('[⌘ файл на пк]', tileW - 2, true),
+            text: '[⌘ файл на пк]',
             onActivate: () => {
               openArtifact(art);
             },

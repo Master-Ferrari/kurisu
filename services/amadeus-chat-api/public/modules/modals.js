@@ -1,4 +1,4 @@
-import { fitText, textWidth, wrapWords } from '/app/framemono/index.js';
+import { fitButtonText, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { buildChatSnapshotsModalOverlay, formatDeleteSnapshotsWarning } from './snapshots-pane.js';
 import { actionButton } from './ui-actions.js';
 import { modelPicker, selectedEffort, modelsForEngine } from './model-selection.js';
@@ -1544,7 +1544,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         type: 'button',
         x: 3,
         y: ry,
-        text: fitText(autoText, innerW, true),
+        text: fitButtonText(autoText, innerW, true),
         intent: 'success',
         disabled: Boolean(upd.busy),
         label: 'скачать обновление, заменить приложение и перезапустить Amadeus',
@@ -1610,7 +1610,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         type: 'button',
         x: 3,
         y: ry,
-        text: fitText(btn.text, innerW, true),
+        text: fitButtonText(btn.text, innerW, true),
         color: manualColor(btn.plat),
         disabled: Boolean(upd.busy),
         onActivate: () => dlPlatform(btn.plat, btn.file),

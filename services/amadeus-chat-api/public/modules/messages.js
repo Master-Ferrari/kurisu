@@ -1,6 +1,6 @@
 import { buildMessageTrayPlan, emitMessageTrayItems } from './message-tray.js';
 import { getWebLinkOpenersVersion, hasCustomWebLinkOpener, openWebLink, openWebLinkExternal } from './web-links.js';
-import { buildMessageSelectionRegion, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
+import { buildMessageSelectionRegion, fitButtonText, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatCountdownCompact, formatElapsed, formatShortTime, formatTokensShort, resolveMessageBubbleBodyWidth, resolveMessageTrackLayout } from './formatters.js';
 import {
@@ -723,14 +723,14 @@ export function buildMessageItems(ctx, innerW, viewH) {
           const liveFromSse = !t.done && t.sessionKey ? String(state.liveStatusBySession?.[t.sessionKey] || '').trim() : '';
           const statusRaw = String(liveFromSse || t.liveStatus || (t.done ? 'готово' : 'думает…')).trim().toLowerCase();
           const linkMaxW = statusRaw ? Math.max(8, Math.floor(rowAvailW * 0.55)) : rowAvailW;
-          const fittedLink = fitText(rawLinkLabel, linkMaxW, true);
+          const fittedLink = fitButtonText(rawLinkLabel, linkMaxW, true);
           const linkW = textWidth(fittedLink);
           const sep = statusRaw ? ' · ' : '';
           const statusAvailW = Math.max(0, rowAvailW - linkW - textWidth(sep));
           const fittedStatus = statusAvailW >= 4 && statusRaw ? fitText(statusRaw, statusAvailW, true) : '';
           const rowTotalW = 4 + linkW + (fittedStatus ? textWidth(sep) + textWidth(fittedStatus) : 0);
           contentMaxW = Math.max(contentMaxW, rowTotalW);
-          preparedTargets.push({ t, isErr, linkUrl, fittedLink, linkW, sep, fittedStatus });
+          preparedTargets.push({ t, isErr, linkUrl, rawLinkLabel, fittedLink, linkW, sep, fittedStatus });
         }
       }
 
@@ -777,7 +777,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           y++;
         });
       } else {
-        preparedTargets.forEach(({ t, isErr, linkUrl, fittedLink, linkW, sep, fittedStatus }, ti) => {
+        preparedTargets.forEach(({ t, isErr, linkUrl, rawLinkLabel, fittedLink, linkW, sep, fittedStatus }, ti) => {
           items.push({ id: `wait-${idx}-r-${ti}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
           if (t.done) {
             items.push({
@@ -813,9 +813,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
               y,
               width: Math.max(1, linkW),
               fullHitWidth: true,
-              text: fittedLink,
+              text: rawLinkLabel,
               color: PALETTE.muted,
-              label: `открыть ссылку ${fittedLink}`,
+              label: `открыть ссылку ${rawLinkLabel}`,
               onActivate: () => openChatRef(linkUrl),
             });
           } else {

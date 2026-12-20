@@ -101,6 +101,19 @@ export function fitText(text, width, ellipsis = false) {
   return out + (truncate ? '…' : '');
 }
 
+export function fitButtonText(text, width, ellipsis = false) {
+  if (width <= 0) return '';
+  const s = String(text).replace(/[\r\n\t]/g, ' ');
+  if (textWidth(s) <= width) return s;
+  const open = s[0];
+  const close = open === '(' ? ')' : open === '[' ? ']' : '';
+  if (close && s.length >= 2 && s[s.length - 1] === close) {
+    if (width >= 3) return open + fitText(s.slice(1, -1), width - 2, ellipsis) + close;
+    if (width === 2) return open + close;
+  }
+  return fitText(s, width, ellipsis);
+}
+
 export function wrapText(text, width) {
   if (!Number.isInteger(width) || width < 1) throw new RangeError('width must be positive');
   const lines = [];

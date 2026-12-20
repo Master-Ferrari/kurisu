@@ -1,6 +1,6 @@
 import { hasPtMonoGlyph } from './font-coverage.js';
 import { createZoomMediaEntry, updateZoomMediaEntry } from './zoom-media.js';
-import { Grid, glyphs, widthOf, textWidth, fitText, wrapText, wrapWords, STATUS_GLYPHS } from './grid.js';
+import { Grid, glyphs, widthOf, textWidth, fitText, fitButtonText, wrapText, wrapWords, STATUS_GLYPHS } from './grid.js';
 import {
   buildMessageSelectionRegion,
   buildSelectionRowPlans,
@@ -8,7 +8,7 @@ import {
   findSelectionStartRegion,
   isPointInSelectionDragZone,
 } from './selection.js';
-export { Grid, glyphs, widthOf, textWidth, fitText, wrapText, wrapWords, buildMessageSelectionRegion };
+export { Grid, glyphs, widthOf, textWidth, fitText, fitButtonText, wrapText, wrapWords, buildMessageSelectionRegion };
 
 export function buttonText(text, held = false, bracket = false) {
   text = String(text);
@@ -33,7 +33,7 @@ function menuBranch(menu, index) {
 }
 
 function menuOptionLabel(menu, option, held = false) {
-  const text = fitText(buttonText(option.text, held, true), menu.listW - 2);
+  const text = fitButtonText(buttonText(option.text, held, true), menu.listW - 2, true);
   const x = menu.openLeft ? menu.branchX - 1 - textWidth(text) : menu.branchX + 2;
   return { text, x };
 }
@@ -1477,9 +1477,10 @@ export class FrameMono {
   }
 
   actionWidth(item) {
-    const text = fitText(
-      this.displayText(item),
-      item.width ?? Math.max(1, textWidth(this.displayText(item))),
+    const disp = this.displayText(item);
+    const text = fitButtonText(
+      disp,
+      item.width ?? Math.max(1, textWidth(disp)),
       item.ellipsis ?? true
     );
     return item.fullHitWidth && item.width ? item.width : textWidth(text.trimEnd());
@@ -1535,9 +1536,13 @@ export class FrameMono {
       return;
     }
     const clipW = item.marqueeWidth ?? item.width ?? 1;
-    const gs = glyphs(this.marqueeText(item));
+    const rawText = this.marqueeText(item);
+    const isAction = ['button', 'link', 'menu'].includes(item.type);
+    const enclosed = isAction && clipW >= 3 && rawText.startsWith('(') && rawText.endsWith(')');
+    const innerClipW = enclosed ? clipW - 2 : clipW;
+    const gs = glyphs(enclosed ? rawText.slice(1, -1) : rawText);
     let maxShift = 0;
-    while (maxShift < gs.length && textWidth(gs.slice(maxShift).join('')) > clipW) {
+    while (maxShift < gs.length && textWidth(gs.slice(maxShift).join('')) > innerClipW) {
       maxShift++;
     }
     this.paint();
@@ -4309,16 +4314,26 @@ export class FrameMono {
           : ['button', 'link', 'menu'].includes(item.type)
             ? this.displayText(item)
             : value;
+      const isActionItem = ['button', 'link', 'menu'].includes(item.type);
       const wrapW = item.type === 'textarea' ? Math.max(1, width - 1) : item.marqueeWidth ?? width;
       let lines;
       if (item.wrap || item.type === 'textarea') {
         lines = wrapWords(text, wrapW).slice(0, height);
       } else if (item.marquee !== false && item.id === this.marqueeId) {
-        const gs = glyphs(String(text));
-        const sliced = gs.slice(this.marqueeOffset).join('');
-        lines = [fitText(sliced, wrapW, false)];
+        const enclosed = isActionItem && wrapW >= 3 && text.startsWith('(') && text.endsWith(')');
+        if (enclosed) {
+          const gs = glyphs(text.slice(1, -1));
+          const sliced = gs.slice(this.marqueeOffset).join('');
+          const innerFit = fitText(sliced, wrapW - 2, false);
+          const pad = Math.max(0, wrapW - 2 - textWidth(innerFit));
+          lines = ['(' + innerFit + ' '.repeat(pad) + ')'];
+        } else {
+          const gs = glyphs(String(text));
+          const sliced = gs.slice(this.marqueeOffset).join('');
+          lines = [fitText(sliced, wrapW, false)];
+        }
       } else {
-        lines = [fitText(text, wrapW, item.ellipsis ?? true)];
+        lines = [isActionItem ? fitButtonText(text, wrapW, item.ellipsis ?? true) : fitText(text, wrapW, item.ellipsis ?? true)];
       }
       const resolvedTextBg = item.textBg === true ? p.background : item.textBg;
       const lineBg = item.bg ?? (item.type === 'input' && p.surface && p.surface !== p.background ? p.surface : undefined);
