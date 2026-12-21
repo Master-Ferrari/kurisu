@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Amadeus</title>
+  <meta name="description" content="Amadeus — self-hosted платформа для работы с ИИ-агентами из браузера, десктопа, телефона и Telegram с доступом к твоим проектам и ПК.">
+  <meta property="og:title" content="Amadeus">
+  <meta property="og:description" content="self-hosted платформа для работы с ИИ-агентами из браузера, десктопа, телефона и Telegram.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://amadeus.master-ferrari.com/">
+  <meta name="theme-color" content="#130e20">
+  <link rel="icon" type="image/svg+xml" href="./site-assets/favicon.svg">
+  <link rel="stylesheet" href="./site-assets/framemono/style.css">
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: #130e20;
+      color: #eee2ee;
+      font-family: "IBM Plex Mono", "JetBrains Mono", monospace;
+    }
+    body {
+      display: flex;
+      justify-content: center;
+      padding: 12px 0 24px;
+      box-sizing: border-box;
+    }
+    main {
+      width: max-content;
+    }
+    .fm .fm-node:focus-visible:is(button, a) {
+      opacity: 1;
+      color: transparent;
+      outline: 1px dotted var(--fm-light, var(--fm-pos));
+      outline-offset: -1px;
+    }
+    noscript {
+      display: block;
+      max-width: 72ch;
+      padding: 24px;
+      line-height: 1.6;
+    }
+    noscript a {
+      color: #ffb4d1;
+    }
+    noscript pre {
+      overflow-x: auto;
+      padding: 12px;
+      border: 1px solid #452e5c;
+      border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <main aria-label="Amadeus"></main>
+  <noscript>
+    <h1>Amadeus</h1>
+    <p>self-hosted платформа для работы с ИИ-агентами (agy, codex) из браузера, десктопа, телефона и Telegram — с доступом к твоим проектам и ПК.</p>
+    <p>установка Amadeus Core:</p>
+    <pre>bash &lt;(curl -fsSL https://amadeus-hub.master-ferrari.com/core/install.sh)</pre>
+    <p>
+      <a href="/app/">открыть Amadeus</a> ·
+      <a href="https://github.com/Master-Ferrari/kurisu">GitHub</a> ·
+      <a href="https://framemono.master-ferrari.com">FrameMono</a>
+    </p>
+  </noscript>
+  <script type="module" src="./site-assets/main.js"></script>
+</body>
+</html>

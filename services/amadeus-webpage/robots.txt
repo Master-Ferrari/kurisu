@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /app/
+Disallow: /device/
+Disallow: /snapshots/
+Disallow: /_page-sdk/
+Disallow: /_page-frame/
+Disallow: /_page-api/
