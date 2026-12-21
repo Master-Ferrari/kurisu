@@ -383,6 +383,7 @@ export function resolveExecutionWorkspace({
   numberedDevices = null,
   clientDeviceId = "",
   tokenLease = null,
+  sandboxedRemote = false,
 }) {
   const owner = String(session.owner);
   const leaseOpts = tokenLease && typeof tokenLease === "object"
@@ -446,7 +447,7 @@ export function resolveExecutionWorkspace({
   }
 
   const hostActive = Boolean(hostItem && isAdmin);
-  const mounts = !hostActive && usesSandbox(owner, bwrapBin) ? repoMounts(ownerRoot, extraBindDirs) : [];
+  const mounts = !hostActive && (usesSandbox(owner, bwrapBin) || sandboxedRemote) ? repoMounts(ownerRoot, extraBindDirs) : [];
   const agentCwd = agentPath(mounts, cwd);
   if (vmItem) {
     const isPersonalRoot = cwd === ownerRoot && (!vmItem.relPath || vmItem.relPath === ".");

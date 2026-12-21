@@ -12,6 +12,9 @@ if (process.env.AMADEUS_SANDBOX === "0" || process.env.AMADEUS_SANDBOX_EXEMPT_OW
     !fs.existsSync(DEFAULT_BWRAP_BIN) || !config.userBase?.startsWith("/") || !config.engines.length) {
   throw new Error("Node requires bwrap, absolute userBase and at least one engine");
 }
+if (config.trustedNative && (config.id !== "nd1" || config.shared !== true)) {
+  throw new Error("trustedNative requires id=nd1 and shared=true");
+}
 const titles = new Map();
 const engines = {};
 for (const name of config.engines) {

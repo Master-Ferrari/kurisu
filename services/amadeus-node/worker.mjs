@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import { once } from "node:events";
 import path from "node:path";
 import { callbacks, channel } from "../amadeus-chat-api/node-wire.mjs";
@@ -6,8 +8,48 @@ import { packFiles, unpackFiles } from "../amadeus-chat-api/node-files.mjs";
 import { extractMarkdownMediaRefs, stripMediaDirectives } from "../amadeus-chat-api/media-store.mjs";
 import { isValidOwner } from "../amadeus-chat-api/user-scope.mjs";
 import {
-  PC_MCP_SCRIPT, USER_MCP_BRIDGE_SCRIPT, resolveExecutionWorkspace, hostFilePath,
+  PC_MCP_SCRIPT, USER_MCP_BRIDGE_SCRIPT, ensureOwnerWorkspaceDir, resolveExecutionWorkspace, hostFilePath,
 } from "../amadeus-chat-api/sandbox.mjs";
+
+function isSubpathOrSame(parentDir, targetPath) {
+  const rel = path.relative(parentDir, targetPath);
+  return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+}
+
+function resolveSafeOwnerSubpath(ownerRoot, relPath, { allowRoot = true } = {}) {
+  if (typeof relPath !== "string" || relPath.includes("\0")) return null;
+  const clean = relPath.trim().replace(/\\/g, "/");
+  if (!clean || clean === ".") return allowRoot ? fs.realpathSync(ownerRoot) : null;
+  if (path.isAbsolute(clean)) return null;
+  try {
+    const rootReal = fs.realpathSync(ownerRoot);
+    const candidate = path.resolve(rootReal, clean);
+    const real = fs.realpathSync(candidate);
+    if (!isSubpathOrSame(rootReal, real)) return null;
+    if (!allowRoot && real === rootReal) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+function isEngineGeneratedFile(absPath) {
+  if (!absPath || !path.isAbsolute(absPath)) return false;
+  try {
+    const real = fs.realpathSync(absPath);
+    const stat = fs.statSync(real);
+    if (!stat.isFile() || stat.size <= 0) return false;
+    const codexGenRoot = path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "generated_images");
+    const agyBrainRoot = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
+    for (const root of [codexGenRoot, agyBrainRoot]) {
+      try {
+        const rootReal = fs.realpathSync(root);
+        if (real !== rootReal && isSubpathOrSame(rootReal, real)) return true;
+      } catch {}
+    }
+  } catch {}
+  return false;
+}
 
 function bindMcp(spec, port) {
   if (!spec) return null;
@@ -17,20 +59,50 @@ function bindMcp(spec, port) {
     envList: Object.entries(envMap).map(([name, value]) => ({ name, value })) };
 }
 
-async function outputs(result, mounts) {
+async function outputs(result, env, { trustedNative = false, sharedStorage = false } = {}) {
   const { paths, cleanText } = stripMediaDirectives(result.text || "");
-  const refs = new Set([...paths, ...extractMarkdownMediaRefs(cleanText).map(x => x.path),
-    ...(result.generatedPaths || [])]);
+  const generatedSet = new Set((result.generatedPaths || []).filter(p => typeof p === "string"));
+  const refs = new Set([...paths, ...extractMarkdownMediaRefs(cleanText).map(x => x.path), ...generatedSet]);
   const files = [];
-  for (const ref of refs) {
-    if (typeof ref !== "string" || !ref.startsWith("/repo/")) continue;
-    const absPath = hostFilePath(mounts, ref, true);
-    if (absPath) files.push({ ref, name: path.basename(ref), absPath });
+  const sharedRefs = [];
+  let ownerRootReal = "";
+  if (sharedStorage && env.ownerRoot) {
+    try { ownerRootReal = fs.realpathSync(env.ownerRoot); } catch {}
   }
-  return packFiles(files);
+  for (const ref of refs) {
+    if (typeof ref !== "string") continue;
+    let absPath = null;
+    if (ref.startsWith("/repo/")) {
+      absPath = hostFilePath(env.mounts, ref, true);
+      if (!absPath && env.unsandboxed && ownerRootReal) {
+        absPath = resolveSafeOwnerSubpath(ownerRootReal, ref.slice("/repo/".length), { allowRoot: false });
+      }
+    } else if (trustedNative && generatedSet.has(ref) && isEngineGeneratedFile(ref)) {
+      absPath = fs.realpathSync(ref);
+    } else if (sharedStorage && env.unsandboxed && ownerRootReal && path.isAbsolute(ref)) {
+      try {
+        const real = fs.realpathSync(ref);
+        if (real !== ownerRootReal && isSubpathOrSame(ownerRootReal, real)) absPath = real;
+      } catch {}
+    }
+    if (!absPath) continue;
+    if (sharedStorage && ownerRootReal && absPath !== ownerRootReal && isSubpathOrSame(ownerRootReal, absPath)) {
+      const relPath = path.relative(ownerRootReal, absPath).split(path.sep).join("/");
+      sharedRefs.push({ ref, relPath });
+    } else {
+      files.push({ ref, name: path.basename(absPath), absPath });
+    }
+  }
+  return { files: await packFiles(files), ...(sharedRefs.length ? { sharedRefs } : {}) };
 }
 
-export async function serveNode(socket, { id, engines, userBase, titles, closed, shared = false, version, update, withActivity = fn => fn() }, containerOwner = null) {
+export async function serveNode(socket, { id, engines, userBase, titles, closed, shared = false, trustedNative = false, sharedStorage = false, allowHost = false, hostOwners = null, version, update, withActivity = fn => fn() }, containerOwner = null) {
+  if (trustedNative && (id !== "nd1" || !shared || containerOwner !== null)) {
+    throw new Error("trustedNative is only allowed for shared native nd1");
+  }
+  if (sharedStorage && !trustedNative) {
+    throw new Error("sharedStorage requires trustedNative");
+  }
   // Local CLI subprocesses use their normal stdio MCP bridge. Only a scoped
   // handle, never a Core credential, crosses the connection.
   const upgradeSockets = new Set();
@@ -149,26 +221,74 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
       case "runTurn": case "readContextUsage": case "forkSession": case "rewindSession": break;
       default: throw new Error("unknown operation");
     }
-    const { session, workspace, attachments, ...opts } = args;
+    const { session, workspace, attachments, sharedAttachments, ...opts } = args;
     if (!isValidOwner(session.owner) || session.nodeId !== id || session.engine !== engine ||
         (!shared && containerOwner !== null && session.owner !== containerOwner)) {
       throw new Error("invalid route");
     }
     // Resolve all paths locally. Never accept bind mounts or an executable from Core.
     // Only owner-only Docker mode runs directly in the original /repo.
-    const env = containerOwner !== null && !shared
-      ? { cwd: "/repo", ownerRoot: "/repo", extraBindDirs: [], unsandboxed: false,
-          mounts: [{ host: "/repo", guest: "/repo" }] }
-      : resolveExecutionWorkspace({ session: { ...session, workspace: { mode: "none" } }, userBase });
-    if (shared && (env.unsandboxed || !env.mounts.some(m => m.guest === "/repo" && m.host === env.ownerRoot))) {
+    let env;
+    let hostPermitted = false;
+    if (containerOwner !== null && !shared) {
+      env = { cwd: "/repo", ownerRoot: "/repo", extraBindDirs: [], unsandboxed: false,
+        mounts: [{ host: "/repo", guest: "/repo" }] };
+    } else if (trustedNative) {
+      const ownerRoot = ensureOwnerWorkspaceDir(session.owner, userBase);
+      const trusted = workspace?.trusted || {};
+      hostPermitted = Boolean(
+        allowHost && trusted.allowHost &&
+        (!Array.isArray(hostOwners) || hostOwners.includes(String(session.owner)))
+      );
+      const wsItems = [];
+      if (trusted.allowVm) {
+        const rel = typeof trusted.vmRelPath === "string" ? trusted.vmRelPath : ".";
+        const targetAbs = resolveSafeOwnerSubpath(ownerRoot, rel, { allowRoot: true });
+        if (targetAbs) {
+          const cleanRel = path.relative(fs.realpathSync(ownerRoot), targetAbs).split(path.sep).join("/") || ".";
+          wsItems.push({ mode: "vm", rootId: "personal", relPath: cleanRel, absPath: targetAbs });
+        }
+      }
+      if (hostPermitted) {
+        wsItems.push({ mode: "host", name: "vm Amadeus" });
+      }
+      const effectiveWorkspace = wsItems.length === 0 ? { mode: "none" }
+        : wsItems.length === 1 ? wsItems[0] : { mode: "multi", items: wsItems };
+      env = resolveExecutionWorkspace({
+        session: { ...session, workspace: effectiveWorkspace },
+        userBase,
+        isAdmin: hostPermitted,
+      });
+    } else {
+      env = resolveExecutionWorkspace({ session: { ...session, workspace: { mode: "none" } }, userBase });
+    }
+    if (shared && !hostPermitted && (env.unsandboxed || !env.mounts.some(m => m.guest === "/repo" && m.host === env.ownerRoot))) {
       throw new Error("isolated workspace required");
     }
     const port = proxy.address().port;
-    const workspaceEnv = { ...env, workspaceHint: workspace.workspaceHint, senderPc: workspace.senderPc,
+    let workspaceHint = workspace.workspaceHint;
+    if (hostPermitted && env.unsandboxed && typeof workspaceHint === "string") {
+      workspaceHint = workspaceHint.replace(
+        /(\[Amadeus host VM workspace \(vm Amadeus\): )[^.\n]+/,
+        `$1${env.cwd}`
+      );
+    }
+    const workspaceEnv = { ...env, workspaceHint, senderPc: workspace.senderPc,
       mcpCatalog: workspace.mcpCatalog, mcpPc: bindMcp(workspace.mcpPc, port),
       mcpAmadeus: bindMcp(workspace.mcpAmadeus, port), mcpUser: workspace.mcpUser.map(x => bindMcp(x, port)) };
     if (op !== "runTurn") return adapter[op]({ ...opts, session, sourceSession: session, workspaceEnv });
-    const localFiles = await unpackFiles(env.ownerRoot, attachments);
+    const sharedLocalFiles = [];
+    if (sharedStorage && Array.isArray(sharedAttachments)) {
+      for (const att of sharedAttachments) {
+        if (!att || typeof att.sharedRelPath !== "string") continue;
+        const absPath = resolveSafeOwnerSubpath(env.ownerRoot, att.sharedRelPath, { allowRoot: false });
+        if (absPath) {
+          sharedLocalFiles.push({ absPath, name: att.name || path.basename(absPath), mime: att.mime || "" });
+        }
+      }
+    }
+    const unpackedFiles = await unpackFiles(env.ownerRoot, attachments);
+    const localFiles = [...sharedLocalFiles, ...unpackedFiles];
     const handlers = Object.fromEntries(callbacks.map(event => [event, (...values) => notify(event, values)]));
     const titleKeys = new Set();
     function track(thread) {
@@ -181,7 +301,8 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
     try {
       const result = await adapter.runTurn({ ...opts, session, workspaceEnv, attachments: localFiles, ...handlers,
         onThreadReady(info) { track(info.engineThreadId); handlers.onThreadReady(info); } });
-      return { result, files: await outputs(result, env.mounts) };
+      const out = await outputs(result, env, { trustedNative, sharedStorage });
+      return { result, ...out };
     } finally {
       for (const key of titleKeys) titles.delete(key);
     }
@@ -189,6 +310,8 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
   proxy.listen(0, "127.0.0.1");
   await once(proxy, "listening");
   await link.call("hello", { id, shared, version, engines: Object.keys(engines), capacity: engines.agy?.maxConcurrency,
-    flexibleAgy: engines.agy?.flexibleAgy === true });
+    flexibleAgy: engines.agy?.flexibleAgy === true,
+    ...(trustedNative ? { trustedNative: true } : {}),
+    ...(sharedStorage ? { sharedStorage: true } : {}) });
   return link;
 }

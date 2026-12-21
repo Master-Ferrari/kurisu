@@ -612,7 +612,7 @@ export function createChatOrchestrator(opts) {
       const phase = opts.nodes.updates.status?.(session.nodeId)?.phase;
       return phase === "offline" ? "node_offline" : "node_updating";
     }
-    if (session.nodeId && session.nodeId !== "nd1" && opts.nodes?.inspect) {
+    if (session.nodeId && opts.nodes?.inspect) {
       const node = opts.nodes.inspect(String(req.owner), session.nodeId);
       if (node && !node.online) return "node_offline";
     }
@@ -974,6 +974,7 @@ export function createChatOrchestrator(opts) {
           isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
           sessionMcps, numberedDevices, clientDeviceId,
           tokenLease: { leaseId: currentLeaseId, requireActiveTurn: true },
+          sandboxedRemote: Boolean(opts.nodes?.isTrustedNative?.(session.nodeId)),
         });
         // Engines may cache tools/list across turns. Keep the compact catalog in sync.
         if (!compact && workspaceEnv.mcpAmadeus && opts.mcpAccess) {

@@ -289,7 +289,15 @@ bot() {
       fi
     done
   fi
-  printf '%s' "$token" | "$engine" run --rm -i --network none -v "$name-data:/data" "$image" \
+  local data_mount="$name-data" user_arg=()
+  if [[ -f overrides.env ]]; then
+    local DATA_MOUNT='' CONTAINER_USER=''
+    # shellcheck disable=SC1091
+    source ./overrides.env
+    if [[ -n ${DATA_MOUNT:-} ]]; then data_mount=$DATA_MOUNT; fi
+    if [[ -n ${CONTAINER_USER:-} ]]; then user_arg=(--user "$CONTAINER_USER"); fi
+  fi
+  printf '%s' "$token" | "$engine" run --rm -i --network none "${user_arg[@]}" -v "$data_mount:/data" "$image" \
     sh -ec 'umask 077; cat >/data/.bot-new; mv /data/.bot-new /data/telegram.token'
   note 'bot token saved'
 }
@@ -666,7 +674,17 @@ ready() {
 
 run() {
   local args=() public_url='' extra_origins='' host_lan_ip='' proxy_mode='external' d
-  local -a dom_arr=() extra_list=()
+  local data_mount="$name-data" restart_policy='unless-stopped' network_mode='' container_user=''
+  local -a dom_arr=() extra_list=() EXTRA_RUN_ARGS=()
+  if [[ -f overrides.env ]]; then
+    local DATA_MOUNT='' RESTART_POLICY='' NETWORK_MODE='' CONTAINER_USER=''
+    # shellcheck disable=SC1091
+    source ./overrides.env
+    if [[ -n ${DATA_MOUNT:-} ]]; then data_mount=$DATA_MOUNT; fi
+    if [[ -n ${RESTART_POLICY:-} ]]; then restart_policy=$RESTART_POLICY; fi
+    if [[ -n ${NETWORK_MODE:-} ]]; then network_mode=$NETWORK_MODE; fi
+    if [[ -n ${CONTAINER_USER:-} ]]; then container_user=$CONTAINER_USER; fi
+  fi
   if [[ $proxy == 1 ]]; then
     proxy_mode='caddy'
   elif [[ $proxy == 2 ]]; then
@@ -694,7 +712,9 @@ run() {
     extra_origins=$(IFS=','; printf '%s' "${extra_list[*]}")
   fi
   host_lan_ip=$(lan_ip || true)
-  if [[ $proxy == 1 ]]; then
+  if [[ $network_mode == host ]]; then
+    args=(--network host)
+  elif [[ $proxy == 1 ]]; then
     "$engine" network inspect "$name-net" >/dev/null 2>&1 || "$engine" network create "$name-net" >/dev/null || return 1
     args=(--network "$name-net" -p "$port:24781" -v "$name-caddy-cfg:/caddy-cfg")
   elif [[ $proxy == 0 && $lan_enabled == 0 ]]; then
@@ -704,15 +724,18 @@ run() {
     args=(-p "$port:24781")
     if [[ -n $net ]]; then args+=(--network "$net"); fi
   fi
-  "$engine" run -d --name "$name" --label "amadeus.install=$PWD" --restart unless-stopped "${args[@]}" \
-    -v "$name-data:/data" -e AMADEUS_ADMIN_ID="$admin" -e AMADEUS_PUBLIC_URL="$public_url" \
+  if [[ -n $container_user ]]; then
+    args+=(--user "$container_user")
+  fi
+  "$engine" run -d --name "$name" --label "amadeus.install=$PWD" --restart "$restart_policy" "${args[@]}" \
+    -v "$data_mount:/data" -e AMADEUS_ADMIN_ID="$admin" -e AMADEUS_PUBLIC_URL="$public_url" \
     -e AMADEUS_DOMAINS="$domains" -e AMADEUS_EXTRA_ORIGINS="$extra_origins" \
     -e AMADEUS_LAN_ENABLED="$lan_enabled" -e AMADEUS_LAN_ORIGIN="$lan_address" \
     -e AMADEUS_LAN_NODES="$lan_nodes" -e AMADEUS_HOST_LAN_IP="$host_lan_ip" \
     -e AMADEUS_PROXY_MODE="$proxy_mode" \
     -e AMADEUS_LISTEN_PORT="$port" -e AMADEUS_CORE_UPSTREAM="$name:24781" \
     -e AMADEUS_TG_POLLER="$poll" -e AMADEUS_HUB_URL="$hub" -e AMADEUS_HUB_KEY="$key" \
-    -e AMADEUS_HUB_MIRROR="$mirror" "$image" >/dev/null
+    -e AMADEUS_HUB_MIRROR="$mirror" "${EXTRA_RUN_ARGS[@]}" "$image" >/dev/null
 }
 
 deploy() {

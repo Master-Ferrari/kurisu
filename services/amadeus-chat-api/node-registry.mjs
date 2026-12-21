@@ -22,15 +22,27 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
   };
   let listener;
   if (config) {
+    const listenHost = config.host ?? "127.0.0.1";
+    const isLoopback = listenHost === "127.0.0.1" || listenHost === "::1";
     for (const entry of config.nodes) {
-      const { id, fingerprint, owners, engines } = entry;
-      if (!/^nd[1-9]\d{0,5}$/.test(id) || id === "nd1" || routes.has(id) || peers.has(fingerprint) ||
+      const { id, fingerprint, owners, engines, trustedNative } = entry;
+      const isTrustedNd1 = id === "nd1" && trustedNative === true && !routes.has("nd1") && isLoopback;
+      const ownersValid = isTrustedNd1 && (owners === undefined || owners === null)
+        ? true
+        : Array.isArray(owners) && owners.length > 0 && !owners.some(o => typeof o !== "string" || !o);
+      if (!/^nd[1-9]\d{0,5}$/.test(id) || (id === "nd1" && !isTrustedNd1) || routes.has(id) || peers.has(fingerprint) ||
+          (trustedNative && !isTrustedNd1) ||
           !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(fingerprint) ||
-          !Array.isArray(owners) || !owners.length || owners.some(o => typeof o !== "string" || !o) ||
+          !ownersValid ||
           !Array.isArray(engines) || !engines.length || engines.some(e => !["agy","codex"].includes(e))) {
         throw new Error("invalid Amadeus node config: " + id);
       }
-      const route = { engines, owners, id };
+      const route = {
+        engines,
+        ...(Array.isArray(owners) && owners.length ? { owners } : {}),
+        id,
+        ...(isTrustedNd1 ? { trustedNative: true } : {}),
+      };
       routes.set(id, route);
       peers.set(fingerprint, route);
     }
@@ -39,7 +51,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
       if (!route || route.socket || socket.alpnProtocol !== protocol) return socket.destroy();
       attach(route, socket);
     });
-    listener.listen(config.port ?? 24786, config.host ?? "127.0.0.1");
+    listener.listen(config.port ?? 24786, listenHost);
   }
   function attach(route, socket) {
     route.socket = socket;
@@ -49,12 +61,17 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
     const link = channel(socket, (method, args, notify) => {
       if (method === "hello" && !route.link) {
         if (!Array.isArray(args?.engines) || socket.destroyed) return socket.destroy();
+        if (route.trustedNative ? args.trustedNative !== true : (args.trustedNative || args.sharedStorage)) {
+          return socket.destroy();
+        }
         const available = (route.onHello ? ["agy", "codex"] : route.engines).filter(e => args.engines.includes(e));
         if (!available.length || args.id !== route.id) return socket.destroy();
         route.onHello?.(available);
         route.link = { ...link, available, grants, onTitle, models: new Map(),
           version: route.onHello && Number.isSafeInteger(args.version) && args.version >= 0 ? args.version : null,
           shared: args.shared === true, legacy: args.shared === undefined,
+          trustedNative: Boolean(route.trustedNative),
+          sharedStorage: Boolean(route.trustedNative && args.sharedStorage === true),
           flexibleAgy: args.flexibleAgy === true,
           capacity: Math.max(1, Number(args.capacity) || 1) };
         notifyLinkChange(route.id);
@@ -137,16 +154,22 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
       return () => linkListeners.delete(fn);
     },
     agyCeiling(id) {
-      const engine = id === "nd1" ? agyEngine : routes.get(id)?.link;
+      const route = routes.get(id);
+      const engine = route?.local ? agyEngine : route?.link;
       if (engine?.flexibleAgy) return Infinity;
       return engine?.capacity || engine?.maxConcurrency || (engine?.reserveTurn ? 1 : Infinity);
+    },
+    isTrustedNative(id) {
+      return Boolean(routes.get(String(id || ""))?.trustedNative);
     },
     list(owner) {
       return [...routes.keys()].map(id => inspect(String(owner), id)).filter(n => n?.engines.length);
     },
     async models(session) { return resolve(session).listModels(); },
     checkWorkspace(id, workspace) {
-      if (id !== "nd1" && workspaceItems(workspace).some(w => w.mode === "host")) {
+      const route = routes.get(id);
+      const allowHost = id === "nd1" && Boolean(route?.local || route?.trustedNative);
+      if (!allowHost && workspaceItems(workspace).some(w => w.mode === "host")) {
         fail(400, "прямой доступ к хосту недоступен на удалённой ноде");
       }
     },
