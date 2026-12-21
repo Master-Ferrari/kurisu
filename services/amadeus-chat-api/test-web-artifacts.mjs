@@ -11,6 +11,15 @@ import { createWebArtifacts } from "./web-artifacts.mjs";
 import { createWebPane } from "./public/modules/web-artifacts.js";
 import { textWidth } from "./public/framemono/grid.js";
 
+test("web pages: served bridge and shell compile as browser scripts", async (t) => {
+  const { req } = makeFixture(t);
+  for (const name of ["bridge", "shell"]) {
+    const res = await req("GET", `/_page-sdk/${name}.js`);
+    assert.equal(res.status, 200);
+    assert.doesNotThrow(() => new Function(res.body), name);
+  }
+});
+
 function makeFixture(t) {
   const db = new DatabaseSync(":memory:");
   const pagesDbRoot = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-page-db-"));

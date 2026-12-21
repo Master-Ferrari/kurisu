@@ -104,7 +104,7 @@ function injectBridgeScript(html) {
   return tag + html;
 }
 
-const BRIDGE_JS = `(() => {
+const BRIDGE_JS = String.raw`(() => {
   if (window.amadeus && window.amadeus.__isPageBridge) return;
   const CHANNEL = 'amadeus-page-v1';
   let seq = 0;
