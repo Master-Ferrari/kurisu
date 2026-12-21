@@ -2717,7 +2717,9 @@ function getHubCoreUpdateInfo(m) {
   if (cu.lastError) {
     return { text: `core v${cu.currentVersion} · ${cu.lastError}`, canUpdate: false };
   }
-  return { text: `core v${cu.currentVersion} · актуально`, canUpdate: false };
+  const note = !cu.latestVersion ? 'нет данных хаба' :
+    cu.latestVersion > cu.currentVersion ? 'обновления отключены' : 'актуально по хабу';
+  return { text: `core v${cu.currentVersion} · ${note}`, canUpdate: false };
 }
 
 async function openHub() {
@@ -3460,6 +3462,28 @@ function hubSettingsModal(m) {
       r++;
       pushDivider('hs-div-upd');
       r++;
+      const { image, currentVersion, webVersion } = m.cfg.coreUpdate;
+      if (image) {
+        const release = m.cfg.githubRelease;
+        const label = info => `№${info.build ?? '?'} · ${info.commit?.slice(0, 10) || 'коммит неизвестен'}`;
+        pushText('hs-image', `образ ${label(image)}`, PALETTE.foreground);
+        if (release) {
+          pushText('hs-github', `github ${label(release)}`);
+          const known = image.build && image.commit;
+          const same = known && image.build === release.build && image.commit === release.commit;
+          pushText('hs-match', !known ? 'нет данных для сравнения' :
+            same ? 'образ совпадает с релизом' : 'образ отличается от релиза',
+            known && !same ? PALETTE.amber : PALETTE.muted);
+        } else {
+          pushText('hs-github', release === null ? 'github недоступен' : 'github · нажми «проверить»');
+        }
+        for (const [name, base, active] of [['core', image.core, currentVersion], ['веб', image.web, webVersion]]) {
+          const differs = base != null && base !== active;
+          pushText('hs-version-' + name, `${name} · образ ${base ?? '?'} · запущено ${active}${differs ? ' · расхождение' : ''}`,
+            differs ? PALETTE.amber : PALETTE.foreground);
+        }
+        r++;
+      }
       pushText('hs-upd-hdr', 'обновление core', PALETTE.muted);
       pushText('hs-upd-st', coreUpd.text, PALETTE.foreground);
       r++;

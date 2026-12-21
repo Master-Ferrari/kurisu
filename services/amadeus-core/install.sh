@@ -38,7 +38,7 @@ if [[ ${1:-} == --local || ( -n ${DOMAIN:-} && -f "$(dirname "$0")/Dockerfile" &
   src=$(cd "$(dirname "$0")" && pwd)
   cp "$src/amadeus" "$tmp/amadeus"
   image=localhost/amadeus-core:local-$(date +%s)
-  env -u MSYS_NO_PATHCONV "$engine" build -t "$image" -f "$src/Dockerfile" "$src/.."
+  env -u MSYS_NO_PATHCONV "$engine" build --build-arg "IMAGE_COMMIT=${GITHUB_SHA:-}" --build-arg "IMAGE_BUILD=${GITHUB_RUN_NUMBER:-}" -t "$image" -f "$src/Dockerfile" "$src/.."
 else
   arch_raw=$("$engine" info --format '{{.Architecture}}' 2>/dev/null || "$engine" info --format '{{.Host.Arch}}' 2>/dev/null || true)
   case "${arch_raw%$'\r'}" in

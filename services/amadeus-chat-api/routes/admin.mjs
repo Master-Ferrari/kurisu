@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { hub } from "../hub.mjs";
+import { hub, checkImageRelease } from "../hub.mjs";
 import {
   isLanEnabled,
   isLanNodesEnabled,
@@ -323,9 +323,10 @@ export async function handleAdminRoutes({
       const body = (await readJsonBody(req, 2048)) || {};
       const action = body.action || "apply";
       if (action === "check") {
-        await hub.refresh();
+        const [, githubRelease] = await Promise.all([hub.refresh(), checkImageRelease()]);
         sendJson(res, 200, {
           ...hub.status(),
+          githubRelease,
           safeRestart: safeRestart ? safeRestart.status() : null,
         });
         return true;

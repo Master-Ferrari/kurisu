@@ -71,6 +71,7 @@ grep -Fq 'https://b.example.org/app/' <<<"$multi_status"
 AMADEUS_CORE_DIR="$work/core-multi" bash "$work/core-multi/amadeus" stop
 
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  docker run --rm "$image" node -e 'const meta = require("/srv/image.json"); if (meta.commit !== process.argv[1] || meta.build !== process.argv[2]) process.exit(1)' "$GITHUB_SHA" "$GITHUB_RUN_NUMBER"
   arch=$(docker image inspect --format '{{.Architecture}}' "$image")
   docker tag "$image" "localhost/amadeus-tested:core-$GITHUB_SHA"
   docker save "localhost/amadeus-tested:core-$GITHUB_SHA" | gzip -1 > "core-$arch.tar.gz"

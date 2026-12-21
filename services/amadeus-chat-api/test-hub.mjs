@@ -5,8 +5,23 @@ import { gzipSync } from "node:zlib";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createHub, checkIndex } from "./hub.mjs";
+import { createHub, checkIndex, checkImageRelease, readImage } from "./hub.mjs";
 import { WEB_VERSION } from "./public/sdk/version.js";
+
+test("image metadata, older images and unavailable releases", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "image-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.equal(readImage(dir).commit, null);
+  fs.mkdirSync(path.join(dir, "api/public/sdk"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "api/core-version.mjs"), "export const CORE_VERSION = 4;");
+  fs.writeFileSync(path.join(dir, "api/public/sdk/version.js"), "export const WEB_VERSION = 520;");
+  const commit = "a".repeat(40);
+  fs.writeFileSync(path.join(dir, "image.json"), JSON.stringify({ commit, build: "44" }));
+  assert.deepEqual(readImage(dir), { commit, build: 44, core: 4, web: 520 });
+  assert.deepEqual(await checkImageRelease(async () => new Response(commit + " 45 hashes")), { commit, build: 45 });
+  assert.equal(await checkImageRelease(async () => new Response("invalid")), null);
+  assert.equal(await checkImageRelease(async () => { throw Error("offline"); }), null);
+});
 
 test("hub verifies index, blobs, protocol, rollback, cache and disconnection", async t => {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -47,6 +62,7 @@ test("hub verifies index, blobs, protocol, rollback, cache and disconnection", a
   while (!hub.status().sequence && !hub.status().error) await new Promise(r => setTimeout(r, 5));
   assert.equal(hub.status().error, "");
   assert.ok(hub.webRoot());
+  assert.equal(hub.status().coreUpdate.webVersion, version);
   await assert.rejects(hub.artifact("exe"), /checksum/);
   corrupt = false;
   assert.deepEqual(fs.readFileSync(await hub.artifact("exe")), bytes);

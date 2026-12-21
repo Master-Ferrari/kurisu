@@ -46,6 +46,33 @@ export function checkIndex({ manifest, signature }, key, floor = 0) {
   return manifest;
 }
 
+// Read the image baseline even when the running code comes from /data.
+export function readImage(root = "/srv") {
+  let meta = {};
+  try { meta = JSON.parse(fs.readFileSync(path.join(root, "image.json"), "utf8")); } catch {}
+  function version(file, pattern) {
+    try { return Number(pattern.exec(fs.readFileSync(path.join(root, file), "utf8"))?.[1]) || null; }
+    catch { return null; }
+  }
+  return {
+    commit: /^[a-f0-9]{40}$/.test(meta?.commit) ? meta.commit : null,
+    build: /^[1-9]\d*$/.test(meta?.build) ? Number(meta.build) : null,
+    core: version("api/core-version.mjs", /CORE_VERSION\s*=\s*(\d+)/),
+    web: version("api/public/sdk/version.js", /WEB_VERSION\s*=\s*(\d+)/),
+  };
+}
+
+export async function checkImageRelease(request = fetch) {
+  try {
+    const res = await request("https://raw.githubusercontent.com/Master-Ferrari/kurisu/amadeus-core-releases/image.txt",
+      { signal: AbortSignal.timeout(4000), redirect: "error" });
+    if (!res.ok) return null;
+    const [commit, build] = (await res.text()).trim().split(/\s+/);
+    if (/^[a-f0-9]{40}$/.test(commit) && /^[1-9]\d*$/.test(build)) return { commit, build: Number(build) };
+  } catch {}
+  return null;
+}
+
 export function createHub(dir, transport = fetch, opts = {}) {
   const currentCoreVersion = opts.currentCoreVersion ?? CORE_VERSION;
   const releaseStatePath = opts.releaseStatePath ?? process.env.AMADEUS_CORE_RELEASE_STATE ??
@@ -56,6 +83,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
     (opts.coreSupported ?? (process.env.AMADEUS_CORE_ONLY === "1")) && releasesDir && releaseStatePath
   );
 
+  const image = isCoreSupported() ? readImage(opts.imageRoot) : null;
   let config = {
     url: process.env.AMADEUS_HUB_URL || official,
     enabled: !!process.env.AMADEUS_HUB_URL, web: true, core: true, autoCore: false, native: true, catalog: true,
@@ -274,6 +302,8 @@ export function createHub(dir, transport = fetch, opts = {}) {
       ? latestVersion : null;
     return {
       supported: isCoreSupported(),
+      image,
+      webVersion: webRoot() ? index.web.version : readLocalWebVersion(),
       currentVersion: currentCoreVersion,
       latestVersion,
       availableVersion,
