@@ -837,7 +837,7 @@ test('server serves entire frontend ES module graph including framemono modules'
 
     const visited = new Set();
     const queue = ['/app/app.js', '/admin/admin.js'];
-    const importRe = /(?:import|export)\s+[\s\S]*?\s+from\s+['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
+    const importRe = /(?:import|export)\s+(?:[\w$]+\s*,?\s*)?(?:\{[^}]*\}|\*\s+as\s+[\w$]+)?\s*from\s+['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
 
     while (queue.length) {
       const urlPath = queue.shift();

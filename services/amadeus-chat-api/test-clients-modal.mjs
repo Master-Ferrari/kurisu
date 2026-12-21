@@ -1,3 +1,4 @@
+import { DESKTOP_LATEST_VERSION } from './public/modules/desktop-release.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
@@ -24,7 +25,7 @@ function makeCtx(overrides = {}) {
     rows: 40,
     platform: 'windows',
     desktopVersion: '3.10.6',
-    desktopLatestVersion: '3.10.7',
+    desktopLatestVersion: DESKTOP_LATEST_VERSION,
     webLatestVersion: 999,
     selfUpdate: {},
     copiedCodeKey: '',
@@ -107,7 +108,7 @@ test('clients modal places reload UI beside self-update, highlights only update 
   // 3. Only web UI outdated (desktop up to date)
   {
     const overlay = buildClientsModal(
-      makeCtx({ state: { desktopVersion: '3.10.7', desktopLatestVersion: '3.10.7', webLatestVersion: WEB_VERSION + 1 } }),
+      makeCtx({ state: { desktopVersion: DESKTOP_LATEST_VERSION, desktopLatestVersion: DESKTOP_LATEST_VERSION, webLatestVersion: WEB_VERSION + 1 } }),
       {}
     );
     const items = scrollById(overlay);
@@ -121,7 +122,7 @@ test('clients modal places reload UI beside self-update, highlights only update 
   {
     const overlay = buildClientsModal(
       makeCtx({
-        state: { desktopVersion: '3.10.7', desktopLatestVersion: '3.10.7', webLatestVersion: WEB_VERSION },
+        state: { desktopVersion: DESKTOP_LATEST_VERSION, desktopLatestVersion: DESKTOP_LATEST_VERSION, webLatestVersion: WEB_VERSION },
         rows: {
           catalogRows: [
             {
