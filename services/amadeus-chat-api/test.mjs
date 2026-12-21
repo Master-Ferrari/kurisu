@@ -28,6 +28,7 @@ import "./test-plugin-llm.mjs";
 import "./test-plugin-webview.mjs";
 import "./test-plugin-mcp.mjs";
 import "./test-mcp-access.mjs";
+import "./test-mcp-token-isolation.mjs";
 import "./test-wait-for-chat.mjs";
 import "./test-safe-restart.mjs";
 import "./test-prompt-templates.mjs";
@@ -2425,7 +2426,7 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     shutdownAll: () => {},
   };
 
-  const { server, shutdown } = createChatApiServer({
+  const { server, pcWorkspaceProxy, chatOrchestrator, shutdown } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     openclawDir: ocDir,
     dbPath: path.join(tmp, "amadeus.db"),
@@ -2582,12 +2583,15 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     // 5. End-to-end stdio MCP `amadeus-pc-mcp.mjs` test with real workspaceEnv.mcpAmadeus spec for Chat A!
     const specA = mcpSpecsBySession.get(keyA);
     assert.ok(specA?.envMap?.AMADEUS_LEGACY_TOKEN, "resolveExecutionWorkspace should inject mcpAmadeus with legacy-chat token");
+    assert.equal(pcWorkspaceProxy.verifyAuthHeader(`Bearer ${specA.envMap.AMADEUS_LEGACY_TOKEN}`), null);
+    const liveTokenA = pcWorkspaceProxy.mintToken({ owner: ADMIN_OWNER, sessionKey: keyA, purpose: "legacy-chat" });
     const callMcp = (requests) =>
       new Promise((resolve, reject) => {
         const proc = spawn(specA.command, specA.args, {
           env: {
             ...process.env,
             ...specA.envMap,
+            AMADEUS_LEGACY_TOKEN: liveTokenA,
           },
           stdio: ["pipe", "pipe", "pipe"],
         });
@@ -2932,7 +2936,7 @@ test("vm Amadeus (host) environment is admin-only and disables bwrap sandbox", a
     shutdownAll: () => {},
   };
 
-  const { server, shutdown } = createChatApiServer({
+  const { server, pcWorkspaceProxy, chatOrchestrator, shutdown } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     openclawDir: tmp,
     dbPath: path.join(tmp, "amadeus.db"),
@@ -3368,6 +3372,7 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
   let capturedMcpSpec = null;
   let capturedHint = "";
   let capturedSender;
+  let turnGate = null;
   const fakeCodex = {
     name: "codex",
     isAvailable: () => true,
@@ -3379,6 +3384,8 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
       capturedMcpSpec = workspaceEnv.mcpPc;
       capturedHint = workspaceEnv.workspaceHint;
       capturedSender = workspaceEnv.senderPc;
+      turnGate = Promise.withResolvers();
+      await turnGate.promise;
       return { status: "complete", text: "ok", engineThreadId: "thr_m", engineTurnId: "trn_m", tools: [], execs: [], diffs: [], generatedPaths: [] };
     },
     abortTurn: async () => false,
@@ -3399,7 +3406,7 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
     shutdownAll: () => {},
   };
 
-  const { server, shutdown } = createChatApiServer({
+  const { server, pcWorkspaceProxy, chatOrchestrator, shutdown } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     openclawDir: tmp,
     dbPath: path.join(tmp, "amadeus.db"),
@@ -3582,6 +3589,9 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
     })));
     assert.equal(stale.length, 4);
     for (const reply of stale) assert.equal(JSON.parse(reply.result.content[0].text).staleWorkspace, true);
+    turnGate?.resolve();
+    turnGate = null;
+    for (let i = 0; i < 60 && chatOrchestrator.getActiveRun(sessionKey); i++) await new Promise(r => setTimeout(r, 15));
     await apiCall(port, "POST", "/app/api/sessions/send", {
       owner: ADMIN_OWNER, body: { sessionKey, message: "check pc2", clientDeviceId: dev1Id },
     });
@@ -3595,6 +3605,8 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
     assert.equal(JSON.parse(single[0].result.content[0].text).pc, "pc2");
     assert.equal(JSON.parse(single[1].result.content[0].text).ok, false);
   } finally {
+    turnGate?.resolve();
+    turnGate = null;
     shutdown();
     await new Promise((r) => server.close(r));
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -4326,7 +4338,7 @@ test("Group and ungrouped default chat settings persist permission mode (readOnl
     // 2. Full HTTP API + createDialog inheritance
     const apiTmp = path.join(tmp, "api");
     fs.mkdirSync(apiTmp, { recursive: true });
-    const { server, shutdown } = createChatApiServer({
+    const { server, pcWorkspaceProxy, chatOrchestrator, shutdown } = createChatApiServer({
       openclawConfig: makeOpenClawConfig(),
       openclawDir: path.join(apiTmp, "openclaw"),
       dbPath: path.join(apiTmp, "amadeus.db"),
@@ -4916,7 +4928,7 @@ test("MCP message links (read_chat ref/<num>) and search_messages return accurat
     shutdownAll: () => {},
   };
 
-  const { server, db, shutdown } = createChatApiServer({
+  const { server, db, pcWorkspaceProxy, shutdown } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     openclawDir: ocDir,
     dbPath: path.join(tmp, "amadeus.db"),
@@ -4962,11 +4974,13 @@ test("MCP message links (read_chat ref/<num>) and search_messages return accurat
     await apiCall(port, "POST", "/app/api/sessions/send", { owner: ADMIN_OWNER, body: { sessionKey: sA.key, message: "старт" } });
     await new Promise((r) => setTimeout(r, 100));
     assert.ok(capturedMcpSpec, "Expected MCP spec");
+    assert.equal(pcWorkspaceProxy.verifyAuthHeader(`Bearer ${capturedMcpSpec.envMap.AMADEUS_LEGACY_TOKEN}`), null);
+    const liveLinkToken = pcWorkspaceProxy.mintToken({ owner: ADMIN_OWNER, sessionKey: sA.key, purpose: "legacy-chat" });
 
     const callMcp = (requests) =>
       new Promise((resolve, reject) => {
         const proc = spawn(capturedMcpSpec.command, capturedMcpSpec.args, {
-          env: { ...process.env, ...capturedMcpSpec.envMap, AMADEUS_LEGACY_API_URL: `http://127.0.0.1:${port}/internal/legacy-chat` },
+          env: { ...process.env, ...capturedMcpSpec.envMap, AMADEUS_LEGACY_TOKEN: liveLinkToken, AMADEUS_LEGACY_API_URL: `http://127.0.0.1:${port}/internal/legacy-chat` },
           stdio: ["pipe", "pipe", "pipe"],
         });
         let out = "";

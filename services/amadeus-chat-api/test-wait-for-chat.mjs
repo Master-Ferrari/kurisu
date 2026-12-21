@@ -222,7 +222,7 @@ test("event-driven wait_for_chat: idle fast-path, live progress, user chat durin
     shutdownAll: () => {},
   };
 
-  const { server, chatOrchestrator, shutdown } = createChatApiServer({
+  const { server, chatOrchestrator, pcWorkspaceProxy, shutdown } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     openclawDir: tmp,
     dbPath: path.join(tmp, "amadeus.db"),
@@ -262,7 +262,15 @@ test("event-driven wait_for_chat: idle fast-path, live progress, user chat durin
       body: { sessionKey: sA.key, message: "seed" },
     });
     await until(() => mcpSpecs.has(sA.key) && !chatOrchestrator.getActiveRun(sA.key));
-    const mcp = makeMcpClient(mcpSpecs.get(sA.key));
+    const seedSpecA = mcpSpecs.get(sA.key);
+    assert.equal(pcWorkspaceProxy.verifyAuthHeader(`Bearer ${seedSpecA.envMap.AMADEUS_LEGACY_TOKEN}`), null);
+    const mcp = makeMcpClient({
+      ...seedSpecA,
+      envMap: {
+        ...seedSpecA.envMap,
+        AMADEUS_LEGACY_TOKEN: pcWorkspaceProxy.mintToken({ owner: ADMIN_OWNER, sessionKey: sA.key, purpose: "legacy-chat" }),
+      },
+    });
 
     try {
       // 1. Validation: self-wait, legacy ref, foreign owner, invalid inputs
@@ -412,7 +420,7 @@ test("AGY single-slot create_chat(waitForReply=true) succeeds without deadlock a
     shutdownAll: () => {},
   };
 
-  const { server, chatOrchestrator, shutdown } = createChatApiServer({
+  const { server, chatOrchestrator, pcWorkspaceProxy, shutdown } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     openclawDir: tmp,
     dbPath: path.join(tmp, "amadeus.db"),
@@ -563,7 +571,15 @@ test("unified Amadeus timers: fire, cancel via MCP/UI, and persist across server
     });
     await until(() => mcpSpecs.has(sessionKey) && !srv1.chatOrchestrator.getActiveRun(sessionKey));
 
-    const mcp = makeMcpClient(mcpSpecs.get(sessionKey));
+    const seedTimerSpec = mcpSpecs.get(sessionKey);
+    assert.equal(srv1.pcWorkspaceProxy.verifyAuthHeader(`Bearer ${seedTimerSpec.envMap.AMADEUS_LEGACY_TOKEN}`), null);
+    const mcp = makeMcpClient({
+      ...seedTimerSpec,
+      envMap: {
+        ...seedTimerSpec.envMap,
+        AMADEUS_LEGACY_TOKEN: srv1.pcWorkspaceProxy.mintToken({ owner: ADMIN_OWNER, sessionKey, purpose: "legacy-chat" }),
+      },
+    });
     try {
       // 1. Fire short timer (1s)
       const t1 = await mcp.tool("set_timer", { delaySeconds: 1, prompt: "проверить деплой", label: "деплой" });
@@ -692,7 +708,7 @@ test("nested subagents (parent -> child -> grandchild): parent waits until child
     shutdownAll: () => {},
   };
 
-  const { server, chatOrchestrator, shutdown } = createChatApiServer({
+  const { server, chatOrchestrator, pcWorkspaceProxy, shutdown } = createChatApiServer({
     openclawConfig: makeOpenClawConfig(),
     openclawDir: tmp,
     dbPath: path.join(tmp, "amadeus.db"),

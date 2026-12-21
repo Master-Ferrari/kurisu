@@ -6,12 +6,31 @@
  * Bridges process.stdin/stdout <-> localhost HTTP Upgrade (`Upgrade: amadeus-mcp`)
  * -> amadeus-chat-api -> mcp.sock -> SSH channel `amadeus-mcp` -> desktop PC.
  */
+import fs from "node:fs";
 import http from "node:http";
 import readline from "node:readline";
 
 const MCP_API_URL = String(process.env.AMADEUS_USER_MCP_URL || "").trim();
-const MCP_TOKEN = String(process.env.AMADEUS_USER_MCP_TOKEN || "").trim();
+const TOKEN_FILE = String(process.env.AMADEUS_TOKEN_FILE || "").trim();
+const TOKEN_KEY = String(process.env.AMADEUS_TOKEN_KEY || "").trim();
+const ENV_MCP_TOKEN = String(process.env.AMADEUS_USER_MCP_TOKEN || "").trim();
 const MCP_NAME = String(process.env.AMADEUS_USER_MCP_NAME || "local-mcp").trim();
+
+function getMcpToken() {
+  if (!TOKEN_FILE) return ENV_MCP_TOKEN;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(TOKEN_FILE, "utf8"));
+    if (!parsed || typeof parsed !== "object") return "";
+    if (TOKEN_KEY && parsed[TOKEN_KEY] && typeof parsed[TOKEN_KEY] === "object") {
+      const val = parsed[TOKEN_KEY].AMADEUS_USER_MCP_TOKEN;
+      return typeof val === "string" ? val.trim() : "";
+    }
+    const direct = parsed.AMADEUS_USER_MCP_TOKEN;
+    return typeof direct === "string" ? direct.trim() : "";
+  } catch {
+    return "";
+  }
+}
 
 function writeJsonLine(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
@@ -84,7 +103,8 @@ function enterOfflineFallback(reason) {
   rl.on("close", () => process.exit(0));
 }
 
-if (!MCP_API_URL || !MCP_TOKEN) {
+const initialToken = getMcpToken();
+if (!MCP_API_URL || !initialToken) {
   enterOfflineFallback(`Local MCP "${MCP_NAME}" is not configured with bridge credentials.`);
 } else {
   let urlObj;
@@ -166,7 +186,7 @@ if (!MCP_API_URL || !MCP_TOKEN) {
       headers: {
         Connection: "Upgrade",
         Upgrade: "amadeus-mcp",
-        Authorization: `Bearer ${MCP_TOKEN}`,
+        Authorization: `Bearer ${initialToken}`,
       },
       timeout: 15_000,
     });

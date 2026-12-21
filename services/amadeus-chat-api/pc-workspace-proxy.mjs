@@ -133,12 +133,15 @@ export function createPcWorkspaceProxy({
   pcApprovals = null,
   pluginMcps = null,
   isSessionReadOnly = null,
+  isSessionActive = null,
   getSessionWorkspace = null,
 } = {}) {
   /** @type {Map<string, object>} sha256(token) -> scope */
   const tokenScopes = new Map();
   /** @type {Map<string, string>} scopeKey -> rawToken */
   const scopeToToken = new Map();
+  /** @type {Map<string, Set<string>>} leaseId -> Set<tokenHash> */
+  const leaseTokens = new Map();
   /** @type {Map<string, { at: number, devices: Array<object> }>} owner -> cached device list */
   const devicesCache = new Map();
 
@@ -195,9 +198,12 @@ export function createPcWorkspaceProxy({
     clientToolsEnabled = false,
     pageToolsEnabled = false,
     mcpName = "",
+    leaseId = "",
+    requireActiveTurn = false,
   } = {}) {
     const ownerStr = String(owner || "").trim();
     if (!isValidOwner(ownerStr)) throw new Error("Invalid owner for PC token");
+    const leaseIdStr = String(leaseId || "").trim();
     const normalizedPcs = Array.isArray(pcs) && pcs.length
       ? pcs.map((p, i) => ({
           alias: String(p.alias || `pc${i + 1}`).trim(),
@@ -240,8 +246,10 @@ export function createPcWorkspaceProxy({
       pluginToolsEnabled: Boolean(pluginToolsEnabled),
       clientToolsEnabled: Boolean(clientToolsEnabled),
       pageToolsEnabled: Boolean(pageToolsEnabled),
+      leaseId: leaseIdStr,
+      requireActiveTurn: Boolean(requireActiveTurn),
     };
-    const scopeKey = JSON.stringify([
+    const scopeKey = leaseIdStr ? "" : JSON.stringify([
       scope.purpose,
       scope.workspaceKey,
       scope.owner,
@@ -260,27 +268,85 @@ export function createPcWorkspaceProxy({
       scope.pluginToolsEnabled,
       scope.clientToolsEnabled,
       scope.pageToolsEnabled,
+      scope.requireActiveTurn,
     ]);
-    const existingRaw = scopeToToken.get(scopeKey);
-    if (existingRaw && tokenScopes.has(hashToken(existingRaw))) {
-      tokenScopes.set(hashToken(existingRaw), scope);
-      return existingRaw;
+    if (scopeKey) {
+      const existingRaw = scopeToToken.get(scopeKey);
+      if (existingRaw && tokenScopes.has(hashToken(existingRaw))) {
+        tokenScopes.set(hashToken(existingRaw), scope);
+        return existingRaw;
+      }
     }
-    if (tokenScopes.size > 512) {
+    if (tokenScopes.size > 2048) {
       const oldestKey = tokenScopes.keys().next().value;
-      if (oldestKey) tokenScopes.delete(oldestKey);
+      if (oldestKey) {
+        const evicted = tokenScopes.get(oldestKey);
+        tokenScopes.delete(oldestKey);
+        if (evicted?.leaseId) {
+          const set = leaseTokens.get(evicted.leaseId);
+          if (set) {
+            set.delete(oldestKey);
+            if (set.size === 0) leaseTokens.delete(evicted.leaseId);
+          }
+        }
+      }
     }
     const rawToken = crypto.randomBytes(32).toString("hex");
-    tokenScopes.set(hashToken(rawToken), scope);
-    scopeToToken.set(scopeKey, rawToken);
+    const tokenHash = hashToken(rawToken);
+    tokenScopes.set(tokenHash, scope);
+    if (leaseIdStr) {
+      let set = leaseTokens.get(leaseIdStr);
+      if (!set) {
+        set = new Set();
+        leaseTokens.set(leaseIdStr, set);
+      }
+      set.add(tokenHash);
+    } else if (scopeKey) {
+      scopeToToken.set(scopeKey, rawToken);
+    }
     return rawToken;
+  }
+
+  function revokeLease(leaseId) {
+    const id = String(leaseId || "").trim();
+    if (!id) return 0;
+    const hashes = leaseTokens.get(id);
+    if (!hashes) return 0;
+    leaseTokens.delete(id);
+    let removed = 0;
+    for (const h of hashes) {
+      if (tokenScopes.delete(h)) removed += 1;
+    }
+    return removed;
+  }
+
+  function revokeToken(rawToken) {
+    const h = hashToken(rawToken);
+    const scope = tokenScopes.get(h);
+    if (!scope) return false;
+    tokenScopes.delete(h);
+    if (scope.leaseId) {
+      const set = leaseTokens.get(scope.leaseId);
+      if (set) {
+        set.delete(h);
+        if (set.size === 0) leaseTokens.delete(scope.leaseId);
+      }
+    }
+    return true;
   }
 
   function verifyAuthHeader(authHeader) {
     const raw = String(authHeader || "").trim();
     const m = raw.match(/^Bearer\s+([a-f0-9]{64})$/i);
     if (!m) return null;
-    return tokenScopes.get(hashToken(m[1])) || null;
+    const scope = tokenScopes.get(hashToken(m[1])) || null;
+    if (!scope) return null;
+    if (scope.requireActiveTurn) {
+      if (!scope.sessionKey || typeof isSessionActive !== "function" || !isSessionActive(scope.sessionKey)) {
+        return null;
+      }
+    }
+    return scope;
   }
 
   function invalidateOwnerCache(owner) {
@@ -1792,6 +1858,8 @@ export function createPcWorkspaceProxy({
 
   return {
     mintToken,
+    revokeLease,
+    revokeToken,
     verifyAuthHeader,
     invalidateOwnerCache,
     listConnectedWorkspaces,

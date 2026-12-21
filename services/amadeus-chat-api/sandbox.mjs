@@ -22,6 +22,14 @@ export const PC_MCP_SCRIPT = path.join(__dirname, "amadeus-pc-mcp.mjs");
 export const USER_MCP_BRIDGE_SCRIPT = path.join(__dirname, "amadeus-mcp-bridge.mjs");
 export const BUILTIN_AMADEUS_BINDING_ID = "amadeus";
 export const BUILTIN_AMADEUS_MCPS = new Set(["plugins", "clients", "pages"]);
+export const MCP_SECRET_ENV_KEYS = Object.freeze([
+  "AMADEUS_PC_TOKEN",
+  "AMADEUS_LEGACY_TOKEN",
+  "AMADEUS_USER_MCP_TOKEN",
+]);
+export const MCP_AUTH_GUEST_DIR = "/tmp/.amadeus-mcp-auth";
+export const MCP_AUTH_FILENAME = "tokens.json";
+export const MCP_AUTH_GUEST_FILE = `${MCP_AUTH_GUEST_DIR}/${MCP_AUTH_FILENAME}`;
 const USER_MCP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const RESERVED_USER_MCP_NAMES = new Set(["amadeus", "pc"]);
 
@@ -87,6 +95,114 @@ export function ensureOwnerWorkspaceDir(owner, userBase = DEFAULT_USER_BASE) {
 function isSubpathOrSame(parentDir, targetPath) {
   const rel = path.relative(parentDir, targetPath);
   return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+}
+
+export function willUseSandbox({
+  owner,
+  bwrapBin = DEFAULT_BWRAP_BIN,
+  sandboxEnabled = process.env.AMADEUS_SANDBOX !== "0",
+} = {}) {
+  return usesSandbox(owner, bwrapBin, sandboxEnabled);
+}
+
+export function createMcpAuthStore({ sandboxed = true } = {}) {
+  const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-mcp-auth-"));
+  try {
+    fs.chmodSync(hostDir, 0o700);
+  } catch {}
+  const hostFile = path.join(hostDir, MCP_AUTH_FILENAME);
+  const guestDir = sandboxed ? MCP_AUTH_GUEST_DIR : hostDir;
+  const guestFile = sandboxed ? MCP_AUTH_GUEST_FILE : hostFile;
+  let disposed = false;
+  let seq = 0;
+
+  function writeTokens(tokenMap = {}) {
+    if (disposed) return;
+    const payload = JSON.stringify(tokenMap && typeof tokenMap === "object" ? tokenMap : {});
+    const tmpFile = path.join(hostDir, `.${MCP_AUTH_FILENAME}.${process.pid}.${++seq}.tmp`);
+    fs.writeFileSync(tmpFile, payload, { encoding: "utf8", mode: 0o600 });
+    try {
+      fs.chmodSync(tmpFile, 0o600);
+    } catch {}
+    fs.renameSync(tmpFile, hostFile);
+  }
+
+  function clear() {
+    if (disposed) return;
+    try {
+      writeTokens({});
+    } catch {}
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    try {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    } catch {}
+  }
+
+  writeTokens({});
+
+  return {
+    hostDir,
+    hostFile,
+    guestDir,
+    guestFile,
+    sandboxed: Boolean(sandboxed),
+    writeTokens,
+    clear,
+    dispose,
+  };
+}
+
+export function collectWorkspaceMcpSpecs(workspaceEnv) {
+  const specs = [];
+  if (workspaceEnv?.mcpAmadeus) specs.push(workspaceEnv.mcpAmadeus);
+  if (workspaceEnv?.mcpPc) specs.push(workspaceEnv.mcpPc);
+  if (Array.isArray(workspaceEnv?.mcpUser)) {
+    for (const m of workspaceEnv.mcpUser) {
+      if (m?.name) specs.push(m);
+    }
+  }
+  return specs;
+}
+
+export function extractMcpTokens(workspaceEnv) {
+  const tokens = {};
+  for (const spec of collectWorkspaceMcpSpecs(workspaceEnv)) {
+    const key = String(spec.name || "").trim();
+    if (!key) continue;
+    const env = spec.envMap || (Array.isArray(spec.envList)
+      ? Object.fromEntries(spec.envList.map((e) => [e.name, e.value]))
+      : {});
+    const entry = {};
+    for (const secretKey of MCP_SECRET_ENV_KEYS) {
+      const val = typeof env[secretKey] === "string" ? env[secretKey].trim() : "";
+      if (val) entry[secretKey] = val;
+    }
+    if (Object.keys(entry).length > 0) {
+      tokens[key] = entry;
+    }
+  }
+  return tokens;
+}
+
+export function sanitizeMcpEnv(envMap, { tokenFile = "", tokenKey = "" } = {}) {
+  const clean = {};
+  let hadSecret = false;
+  for (const [k, v] of Object.entries(envMap || {})) {
+    if (MCP_SECRET_ENV_KEYS.includes(k)) {
+      if (typeof v === "string" && v.trim()) hadSecret = true;
+      continue;
+    }
+    clean[k] = v;
+  }
+  if (hadSecret && tokenFile) {
+    clean.AMADEUS_TOKEN_FILE = tokenFile;
+    if (tokenKey) clean.AMADEUS_TOKEN_KEY = tokenKey;
+  }
+  return clean;
 }
 
 function usesSandbox(owner, bwrapBin, enabled = process.env.AMADEUS_SANDBOX !== "0") {
@@ -262,8 +378,15 @@ export function resolveExecutionWorkspace({
   sessionMcps = null,
   numberedDevices = null,
   clientDeviceId = "",
+  tokenLease = null,
 }) {
   const owner = String(session.owner);
+  const leaseOpts = tokenLease && typeof tokenLease === "object"
+    ? {
+        ...(tokenLease.leaseId ? { leaseId: String(tokenLease.leaseId) } : {}),
+        ...(tokenLease.requireActiveTurn ? { requireActiveTurn: true } : {}),
+      }
+    : {};
   const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
   const items = workspaceItems(session.workspace);
   const hostItem = items.find((i) => i.mode === "host") || null;
@@ -285,6 +408,7 @@ export function resolveExecutionWorkspace({
       owner,
       sessionKey: session.key,
       purpose: "legacy-chat",
+      ...leaseOpts,
     });
     const legacyEnvMap = {
       AMADEUS_ONLY_LEGACY: "1",
@@ -393,6 +517,7 @@ export function resolveExecutionWorkspace({
       owner,
       sessionKey: session.key,
       purpose: "pc",
+      ...leaseOpts,
       workspaceKey: JSON.stringify(normalizeWorkspaceSpec(session.workspace)),
       bindingId: pcs[0].bindingId,
       deviceId: pcs[0].deviceId,
@@ -514,6 +639,7 @@ export function resolveExecutionWorkspace({
           owner,
           sessionKey: session.key,
           purpose: "legacy-chat",
+      ...leaseOpts,
           pageToolsEnabled: true,
         });
         const envMap = {
@@ -543,6 +669,7 @@ export function resolveExecutionWorkspace({
           owner,
           sessionKey: session.key,
           purpose: "legacy-chat",
+      ...leaseOpts,
           clientToolsEnabled: true,
         });
         const envMap = {
@@ -572,6 +699,7 @@ export function resolveExecutionWorkspace({
         owner,
         sessionKey: session.key,
         purpose: "legacy-chat",
+      ...leaseOpts,
         pluginToolsEnabled: true,
       });
       const envMap = {
@@ -630,6 +758,7 @@ export function resolveExecutionWorkspace({
         owner,
         sessionKey: session.key,
         purpose: "pc-mcp",
+        ...leaseOpts,
         bindingId: item.bindingId || "",
         deviceId: item.deviceId || "",
         deviceLabel: item.deviceLabel || "",
@@ -704,6 +833,7 @@ export function buildSandboxSpawn({
   userBase = DEFAULT_USER_BASE,
   bwrapBin = DEFAULT_BWRAP_BIN,
   extraBindDirs = [],
+  extraRoBinds = [],
   sandboxEnabled = process.env.AMADEUS_SANDBOX !== "0",
 }) {
   const ownerStr = String(owner);
@@ -816,6 +946,12 @@ export function buildSandboxSpawn({
     args.push("--bind", mount.host, mount.guest);
   }
   args.push("--chdir", "/repo", "--setenv", "PWD", "/repo");
+
+  for (const bind of extraRoBinds) {
+    if (bind?.host && bind?.guest && fs.existsSync(bind.host)) {
+      args.push("--ro-bind", bind.host, bind.guest);
+    }
+  }
 
   args.push("--unshare-pid", "--die-with-parent", "--", binPath, ...binArgs);
   return {

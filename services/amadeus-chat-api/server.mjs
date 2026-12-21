@@ -274,6 +274,7 @@ export function createChatApiServer({
       if (!sessionKey) return false;
       return Boolean(db.getSession(sessionKey)?.readOnly);
     },
+    isSessionActive: (sessionKey) => Boolean(orchestratorRef?.hasActiveSessionContext?.(sessionKey)),
   });
 
   const mcpAccess = createMcpAccess({

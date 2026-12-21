@@ -78,6 +78,7 @@ export function createChatOrchestrator(opts) {
    */
   const activeRuns = new Map();
   const contextReads = new Map();
+  const activeMetaOps = new Map();
   const waitEdges = new Map();
   const callerWaitAborts = new Map();
   const waitStatuses = new WeakMap();
@@ -86,6 +87,31 @@ export function createChatOrchestrator(opts) {
   let draining = false;
   let settlingRuns = 0;
   const hasVmAccess = (o) => Boolean(adminService?.getRights?.(o)?.exec);
+
+  function beginMetaOp(sessionKey) {
+    const k = String(sessionKey || "");
+    if (!k) return () => {};
+    activeMetaOps.set(k, (activeMetaOps.get(k) || 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const next = (activeMetaOps.get(k) || 1) - 1;
+      if (next <= 0) activeMetaOps.delete(k);
+      else activeMetaOps.set(k, next);
+    };
+  }
+
+  function hasActiveSessionContext(sessionKey) {
+    const k = String(sessionKey || "");
+    if (!k) return false;
+    return Boolean(
+      activeRuns.has(k) ||
+      contextReads.has(k) ||
+      activeMetaOps.has(k) ||
+      agyEngine?.hasActiveSession?.(k)
+    );
+  }
 
   function getEngine(session) {
     return opts.nodes?.resolve(session) ?? (session.engine === "agy" ? agyEngine : codexEngine);
@@ -510,10 +536,19 @@ export function createChatOrchestrator(opts) {
     }
     if (contextReads.has(sessionKey)) return contextReads.get(sessionKey);
     const read = (async () => {
-      const workspaceEnv = resolveExecutionWorkspace({
-        session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(owner), allowVm: hasVmAccess(owner),
-      });
-      const usage = await getEngine(session).readContextUsage({ session, workspaceEnv }).catch(() => null);
+      const leaseId = `ctx_${crypto.randomBytes(12).toString("hex")}`;
+      const endMeta = beginMetaOp(sessionKey);
+      let usage = null;
+      try {
+        const workspaceEnv = resolveExecutionWorkspace({
+          session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(owner), allowVm: hasVmAccess(owner),
+          tokenLease: { leaseId, requireActiveTurn: true },
+        });
+        usage = await getEngine(session).readContextUsage({ session, workspaceEnv }).catch(() => null);
+      } finally {
+        endMeta();
+        pcWorkspaceProxy?.revokeLease?.(leaseId);
+      }
       const current = db.getSession(sessionKey, owner);
       if (!current || activeRuns.has(sessionKey) || current.engineThreadId !== session.engineThreadId ||
           current.model !== session.model || current.thinkingLevel !== session.thinkingLevel ||
@@ -771,10 +806,6 @@ export function createChatOrchestrator(opts) {
       });
     }
 
-    let workspaceEnv = resolveExecutionWorkspace({
-      session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
-    });
-
     // A queued turn reaches this point only after it owns the process slot.
     const recentMessagesPrior =
       session.engine === "agy" ? db.listMessages(session.key, { limit: 24 }) : [];
@@ -912,8 +943,25 @@ export function createChatOrchestrator(opts) {
       let compactUsage = null;
       let finishedStatus = "error";
       let finishedResult = null;
+      let workspaceEnv = null;
+      let currentLeaseId = "";
+      function releaseTurnLease({ allowDefer = false } = {}) {
+        if (!currentLeaseId) return;
+        const leaseToRevoke = currentLeaseId;
+        currentLeaseId = "";
+        if (allowDefer) {
+          const isLocalAgy = session.engine === "agy" && (!session.nodeId || session.nodeId === "nd1");
+          const deferred = isLocalAgy && typeof agyEngine?.deferTurnCleanup === "function"
+            ? agyEngine.deferTurnCleanup(session.key, () => pcWorkspaceProxy?.revokeLease?.(leaseToRevoke))
+            : false;
+          if (deferred) return;
+        }
+        pcWorkspaceProxy?.revokeLease?.(leaseToRevoke);
+      }
       try {
-        async function refreshTurnWorkspace(forceResolve = false) {
+        async function refreshTurnWorkspace() {
+          releaseTurnLease({ allowDefer: false });
+          currentLeaseId = `turn_${crypto.randomBytes(12).toString("hex")}`;
           const hasPc = workspaceItems(session.workspace).some(item => item.mode === "pc");
         const [numberedDevices, sessionMcps] = await Promise.all([
           hasPc && opts.getNumberedDevices ? opts.getNumberedDevices(ownerStr).catch(() => []) : null,
@@ -921,13 +969,12 @@ export function createChatOrchestrator(opts) {
             ? pcWorkspaceProxy.resolveSessionMcps(ownerStr, session.mcps, session.key).catch(() => null)
             : null,
         ]);
-        if (forceResolve || numberedDevices || sessionMcps?.active?.length || sessionMcps?.offline?.length) {
-          workspaceEnv = resolveExecutionWorkspace({
-            session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl,
-            isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
-            sessionMcps, numberedDevices, clientDeviceId,
-          });
-        }
+        workspaceEnv = resolveExecutionWorkspace({
+          session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl,
+          isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
+          sessionMcps, numberedDevices, clientDeviceId,
+          tokenLease: { leaseId: currentLeaseId, requireActiveTurn: true },
+        });
         // Engines may cache tools/list across turns. Keep the compact catalog in sync.
         if (!compact && workspaceEnv.mcpAmadeus && opts.mcpAccess) {
           const lookup = opts.mcpAccess(
@@ -946,7 +993,7 @@ export function createChatOrchestrator(opts) {
           }
         }
         }
-        await refreshTurnWorkspace(false);
+        await refreshTurnWorkspace();
         let introWords = "";
         if (!compact && session.readIntroWords && session.projectId && db.beginProjectVisit(session.key, session.projectId)) {
           const project = opts.projectsStore.getForOwner(session.projectId, ownerStr);
@@ -980,7 +1027,7 @@ export function createChatOrchestrator(opts) {
               liveRun.restartingMcp = false;
               break;
             }
-            await refreshTurnWorkspace(true);
+            await refreshTurnWorkspace();
             if (liveRun.abortRequested || reservation?.controller?.signal?.aborted) {
               result = { ...(result || {}), status: "aborted", text: "" };
               liveRun.restartingMcp = false;
@@ -1322,6 +1369,7 @@ export function createChatOrchestrator(opts) {
         }
 
         activeRuns.delete(session.key);
+        releaseTurnLease({ allowDefer: true });
 
         const sseState =
           result.status === "error"
@@ -1402,6 +1450,7 @@ export function createChatOrchestrator(opts) {
         return failed || { status: "error", text: errText };
       } finally {
         if (activeRuns.get(session.key) === liveRun) activeRuns.delete(session.key);
+        releaseTurnLease({ allowDefer: false });
         settlingRuns = Math.max(0, settlingRuns - 1);
         notifyIfIdle();
         try {
@@ -1872,27 +1921,35 @@ export function createChatOrchestrator(opts) {
     }
 
     if (source.engine === "codex" && source.engineThreadId) {
-      const workspaceEnv = resolveExecutionWorkspace({
-        session: source,
-        userBase,
-        pcWorkspaceProxy,
-        pcApiUrl: opts.pcApiUrl,
-        isAdmin: adminService.isAdmin(owner),
-        allowVm: hasVmAccess(owner),
-      });
-      const forkedEngine = await sourceEngine
-        .forkSession({
-          sourceSession: source,
-          lastTurnId: copied.lastTurnId,
-          workspaceEnv,
-        })
-        .catch(() => ({ engineThreadId: "" }));
-      if (forkedEngine.engineThreadId) {
-        db.patchSession(created.key, owner, {
-          engineThreadId: forkedEngine.engineThreadId,
-          engineCwd: workspaceEnv.cwd,
-          touchUpdatedAt: false,
+      const leaseId = `fork_${crypto.randomBytes(12).toString("hex")}`;
+      const endMeta = beginMetaOp(source.key);
+      try {
+        const workspaceEnv = resolveExecutionWorkspace({
+          session: source,
+          userBase,
+          pcWorkspaceProxy,
+          pcApiUrl: opts.pcApiUrl,
+          isAdmin: adminService.isAdmin(owner),
+          allowVm: hasVmAccess(owner),
+          tokenLease: { leaseId, requireActiveTurn: true },
         });
+        const forkedEngine = await sourceEngine
+          .forkSession({
+            sourceSession: source,
+            lastTurnId: copied.lastTurnId,
+            workspaceEnv,
+          })
+          .catch(() => ({ engineThreadId: "" }));
+        if (forkedEngine.engineThreadId) {
+          db.patchSession(created.key, owner, {
+            engineThreadId: forkedEngine.engineThreadId,
+            engineCwd: workspaceEnv.cwd,
+            touchUpdatedAt: false,
+          });
+        }
+      } finally {
+        endMeta();
+        pcWorkspaceProxy?.revokeLease?.(leaseId);
       }
     }
 
@@ -1930,23 +1987,31 @@ export function createChatOrchestrator(opts) {
     }
 
     if (sess.engine === "codex" && sess.engineThreadId) {
-      const workspaceEnv = resolveExecutionWorkspace({
-        session: sess,
-        userBase,
-        pcWorkspaceProxy,
-        pcApiUrl: opts.pcApiUrl,
-        isAdmin: adminService.isAdmin(owner),
-        allowVm: hasVmAccess(owner),
-      });
-      const rev = await sessEngine
-        .rewindSession({
+      const leaseId = `rewind_${crypto.randomBytes(12).toString("hex")}`;
+      const endMeta = beginMetaOp(sess.key);
+      try {
+        const workspaceEnv = resolveExecutionWorkspace({
           session: sess,
-          beforeTurnId: rewound.beforeTurnId,
-          workspaceEnv,
-        })
-        .catch(() => ({ resetThread: true }));
-      if (rev.resetThread) {
-        db.patchSession(sess.key, owner, { engineThreadId: "", touchUpdatedAt: false });
+          userBase,
+          pcWorkspaceProxy,
+          pcApiUrl: opts.pcApiUrl,
+          isAdmin: adminService.isAdmin(owner),
+          allowVm: hasVmAccess(owner),
+          tokenLease: { leaseId, requireActiveTurn: true },
+        });
+        const rev = await sessEngine
+          .rewindSession({
+            session: sess,
+            beforeTurnId: rewound.beforeTurnId,
+            workspaceEnv,
+          })
+          .catch(() => ({ resetThread: true }));
+        if (rev.resetThread) {
+          db.patchSession(sess.key, owner, { engineThreadId: "", touchUpdatedAt: false });
+        }
+      } finally {
+        endMeta();
+        pcWorkspaceProxy?.revokeLease?.(leaseId);
       }
     }
 
@@ -2197,6 +2262,7 @@ export function createChatOrchestrator(opts) {
     queuedTurns,
     chatWaits,
     getActiveRun,
+    hasActiveSessionContext,
     pauseWatchdog,
     resumeWatchdog,
     hasAnyActiveRun,

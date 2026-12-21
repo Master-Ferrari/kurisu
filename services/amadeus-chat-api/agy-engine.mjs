@@ -5,7 +5,17 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { buildCreatedFileDiff, computeUnifiedDiff, enrichDiffEntries, mergeDiffEntries } from "./diff-utils.mjs";
-import { hostFilePath, buildSandboxSpawn, DEFAULT_BWRAP_BIN, DEFAULT_USER_BASE, formatPromptText } from "./sandbox.mjs";
+import {
+  hostFilePath,
+  buildSandboxSpawn,
+  createMcpAuthStore,
+  extractMcpTokens,
+  sanitizeMcpEnv,
+  willUseSandbox,
+  DEFAULT_BWRAP_BIN,
+  DEFAULT_USER_BASE,
+  formatPromptText,
+} from "./sandbox.mjs";
 
 const DEFAULT_AGY_BIN =
   process.env.AMADEUS_AGY_BIN || "/home/nv1c56f5f39540/.local/bin/agy";
@@ -269,26 +279,51 @@ export function createAgyEngine({
     }
   }
 
+  function cleanupClientResources(client) {
+    client.authStore?.dispose?.();
+    if (Array.isArray(client.cleanupCallbacks) && client.cleanupCallbacks.length) {
+      const cbs = client.cleanupCallbacks.splice(0);
+      for (const cb of cbs) {
+        try { cb(); } catch {}
+      }
+    }
+  }
+
   async function startClient(slot, owner, extraBindDirs = [], { unsandboxed = false } = {}) {
     const ownerStr = String(owner);
-
-    const spawnSpec = buildSandboxSpawn({
+    const sandboxed = willUseSandbox({
       owner: ownerStr,
-      binPath: agyBin,
-      binArgs: ["acp", "--stdio", "--dangerously-skip-permissions"],
-      authHomeSubdirs: [".gemini", ".config/antigravity"],
-      userBase,
       bwrapBin,
-      extraBindDirs,
-      ...(unsandboxed ? { sandboxEnabled: false } : {}),
+      sandboxEnabled: !unsandboxed && process.env.AMADEUS_SANDBOX !== "0",
     });
+    const authStore = createMcpAuthStore({ sandboxed });
 
-    const proc = slot.spawn(spawnSpec.command, spawnSpec.args);
+    let proc;
+    try {
+      const spawnSpec = buildSandboxSpawn({
+        owner: ownerStr,
+        binPath: agyBin,
+        binArgs: ["acp", "--stdio", "--dangerously-skip-permissions"],
+        authHomeSubdirs: [".gemini", ".config/antigravity"],
+        userBase,
+        bwrapBin,
+        extraBindDirs,
+        extraRoBinds: sandboxed ? [{ host: authStore.hostDir, guest: authStore.guestDir }] : [],
+        ...(unsandboxed ? { sandboxEnabled: false } : {}),
+      });
+
+      proc = slot.spawn(spawnSpec.command, spawnSpec.args);
+    } catch (err) {
+      authStore.dispose();
+      throw err;
+    }
 
     const client = {
       owner: ownerStr,
       proc,
       slot,
+      authStore,
+      cleanupCallbacks: [],
       bgTurns: new Map(),
       nextId: 1,
       pendingRpc: new Map(),
@@ -319,6 +354,7 @@ export function createAgyEngine({
     proc.once("close", (code, signal) => {
       client.closed = true;
       activeClients.delete(client);
+      cleanupClientResources(client);
       const authHint = /auth|login|credential|unauthenticated/i.test(client.stderrTail)
         ? " (требуется авторизация agy acp --login)"
         : "";
@@ -339,6 +375,7 @@ export function createAgyEngine({
     proc.once("error", (err) => {
       client.closed = true;
       activeClients.delete(client);
+      cleanupClientResources(client);
       for (const [, p] of client.pendingRpc) {
         clearTimeout(p.timer);
         p.reject(err);
@@ -347,16 +384,21 @@ export function createAgyEngine({
     });
 
     activeClients.add(client);
-    await rpcCall(
-      client,
-      "initialize",
-      {
-        protocolVersion: 1,
-        clientCapabilities: { elicitation: { form: {} } },
-        clientInfo: { name: "amadeus", version: "3.0.0" },
-      },
-      RPC_INIT_TIMEOUT_MS
-    );
+    try {
+      await rpcCall(
+        client,
+        "initialize",
+        {
+          protocolVersion: 1,
+          clientCapabilities: { elicitation: { form: {} } },
+          clientInfo: { name: "amadeus", version: "3.0.0" },
+        },
+        RPC_INIT_TIMEOUT_MS
+      );
+    } catch (err) {
+      cleanupClientResources(client);
+      throw err;
+    }
 
     return client;
   }
@@ -740,29 +782,37 @@ export function createAgyEngine({
   function readContextUsage({ session, workspaceEnv }) {
     return queue.submit(async slot => {
       const client = await startClient(slot, session.owner, workspaceEnv.extraBindDirs, { unsandboxed: Boolean(workspaceEnv.unsandboxed) });
-      await ensureSessionLoaded(client, session, workspaceEnv, [], true, 10_000);
-      return client.loadedSessions.get(session.engineThreadId)?.usage ?? null;
+      try {
+        await ensureSessionLoaded(client, session, workspaceEnv, [], true, 10_000);
+        return client.loadedSessions.get(session.engineThreadId)?.usage ?? null;
+      } finally {
+        client.authStore?.clear?.();
+      }
     }, undefined, session.key);
   }
 
   async function ensureSessionLoaded(client, session, workspaceEnv, recentMessages = [], requireExisting = false, loadTimeout = SESSION_LOAD_TIMEOUT_MS) {
     client.mounts = workspaceEnv.mounts;
+    client.authStore?.writeTokens(extractMcpTokens(workspaceEnv));
+    const tokenFile = client.authStore?.guestFile || "";
+    const toAcpMcp = (m) => {
+      const rawMap = m.envMap || (Array.isArray(m.envList)
+        ? Object.fromEntries(m.envList.map((e) => [e.name, e.value]))
+        : {});
+      const cleanMap = sanitizeMcpEnv(rawMap, { tokenFile, tokenKey: m.name });
+      return {
+        name: m.name,
+        command: m.command,
+        args: m.args,
+        env: Object.entries(cleanMap).map(([name, value]) => ({ name, value })),
+      };
+    };
     const mcpServers = [];
     if (workspaceEnv.mcpAmadeus) {
-      mcpServers.push({
-        name: workspaceEnv.mcpAmadeus.name,
-        command: workspaceEnv.mcpAmadeus.command,
-        args: workspaceEnv.mcpAmadeus.args,
-        env: workspaceEnv.mcpAmadeus.envList,
-      });
+      mcpServers.push(toAcpMcp(workspaceEnv.mcpAmadeus));
     }
     if (workspaceEnv.mcpPc) {
-      mcpServers.push({
-        name: workspaceEnv.mcpPc.name,
-        command: workspaceEnv.mcpPc.command,
-        args: workspaceEnv.mcpPc.args,
-        env: workspaceEnv.mcpPc.envList,
-      });
+      mcpServers.push(toAcpMcp(workspaceEnv.mcpPc));
     }
 
 
@@ -770,12 +820,7 @@ export function createAgyEngine({
     if (Array.isArray(workspaceEnv.mcpUser)) {
       for (const m of workspaceEnv.mcpUser) {
         if (!m?.name || mcpServers.some((x) => x.name === m.name)) continue;
-        mcpServers.push({
-          name: m.name,
-          command: m.command,
-          args: m.args,
-          env: m.envList,
-        });
+        mcpServers.push(toAcpMcp(m));
       }
     }
     const registerSession = (sid) => {
@@ -1063,6 +1108,9 @@ export function createAgyEngine({
         pendingQuestions.delete(session.key);
         onQuestion?.(null);
       }
+      if ((client.slot?.keepAliveUntil || 0) <= Date.now()) {
+        client.authStore?.clear?.();
+      }
     }
   }
 
@@ -1174,6 +1222,34 @@ export function createAgyEngine({
     return limitsCache.inFlight;
   }
 
+  function findKeepAliveClient(sessionKey) {
+    const key = String(sessionKey || "");
+    if (!key) return null;
+    const now = Date.now();
+    for (const client of activeClients) {
+      if (client.closed) continue;
+      if ((client.slot?.keepAliveUntil || 0) <= now) continue;
+      for (const loaded of client.loadedSessions.values()) {
+        if (loaded?.sessionKey === key) return client;
+      }
+    }
+    return null;
+  }
+
+  function hasActiveSession(sessionKey) {
+    const key = String(sessionKey || "");
+    if (!key) return false;
+    return activeTurns.has(key) || Boolean(findKeepAliveClient(key));
+  }
+
+  function deferTurnCleanup(sessionKey, fn) {
+    if (typeof fn !== "function") return false;
+    const client = findKeepAliveClient(sessionKey);
+    if (!client) return false;
+    client.cleanupCallbacks.push(fn);
+    return true;
+  }
+
   function shutdownAll() {
     return Promise.all([queue.shutdown(), usageQueue.shutdown()]);
   }
@@ -1198,6 +1274,8 @@ export function createAgyEngine({
     abortTurn,
     answerQuestion,
     readContextUsage,
+    hasActiveSession,
+    deferTurnCleanup,
     shutdownAll,
   };
 }

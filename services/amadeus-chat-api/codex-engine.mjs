@@ -6,7 +6,18 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { enrichDiffEntries, mergeDiffEntries } from "./diff-utils.mjs";
-import { agentPath, buildSandboxSpawn, DEFAULT_BWRAP_BIN, DEFAULT_USER_BASE, formatPromptText } from "./sandbox.mjs";
+import {
+  agentPath,
+  buildSandboxSpawn,
+  createMcpAuthStore,
+  extractMcpTokens,
+  sanitizeMcpEnv,
+  willUseSandbox,
+  MCP_AUTH_GUEST_FILE,
+  DEFAULT_BWRAP_BIN,
+  DEFAULT_USER_BASE,
+  formatPromptText,
+} from "./sandbox.mjs";
 
 const DEFAULT_CODEX_BIN =
   process.env.AMADEUS_CODEX_BIN || "/home/nv1c56f5f39540/.local/bin/codex";
@@ -16,7 +27,7 @@ const TURN_INACTIVITY_MS = 12 * 60 * 1000;
 const TURN_MAX_DURATION_MS = 2 * 60 * 60 * 1000;
 const TURN_PERSISTENT_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 
-export function buildCodexThreadConfig(workspaceEnv) {
+export function buildCodexThreadConfig(workspaceEnv, { tokenFile = MCP_AUTH_GUEST_FILE } = {}) {
   const cfg = {
     features: {
       default_mode_request_user_input: true,
@@ -27,7 +38,7 @@ export function buildCodexThreadConfig(workspaceEnv) {
     servers[workspaceEnv.mcpAmadeus.name] = {
       command: workspaceEnv.mcpAmadeus.command,
       args: workspaceEnv.mcpAmadeus.args,
-      env: { ...workspaceEnv.mcpAmadeus.envMap, AMADEUS_CODEX_STEPS: "1" },
+      env: sanitizeMcpEnv({ ...workspaceEnv.mcpAmadeus.envMap, AMADEUS_CODEX_STEPS: "1" }, { tokenFile, tokenKey: workspaceEnv.mcpAmadeus.name }),
       tool_timeout_sec: 7200,
       default_tools_approval_mode: "approve",
     };
@@ -36,7 +47,7 @@ export function buildCodexThreadConfig(workspaceEnv) {
     servers[workspaceEnv.mcpPc.name] = {
       command: workspaceEnv.mcpPc.command,
       args: workspaceEnv.mcpPc.args,
-      env: workspaceEnv.mcpPc.envMap,
+      env: sanitizeMcpEnv(workspaceEnv.mcpPc.envMap, { tokenFile, tokenKey: workspaceEnv.mcpPc.name }),
       default_tools_approval_mode: "approve",
     };
   }
@@ -46,7 +57,7 @@ export function buildCodexThreadConfig(workspaceEnv) {
       servers[m.name] = {
         command: m.command,
         args: m.args,
-        env: m.envMap,
+        env: sanitizeMcpEnv(m.envMap, { tokenFile, tokenKey: m.name }),
         default_tools_approval_mode: "approve",
       };
     }
@@ -378,6 +389,7 @@ export function createCodexEngine({
     const client = clients.get(clientKey);
     if (!client) return;
     clients.delete(clientKey);
+    client.authStore?.dispose?.();
     if (client.idleTimer) clearTimeout(client.idleTimer);
     for (const [, pending] of client.pendingRpc) {
       clearTimeout(pending.timer);
@@ -431,6 +443,12 @@ export function createCodexEngine({
       return existing;
     }
 
+    const sandboxed = willUseSandbox({
+      owner: ownerStr,
+      bwrapBin,
+      sandboxEnabled: !unsandboxed && process.env.AMADEUS_SANDBOX !== "0",
+    });
+    const authStore = createMcpAuthStore({ sandboxed });
     const spawnSpec = buildSandboxSpawn({
       owner: ownerStr,
       binPath: codexBin,
@@ -439,6 +457,7 @@ export function createCodexEngine({
       userBase,
       bwrapBin,
       extraBindDirs,
+      extraRoBinds: sandboxed ? [{ host: authStore.hostDir, guest: authStore.guestDir }] : [],
       ...(unsandboxed ? { sandboxEnabled: false } : {}),
     });
 
@@ -455,6 +474,7 @@ export function createCodexEngine({
       mountKey,
       configKey,
       unsandboxed: Boolean(unsandboxed),
+      authStore,
       nextId: 1,
       pendingRpc: new Map(),
       loadedThreads: new Set(),
@@ -485,6 +505,7 @@ export function createCodexEngine({
     proc.once("close", (code, signal) => {
       client.closed = true;
       if (clients.get(clientKey) === client) clients.delete(clientKey);
+      client.authStore?.dispose?.();
       if (client.idleTimer) clearTimeout(client.idleTimer);
       const detail = client.stderrTail.trim().split("\n").slice(-3).join(" | ").slice(0, 240);
       const errMsg = `Codex app-server exited (code=${code ?? "null"}, signal=${signal ?? "null"})${detail ? `: ${detail}` : ""}`;
@@ -504,6 +525,7 @@ export function createCodexEngine({
     proc.once("error", (err) => {
       client.closed = true;
       if (clients.get(clientKey) === client) clients.delete(clientKey);
+      client.authStore?.dispose?.();
       for (const [, p] of client.pendingRpc) {
         clearTimeout(p.timer);
         p.reject(err);
@@ -982,8 +1004,8 @@ export function createCodexEngine({
     }
   }
 
-  function buildThreadConfig(workspaceEnv) {
-    return buildCodexThreadConfig(workspaceEnv);
+  function buildThreadConfig(workspaceEnv, opts) {
+    return buildCodexThreadConfig(workspaceEnv, opts);
   }
 
   async function readContextUsage({ session, workspaceEnv }) {
@@ -1000,7 +1022,7 @@ export function createCodexEngine({
   async function ensureThreadLoaded(client, session, workspaceEnv, requireExisting = false) {
     const model = stripModelPrefix(session.model);
     const sandboxMode = session.readOnly ? "read-only" : workspaceEnv?.unsandboxed ? "danger-full-access" : "workspace-write";
-    const config = buildThreadConfig(workspaceEnv);
+    const config = buildThreadConfig(workspaceEnv, { tokenFile: client.authStore?.guestFile || MCP_AUTH_GUEST_FILE });
     const cwd = workspaceEnv.cwd;
 
     if (session.engineThreadId) {
@@ -1075,7 +1097,14 @@ export function createCodexEngine({
     const ownerStr = String(session.owner);
     onStatus?.("запуск среды codex…");
     const client = await ensureClient(session, workspaceEnv, true);
-    const threadId = await ensureThreadLoaded(client, session, workspaceEnv, compact);
+    client.authStore?.writeTokens(extractMcpTokens(workspaceEnv));
+    let threadId;
+    try {
+      threadId = await ensureThreadLoaded(client, session, workspaceEnv, compact);
+    } catch (err) {
+      client.authStore?.clear?.();
+      throw err;
+    }
     onThreadReady?.({ engineThreadId: threadId, engineCwd: workspaceEnv.cwd });
 
     const imageAttachments = [];
@@ -1215,6 +1244,7 @@ export function createCodexEngine({
           settled = true;
           this.cleanupTimers();
           activeTurns.delete(session.key);
+          client.authStore?.clear?.();
           resolve({
             status,
             text: this.text,
@@ -1231,6 +1261,7 @@ export function createCodexEngine({
           settled = true;
           this.cleanupTimers();
           activeTurns.delete(session.key);
+          client.authStore?.clear?.();
           resolve({
             status: this.aborted ? "aborted" : "error",
             text: this.text,
@@ -1365,7 +1396,7 @@ export function createCodexEngine({
       return { engineThreadId: "" };
     }
     const client = await ensureClient(sourceSession, workspaceEnv);
-    const config = buildThreadConfig(workspaceEnv);
+    const config = buildThreadConfig(workspaceEnv, { tokenFile: client.authStore?.guestFile || MCP_AUTH_GUEST_FILE });
     const res = await rpcCall(
       client,
       "thread/fork",

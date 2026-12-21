@@ -11,6 +11,7 @@
  * Fallback mode (direct): resolves local mount via `AMADEUS_MOUNT_DIR` or `pilot-files`.
  */
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
@@ -22,9 +23,43 @@ import vm from "node:vm";
 const PC_API_URL = String(process.env.AMADEUS_PC_API_URL || "").trim();
 // Old Core processes can still launch this script during a rolling update.
 const PC_SCHEDULER = process.env.AMADEUS_PC_SCHEDULER === "1";
-const PC_TOKEN = String(process.env.AMADEUS_PC_TOKEN || "").trim();
+const TOKEN_FILE = String(process.env.AMADEUS_TOKEN_FILE || "").trim();
+const TOKEN_KEY = String(process.env.AMADEUS_TOKEN_KEY || "").trim();
+const ENV_PC_TOKEN = String(process.env.AMADEUS_PC_TOKEN || "").trim();
 const LEGACY_API_URL = String(process.env.AMADEUS_LEGACY_API_URL || "").trim();
-const LEGACY_TOKEN = String(process.env.AMADEUS_LEGACY_TOKEN || "").trim();
+const ENV_LEGACY_TOKEN = String(process.env.AMADEUS_LEGACY_TOKEN || "").trim();
+
+function readTokenFromFile(envName) {
+  if (!TOKEN_FILE) return "";
+  try {
+    const parsed = JSON.parse(readFileSync(TOKEN_FILE, "utf8"));
+    if (!parsed || typeof parsed !== "object") return "";
+    if (TOKEN_KEY && parsed[TOKEN_KEY] && typeof parsed[TOKEN_KEY] === "object") {
+      const val = parsed[TOKEN_KEY][envName];
+      return typeof val === "string" ? val.trim() : "";
+    }
+    const direct = parsed[envName];
+    return typeof direct === "string" ? direct.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function getPcToken() {
+  return TOKEN_FILE ? readTokenFromFile("AMADEUS_PC_TOKEN") : ENV_PC_TOKEN;
+}
+
+function getLegacyToken() {
+  return TOKEN_FILE ? readTokenFromFile("AMADEUS_LEGACY_TOKEN") : ENV_LEGACY_TOKEN;
+}
+
+function hasPcAuth() {
+  return Boolean(PC_API_URL && (TOKEN_FILE ? (TOKEN_KEY || readTokenFromFile("AMADEUS_PC_TOKEN")) : ENV_PC_TOKEN));
+}
+
+function hasLegacyAuth() {
+  return Boolean(LEGACY_API_URL && (TOKEN_FILE ? (TOKEN_KEY || readTokenFromFile("AMADEUS_LEGACY_TOKEN")) : ENV_LEGACY_TOKEN));
+}
 const ONLY_LEGACY = String(process.env.AMADEUS_ONLY_LEGACY || "") === "1";
 const ONLY_PLUGINS = String(process.env.AMADEUS_ONLY_PLUGINS || "") === "1";
 const ONLY_CLIENTS = String(process.env.AMADEUS_ONLY_CLIENTS || "") === "1";
@@ -133,7 +168,11 @@ async function callPcBridge(tool, args, signal) {
     args = { ...args, expectedSha256: seenFiles.get(key) };
   }
   const reqTimeout = tool === "exec" || tool === "amadeus_exec" || tool === "transfer" ? 275_000 : 50_000;
-  const result = await callHttpJson(PC_API_URL, PC_TOKEN, { tool, args }, reqTimeout, { signal });
+  const pcToken = getPcToken();
+  if (!PC_API_URL || !pcToken) {
+    return { ok: false, error: "PC bridge credentials are not active" };
+  }
+  const result = await callHttpJson(PC_API_URL, pcToken, { tool, args }, reqTimeout, { signal });
   if (result?.ok && result.sha256) {
     seenFiles.delete(key);
     seenFiles.set(key, result.sha256);
@@ -143,14 +182,16 @@ async function callPcBridge(tool, args, signal) {
 }
 
 function callLegacyChatBridge(args = {}, reqTimeout = 25_000, opts = {}) {
-  if (!LEGACY_API_URL || !LEGACY_TOKEN) {
+  const legacyToken = getLegacyToken();
+  if (!LEGACY_API_URL || !legacyToken) {
     return Promise.resolve({ ok: false, error: "Amadeus chat bridge is not configured" });
   }
-  return callHttpJson(LEGACY_API_URL, LEGACY_TOKEN, args, reqTimeout, opts);
+  return callHttpJson(LEGACY_API_URL, legacyToken, args, reqTimeout, opts);
 }
 
 async function callPluginNativeUploadBridge(args = {}, { signal = null } = {}) {
-  if (!LEGACY_API_URL || !LEGACY_TOKEN) {
+  const legacyToken = getLegacyToken();
+  if (!LEGACY_API_URL || !legacyToken) {
     return { ok: false, error: "Amadeus chat bridge is not configured" };
   }
   const id = String(args.id || "").trim().toLowerCase();
@@ -214,7 +255,7 @@ async function callPluginNativeUploadBridge(args = {}, { signal = null } = {}) {
         headers: {
           "content-type": "application/octet-stream",
           "content-length": bytes.length,
-          authorization: `Bearer ${LEGACY_TOKEN}`,
+          authorization: `Bearer ${legacyToken}`,
         },
         timeout: 90_000,
       },
@@ -314,7 +355,8 @@ async function resolvePluginFileArgs(args = {}, { requireCode = false } = {}) {
 }
 
 async function callPluginAssetUploadBridge(args = {}, { signal = null } = {}) {
-  if (!LEGACY_API_URL || !LEGACY_TOKEN) {
+  const legacyToken = getLegacyToken();
+  if (!LEGACY_API_URL || !legacyToken) {
     return { ok: false, error: "Amadeus chat bridge is not configured" };
   }
   const id = String(args.id || "").trim().toLowerCase();
@@ -380,7 +422,7 @@ async function callPluginAssetUploadBridge(args = {}, { signal = null } = {}) {
         headers: {
           "content-type": "application/octet-stream",
           "content-length": bytes.length,
-          authorization: `Bearer ${LEGACY_TOKEN}`,
+          authorization: `Bearer ${legacyToken}`,
         },
         timeout: 90_000,
       },
@@ -412,7 +454,8 @@ async function callPluginAssetUploadBridge(args = {}, { signal = null } = {}) {
 }
 
 async function callClientBuildUploadBridge(args = {}, { signal = null } = {}) {
-  if (!LEGACY_API_URL || !LEGACY_TOKEN) {
+  const legacyToken = getLegacyToken();
+  if (!LEGACY_API_URL || !legacyToken) {
     return { ok: false, error: "Amadeus chat bridge is not configured" };
   }
   const id = String(args.id || "").trim().toLowerCase();
@@ -476,7 +519,7 @@ async function callClientBuildUploadBridge(args = {}, { signal = null } = {}) {
         headers: {
           "content-type": "application/octet-stream",
           "content-length": bytes.length,
-          authorization: `Bearer ${LEGACY_TOKEN}`,
+          authorization: `Bearer ${legacyToken}`,
         },
         timeout: 180_000,
       },
@@ -816,7 +859,7 @@ async function buildPluginGuideContent(signal = null) {
     const [guideHtml, refs] = await Promise.all([loadFramemonoGuideHtml(), loadPluginCoverRefs()]);
     return formatPluginGuideBlocks(guideHtml, localApiGuide, refs);
   }
-  if (LEGACY_API_URL && LEGACY_TOKEN) {
+  if (LEGACY_API_URL && getLegacyToken()) {
     const remote = await callLegacyChatBridge({ action: "read_plugin_guide" }, 20_000, { signal }).catch(() => null);
     if (remote?.ok && (remote.guideHtml || remote.apiGuide)) {
       const refs = Array.isArray(remote.refs)
@@ -1583,7 +1626,7 @@ function buildPcTools() {
     ? `Target PC (${PC_TARGETS_HINT}). Pass alias like 'pc1', 'pc2', or device label.`
     : "Target PC alias (e.g. 'pc1', 'pc2') or device label.";
   const base = TOOLS.map((t) => {
-    if (PC_SCHEDULER && PC_API_URL && PC_TOKEN && ["edit", "write"].includes(t.name)) {
+    if (PC_SCHEDULER && hasPcAuth() && ["edit", "write"].includes(t.name)) {
       t = { ...t, inputSchema: { ...t.inputSchema, properties: {
         ...t.inputSchema.properties,
         expectedSha256: { type: "string", description: "Pass sha256 from read to reject stale changes. For write, 'missing' requires a new file." },
@@ -2320,7 +2363,7 @@ const ACTIVE_TOOLS = ONLY_PAGES
           inputSchema: { type: "object", properties: {}, additionalProperties: false },
         },
       ]
-    : [...buildPcTools(), ...(LEGACY_API_URL && LEGACY_TOKEN ? INTER_CHAT_TOOLS : [])];
+    : [...buildPcTools(), ...(hasLegacyAuth() ? INTER_CHAT_TOOLS : [])];
 
 if (ONLY_LEGACY && process.env.AMADEUS_CORE_FILES === "1") {
   ACTIVE_TOOLS.push({
@@ -2506,7 +2549,7 @@ rl.on("line", (line) => {
         let payload;
         if (name === "read_persona") {
           let guide = await fs.readFile(new URL("./persona/kurisu.md", import.meta.url), "utf8").catch(() => "");
-          if (!guide && LEGACY_API_URL && LEGACY_TOKEN) {
+          if (!guide && LEGACY_API_URL && getLegacyToken()) {
             const remote = await callLegacyChatBridge({ action: "read_persona" }, 15_000, { signal: reqAc.signal });
             if (remote?.ok && typeof remote.text === "string" && remote.text) guide = remote.text;
             else throw new Error(remote?.error || "Не удалось загрузить описание образа");
@@ -2517,7 +2560,7 @@ rl.on("line", (line) => {
         }
         if (name === "read_client_guide") {
           let guide = "";
-          if (LEGACY_API_URL && LEGACY_TOKEN) {
+          if (LEGACY_API_URL && getLegacyToken()) {
             const remote = await callLegacyChatBridge({ action: "read_client_guide" }, 15_000, { signal: reqAc.signal }).catch(() => null);
             if (remote?.ok && typeof remote.text === "string" && remote.text) guide = remote.text;
           }
@@ -2532,7 +2575,7 @@ rl.on("line", (line) => {
         }
         if (name === "read_pages_guide") {
           let guide = await fs.readFile(new URL("./persona/pages.md", import.meta.url), "utf8").catch(() => "");
-          if (!guide && LEGACY_API_URL && LEGACY_TOKEN) {
+          if (!guide && LEGACY_API_URL && getLegacyToken()) {
             const remote = await callLegacyChatBridge({ action: "read_pages_guide" }, 15_000, { signal: reqAc.signal });
             if (remote?.ok && typeof remote.text === "string" && remote.text) guide = remote.text;
             else throw new Error(remote?.error || "Не удалось загрузить гайд веб-страниц");
@@ -2649,7 +2692,7 @@ rl.on("line", (line) => {
             name === "create_chat" ? 55_000 : 25_000,
             { signal: reqAc.signal }
           );
-        } else if (PC_API_URL && PC_TOKEN) {
+        } else if (hasPcAuth()) {
           payload = await callPcBridge(name, args, reqAc.signal);
         } else {
           if (name === "status") payload = await toolStatus();
@@ -2684,7 +2727,7 @@ rl.on("line", (line) => {
   // Core arbitrates shared resources across chats. Keep direct mounts and
   // unrelated Amadeus/plugin calls on their original sequential path.
   const name = TOOL_ALIASES[params?.name] || params?.name;
-  if (method === "tools/call" && PC_SCHEDULER && PC_API_URL && PC_TOKEN && !ONLY_LEGACY && !ONLY_PLUGINS && !ONLY_CLIENTS && !ONLY_PAGES &&
+  if (method === "tools/call" && PC_SCHEDULER && hasPcAuth() && !ONLY_LEGACY && !ONLY_PLUGINS && !ONLY_CLIENTS && !ONLY_PAGES &&
       (name === "transfer" || TOOLS.some(tool => tool.name === name))) {
     void handle();
   } else {
