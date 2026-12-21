@@ -1,6 +1,6 @@
 import vm from "node:vm";
 import { textWidth, fitText, wrapWords } from "./public/framemono/grid.js";
-import { createTurnPool, hasRoom } from "./turn-pool.mjs";
+import { createTurnPool, hasRoom, roomKind } from "./turn-pool.mjs";
 import { AgyProcessQueue } from "./agy-process-queue.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -83,7 +83,11 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   await request(admin, "/admin/api/users/upsert", { id: guest, codex: true }, 403);
   await access(otherAdmin, limit, 403);
   for (const personal of [-1, 0, 1.5, "2", 100, null]) await access(admin, { ...limit, personal }, 400);
+  for (const total of [0, -1, 1.5, "8", 100]) await access(admin, { ...limit, total }, 400);
+  assert.deepEqual((await access(admin, { ...limit, shared: 4, total: 8 })).node.limits,
+    { agy: { personal: 1, shared: 3 }, codex: { personal: 2, shared: 4, total: 8 } });
   assert.deepEqual((await access(admin, limit)).node.limits, { agy: { personal: 1, shared: 3 }, codex: { personal: 2, shared: 0 } });
+  assert.deepEqual((await access(admin, { ...limit, shared: 4, total: 8 })).node.limits.codex, { personal: 2, shared: 4, total: 8 });
   await access(admin, baseGrant);
   assert.deepEqual(app.nodes.lookup(guest, "nd1").engines, ["codex"]);
   await access(admin, { action: "delegate", id: "nd1", enabled: true });
@@ -211,8 +215,8 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   app.shutdown();
   app.server.close();
   app = createChatApiServer(opts);
-  assert.deepEqual({ ...app.nodes.access.concurrency("nd1", "codex") }, { personal: 2, shared: 0 });
-  assert.equal(app.nodes.access.panel(admin, { ...limit, personal: null, shared: null }).node.limits.codex, null);
+  assert.deepEqual({ ...app.nodes.access.concurrency("nd1", "codex") }, { personal: 2, shared: 4, total: 8 });
+  assert.equal(app.nodes.access.panel(admin, { ...limit, personal: null, shared: null, total: null }).node.limits.codex, null);
   assert.throws(() => app.nodes.lookup(owner, "nd2"));
   assert.equal(app.nodes.lookup(owner, "nd4").online, false);
   assert.equal(app.nodes.lookup(guest, "nd4").name, "лёд");
@@ -252,6 +256,86 @@ test("personal slots, shared overflow, cancellation and live node limits", async
   pool.dispatch();
   await p;
   assert.deepEqual(starts, [10]);
+});
+
+test("total limit cuts shared pool first and prioritizes personal slots in queue", async () => {
+  const limits = { personal: 2, shared: 4, total: 8 };
+  const pool = createTurnPool((s, running) => roomKind(s, running, limits));
+  const session = (key, owner, nodeId = "nd1", engine = "codex") => ({ key, owner, nodeId, engine });
+
+  // Alice fills 2 personal + 4 shared (6 total); Bob fills 2 personal (8 total = cap).
+  const aliceReleases = [];
+  for (let i = 1; i <= 6; i++) aliceReleases.push(pool.claim(session("a" + i, "a")));
+  assert.ok(aliceReleases.every(Boolean));
+  assert.equal(pool.claim(session("a7", "a")), null); // shared pool full (4/4)
+  const b1 = pool.claim(session("b1", "b"));
+  const b2 = pool.claim(session("b2", "b"));
+  assert.ok(b1 && b2);
+  assert.equal(pool.claim(session("c1", "c")), null); // total cap reached (8/8)
+
+  // Other engine/node are unaffected by nd1/codex total cap.
+  const otherEng = pool.claim(session("other-eng", "c", "nd1", "agy"));
+  const otherNode = pool.claim(session("other-node", "c", "nd2", "codex"));
+  assert.ok(otherEng && otherNode);
+  otherEng();
+  otherNode();
+
+  // Queue shared requests FIRST, then personal requests AFTER them.
+  const started = [];
+  const gates = new Map();
+  const enqueue = (key, owner) => {
+    const gate = Promise.withResolvers();
+    gates.set(key, gate);
+    return pool.reserve(session(key, owner), new AbortController().signal, () => {
+      started.push(key);
+      return gate.promise;
+    });
+  };
+  const qA7 = enqueue("a7", "a"); // shared (queued 1st)
+  const qB3 = enqueue("b3", "b"); // shared (queued 2nd)
+  const qC1 = enqueue("c1", "c"); // personal (queued 3rd)
+  const qC2 = enqueue("c2", "c"); // personal (queued 4th)
+  const qD1 = enqueue("d1", "d"); // personal (queued 5th)
+  const qD2 = enqueue("d2", "d"); // personal (queued 6th)
+  const qE1 = enqueue("e1", "e"); // personal (queued 7th)
+  const qF1 = enqueue("f1", "f"); // personal (queued 8th)
+
+  // Releasing Alice's 4 shared turns hands all 4 slots to Carol & Dave's personal slots
+  // instead of Alice/Bob's earlier-queued shared requests: shared pool shrinks 4 -> 0.
+  aliceReleases[5]();
+  aliceReleases[4]();
+  aliceReleases[3]();
+  aliceReleases[2]();
+  await Promise.resolve();
+  assert.deepEqual(started, ["c1", "c2", "d1", "d2"]);
+
+  // Now 8 personal slots are active (a:2, b:2, c:2, d:2). Releasing Dave's personal turns
+  // keeps Alice & Bob at 2 personal (so a7/b3 remain shared) and serves queued personal
+  // requests (e1, f1) in FIFO order before shared (a7, b3).
+  gates.get("d1").resolve();
+  await qD1;
+  assert.deepEqual(started, ["c1", "c2", "d1", "d2", "e1"]);
+  gates.get("d2").resolve();
+  await qD2;
+  assert.deepEqual(started, ["c1", "c2", "d1", "d2", "e1", "f1"]);
+
+  // Once no personal requests remain queued, freeing a slot serves shared requests in FIFO order.
+  gates.get("f1").resolve();
+  await qF1;
+  assert.deepEqual(started, ["c1", "c2", "d1", "d2", "e1", "f1", "a7"]);
+
+  // Raising total cap live wakes the remaining shared turn immediately.
+  limits.total = 9;
+  pool.dispatch();
+  await Promise.resolve();
+  assert.deepEqual(started, ["c1", "c2", "d1", "d2", "e1", "f1", "a7", "b3"]);
+
+  b1();
+  b2();
+  aliceReleases[1]();
+  aliceReleases[0]();
+  for (const gate of gates.values()) gate.resolve();
+  await Promise.all([qA7, qB3, qC1, qC2, qD1, qD2, qE1, qF1]);
 });
 
 test("Core reservations can run five concurrent AGY slots with distinct locks", { timeout: 5000 }, async t => {
@@ -396,7 +480,16 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
     assert.ok(!flatNode.some(i => i.id === "tab-core"));
     assert.ok(items.find(i => i.id === "scroll-users").items.some(i => i.id === "grant-agy-b"));
     items.find(i => i.id === "limit-codex").onActivate();
-    assert.ok(buildMainItems().at(-1).items.some(i => i.id === "limit-save"));
+    const limModal = buildMainItems().at(-1);
+    assert.ok(limModal.items.some(i => i.id === "limit-save"));
+    assert.ok(limModal.items.some(i => i.id === "limit-input-total" && i.value === ""));
+    state.modal = null;
+    state.panel.node = { ...state.panel.node, limits: { ...state.panel.node.limits, codex: { personal: 2, shared: 4, total: 8 } } };
+    const cappedBtn = buildMainItems().find(i => i.id === "limit-codex");
+    assert.match(cappedBtn.text, /^\[2 ?\+ ?4 ?≤ ?8\]$/);
+    cappedBtn.onActivate();
+    assert.ok(buildMainItems().at(-1).items.some(i => i.id === "limit-input-total" && i.value === "8"));
+    state.panel.node = { ...state.panel.node, limits: node.limits };
     state.modal = null;
     items.find(i => i.id === "node-name-edit").onActivate();
     const renameModal = buildMainItems().at(-1);

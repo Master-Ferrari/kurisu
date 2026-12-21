@@ -8,7 +8,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
   if (baseOwner && !isValidOwner(baseOwner)) throw new Error("invalid AMADEUS_BASE_NODE_OWNER");
   db.exec(`
     CREATE TABLE IF NOT EXISTS node_concurrency (
-      node TEXT NOT NULL, engine TEXT NOT NULL, personal INTEGER NOT NULL, shared INTEGER NOT NULL,
+      node TEXT NOT NULL, engine TEXT NOT NULL, personal INTEGER NOT NULL, shared INTEGER NOT NULL, total INTEGER,
       PRIMARY KEY(node, engine)
     );
     CREATE TABLE IF NOT EXISTS node_names (
@@ -26,6 +26,10 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
       PRIMARY KEY(node, engine)
     );
   `);
+  const concurrencyCols = db.prepare("PRAGMA table_info(node_concurrency)").all().map(c => c.name);
+  if (!concurrencyCols.includes("total")) {
+    db.exec("ALTER TABLE node_concurrency ADD COLUMN total INTEGER");
+  }
   const readName = db.prepare("SELECT name FROM node_names WHERE node=?");
   const clearName = db.prepare("DELETE FROM node_names WHERE node=?");
   const writeName = db.prepare(`
@@ -68,10 +72,16 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
     if (id === "nd1") return engine === "agy" ? adminService.hasAgyAccess(account) : adminService.hasCodexAccess(account);
     return !!granted.get(id, account, engine);
   }
-  const readLimit = db.prepare("SELECT personal, shared FROM node_concurrency WHERE node=? AND engine=?");
+  const readLimit = db.prepare("SELECT personal, shared, total FROM node_concurrency WHERE node=? AND engine=?");
   const listeners = new Set();
   function concurrency(id, engine) {
-    return readLimit.get(id, engine) ?? (engine === "agy" ? { personal: 1, shared: 3 } : null);
+    const row = readLimit.get(id, engine);
+    if (row) {
+      return row.total != null
+        ? { personal: row.personal, shared: row.shared, total: row.total }
+        : { personal: row.personal, shared: row.shared };
+    }
+    return engine === "agy" ? { personal: 1, shared: 3 } : null;
   }
   function onLimitChange(callback) {
     listeners.add(callback);
@@ -103,7 +113,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
       }
     }
   }
-  function panel(actor, { action, id, target, engine, enabled, name, personal, shared }) {
+  function panel(actor, { action, id, target, engine, enabled, name, personal, shared, total }) {
     if (!active(actor)) fail(403, "нет доступа");
     if (action === "list") {
       return { nodes: [...routes.keys()].filter(key => canManage(actor, key)).map(key => describe(actor, key)) };
@@ -122,13 +132,18 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
       if (!["agy", "codex"].includes(engine) || !routes.get(id).engines.includes(engine)) {
         fail(400, "движок недоступен");
       }
-      if (engine === "codex" && personal === null && shared === null) {
+      const cap = total === undefined ? null : total;
+      if (engine === "codex" && personal === null && shared === null && cap === null) {
         db.prepare("DELETE FROM node_concurrency WHERE node=? AND engine=?").run(id, engine);
       } else {
         if (![personal, shared].every(n => Number.isInteger(n) && n >= 0 && n <= 99) || personal + shared === 0) {
           fail(400, "укажи от 0 до 99 мест в каждом поле и хотя бы одно место в сумме");
         }
-        db.prepare("INSERT OR REPLACE INTO node_concurrency VALUES (?,?,?,?)").run(id, engine, personal, shared);
+        if (cap !== null && (!Number.isInteger(cap) || cap < 1 || cap > 99)) {
+          fail(400, "общий лимит должен быть от 1 до 99 или пустым");
+        }
+        db.prepare("INSERT OR REPLACE INTO node_concurrency (node, engine, personal, shared, total) VALUES (?,?,?,?,?)")
+          .run(id, engine, personal, shared, cap);
       }
       for (const listener of listeners) listener();
     } else if (action === "default-grant") {

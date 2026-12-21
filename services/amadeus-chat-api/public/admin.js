@@ -1145,32 +1145,48 @@ function userNoteModal(m) {
 
 function limitModal(m) {
   const w = nodeWindowWidth(46);
-  const h = 12;
+  const h = 14;
   const close = () => { state.modal = null; draw(); };
   const save = async unlimited => {
     if (m.panel !== state.panel || m.panel.busy) return;
     const personal = unlimited ? null : Number(m.personal);
     const shared = unlimited ? null : Number(m.shared);
+    const totalRaw = String(m.total ?? '').trim();
+    const total = unlimited || totalRaw === '' ? null : Number(totalRaw);
     if (!unlimited && (![m.personal, m.shared].every(v => /^\d{1,2}$/.test(v)) || !(personal + shared))) {
       m.error = 'нужно хотя бы одно место';
       draw();
       return;
     }
-    if (await changeAccess(m.panel, { action: 'limit', engine: m.engine, personal, shared }) && state.modal === m) close();
+    if (!unlimited && totalRaw !== '' && (!/^\d{1,2}$/.test(totalRaw) || total < 1)) {
+      m.error = 'общий лимит: от 1 до 99 или пусто';
+      draw();
+      return;
+    }
+    m.error = '';
+    if (await changeAccess(m.panel, { action: 'limit', engine: m.engine, personal, shared, total }) && state.modal === m) close();
   };
+  const infoText = m.error || 'сверх лимита сперва режется общий пул';
   const items = [
     { id: 'limit-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'агенты · ' + m.engine, color: PALETTE.muted },
     modalCloseBtn('limit-close', w),
     caption('limit-hint', 2, 1, w - 4, 'одновременно · от 0 до 99'),
     caption('limit-personal', 2, 3, w - 9, 'каждому пользователю'),
     caption('limit-shared', 2, 5, w - 9, 'общий пул на ноде'),
-    caption('limit-error', 2, 7, w - 4, m.error || '', PALETTE.amber),
-    action('limit-save', w - 13, 9, '[сохранить]', () => save(false), { disabled: m.panel.busy, color: PALETTE.positive }),
+    caption('limit-total', 2, 7, w - 9, 'общий лимит на ноде'),
+    caption('limit-error', 2, 9, w - 4, fitText(infoText, Math.max(4, w - 4), true), m.error ? PALETTE.amber : PALETTE.dim),
+    action('limit-save', w - 13, 11, '[сохранить]', () => save(false), { disabled: m.panel.busy, color: PALETTE.positive }),
   ];
-  if (m.engine === 'codex') items.push(action('limit-off', 2, 9, '[без лимита]', () => save(true), { disabled: m.panel.busy }));
-  ['personal', 'shared'].forEach((key, i) => items.push({
+  if (m.engine === 'codex') items.push(action('limit-off', 2, 11, '[без лимита]', () => save(true), { disabled: m.panel.busy }));
+  [
+    { key: 'personal', label: 'каждому' },
+    { key: 'shared', label: 'общий пул' },
+    { key: 'total', label: 'общий лимит', placeholder: '∞' },
+  ].forEach(({ key, label, placeholder }, i) => items.push({
     id: 'limit-input-' + key, type: 'input', x: w - 6, y: 3 + i * 2, width: 3, maxLength: 2,
-    label: i ? 'общий пул' : 'каждому', value: m[key], onInput: value => { m[key] = value; }, onSubmit: () => save(false),
+    label, ...(placeholder ? { placeholder } : {}), value: m[key] ?? '',
+    onInput: value => { m[key] = value; if (m.error) { m.error = ''; draw(); } },
+    onSubmit: () => save(false),
   }));
   return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 0, width: w, height: h,
     x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
@@ -1246,6 +1262,7 @@ async function changeAccess(m, change) {
       cached.name = result.node.name;
       cached.delegated = result.node.delegated;
       cached.defaultEngines = result.node.defaultEngines;
+      cached.limits = result.node.limits;
     }
     if (change.action === 'rename' && state.authed) {
       if (result.node.id === 'nd1') state.me.baseName = result.node.name;
@@ -4282,6 +4299,13 @@ function buildNodeLimitChart(items, x, y, w, plotRows, node, history, legendRigh
   });
 }
 
+function formatLimitBtn(limit, { spacedLimits, shortInf }) {
+  if (!limit) return shortInf ? '[∞]' : '[без лимита]';
+  const base = spacedLimits ? limit.personal + ' + ' + limit.shared : limit.personal + '+' + limit.shared;
+  if (limit.total == null) return '[' + base + ']';
+  return '[' + base + (spacedLimits ? ' ≤ ' : '≤') + limit.total + ']';
+}
+
 function measureNodeRightValues(node, { spacedLimits, engGap, shortEng, shortInf }) {
   const engines = Array.isArray(node?.engines) ? node.engines : [];
   if (!engines.length || !node?.limits) {
@@ -4293,9 +4317,7 @@ function measureNodeRightValues(node, { spacedLimits, engGap, shortEng, shortInf
     const engine = engines[i];
     const engLabel = shortEng && engine === 'codex' ? 'cdx' : engine;
     const limit = node.limits[engine];
-    const limBtn = limit
-      ? (spacedLimits ? '[' + limit.personal + ' + ' + limit.shared + ']' : '[' + limit.personal + '+' + limit.shared + ']')
-      : (shortInf ? '[∞]' : '[без лимита]');
+    const limBtn = formatLimitBtn(limit, { spacedLimits, shortInf });
     const defBtn = '[● ' + engLabel + ']';
     if (i > 0) {
       agW += engGap;
@@ -4533,14 +4555,17 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
     for (const engine of node.engines) {
       const limit = node.limits[engine];
       const engLabel = layout.shortEng && engine === 'codex' ? 'cdx' : engine;
-      const btnText = limit
-        ? (layout.spacedLimits ? '[' + limit.personal + ' + ' + limit.shared + ']' : '[' + limit.personal + '+' + limit.shared + ']')
-        : (layout.shortInf ? '[∞]' : '[без лимита]');
+      const btnText = formatLimitBtn(limit, layout);
       const engW = textWidth(engLabel);
       const btnW = textWidth(btnText);
       if (ex + engW + 1 + btnW > rightEdge) break;
       items.push(caption('cfg-eng-' + engine, ex, limY, engW, engLabel, PALETTE.foreground));
       ex += engW + 1;
+      const btnLabel = limit
+        ? (limit.total != null
+          ? `${engine}: ${limit.personal} каждому + ${limit.shared} общий пул, всего до ${limit.total}`
+          : `${engine}: ${limit.personal} каждому + ${limit.shared} общий пул`)
+        : `${engine}: без лимита`;
       items.push(action('limit-' + engine, ex, limY, btnText, () => {
         state.modal = {
           kind: 'limit',
@@ -4548,9 +4573,11 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
           engine,
           personal: String(limit?.personal ?? 1),
           shared: String(limit?.shared ?? 3),
+          total: limit?.total != null ? String(limit.total) : '',
+          error: '',
         };
         draw();
-      }, { color: PALETTE.positive, disabled: m.busy }));
+      }, { color: PALETTE.positive, disabled: m.busy, label: btnLabel }));
       ex += btnW + layout.engGap;
     }
     if (node.fixedAgy && node.engines.includes('agy') && ex < rightEdge - 8) {

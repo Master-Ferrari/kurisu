@@ -1,4 +1,4 @@
-import { createTurnPool, hasRoom } from "./turn-pool.mjs";
+import { createTurnPool, roomKind } from "./turn-pool.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -598,7 +598,7 @@ export function createChatOrchestrator(opts) {
     const ceiling = session.engine === "agy"
       ? opts.nodes?.agyCeiling?.(session.nodeId) ?? (agyEngine?.reserveTurn ? agyEngine.maxConcurrency || 1 : Infinity)
       : Infinity;
-    return hasRoom(session, running, limits, ceiling);
+    return roomKind(session, running, limits, ceiling);
   }
   const pool = createTurnPool(available);
   opts.nodes?.access?.onLimitChange(pool.dispatch);

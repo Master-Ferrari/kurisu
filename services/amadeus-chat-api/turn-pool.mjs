@@ -1,6 +1,8 @@
-// Count only excess turns against the shared pool. When a personal turn
-// finishes, another turn of that account automatically takes its place.
-export function hasRoom(session, running, limits, ceiling = Infinity) {
+// Determine whether a session can claim a personal slot, a shared-pool slot,
+// or must wait. Count only excess turns against the shared pool. When a total
+// cap is tight, shared-pool headroom shrinks first and personal slots take
+// priority over shared slots in the queue.
+export function roomKind(session, running, limits, ceiling = Infinity) {
   const counts = new Map();
   let total = 0;
   for (const turn of running) {
@@ -8,19 +10,24 @@ export function hasRoom(session, running, limits, ceiling = Infinity) {
     counts.set(turn.owner, (counts.get(turn.owner) || 0) + 1);
     total++;
   }
-  if (total >= ceiling) return false;
-  if (!limits || (counts.get(session.owner) || 0) < limits.personal) return true;
+  const maxTotal = limits?.total != null ? Math.min(ceiling, limits.total) : ceiling;
+  if (total >= maxTotal) return null;
+  if (!limits) return "personal";
+  if ((counts.get(session.owner) || 0) < limits.personal) return "personal";
   let used = 0;
   for (const count of counts.values()) used += Math.max(0, count - limits.personal);
-  return used < limits.shared;
+  return used < limits.shared ? "shared" : null;
+}
+
+export function hasRoom(session, running, limits, ceiling = Infinity) {
+  return roomKind(session, running, limits, ceiling) !== null;
 }
 
 export function createTurnPool(available) {
   const running = new Map();
   const pending = [];
 
-  function claim(session) {
-    if (running.has(session.key) || !available(session, running.values())) return null;
+  function acquire(session) {
     running.set(session.key, session);
     return () => {
       running.delete(session.key);
@@ -28,15 +35,25 @@ export function createTurnPool(available) {
     };
   }
 
+  function claim(session) {
+    if (running.has(session.key) || !available(session, running.values())) return null;
+    return acquire(session);
+  }
+
   function dispatch() {
-    // Skip blocked accounts without losing FIFO order among eligible tickets.
-    for (let i = 0; i < pending.length;) {
-      const job = pending[i];
-      const release = claim(job.session);
-      if (!release) { i++; continue; }
-      pending.splice(i, 1);
-      job.signal.removeEventListener("abort", job.cancel);
-      run(job, release).then(job.resolve, job.reject);
+    // Prefer personal slots over shared-pool slots when a total cap is tight,
+    // skipping blocked accounts without losing FIFO order within each tier.
+    for (const personalOnly of [true, false]) {
+      for (let i = 0; i < pending.length;) {
+        const job = pending[i];
+        if (running.has(job.session.key)) { i++; continue; }
+        const slot = available(job.session, running.values());
+        if (!slot || (personalOnly && slot !== "personal")) { i++; continue; }
+        const release = acquire(job.session);
+        pending.splice(i, 1);
+        job.signal.removeEventListener("abort", job.cancel);
+        run(job, release).then(job.resolve, job.reject);
+      }
     }
   }
 
