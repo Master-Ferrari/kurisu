@@ -1,5 +1,5 @@
 import vm from "node:vm";
-import { textWidth, fitText } from "./public/framemono/grid.js";
+import { textWidth, fitText, wrapWords } from "./public/framemono/grid.js";
 import { createTurnPool, hasRoom } from "./turn-pool.mjs";
 import { AgyProcessQueue } from "./agy-process-queue.mjs";
 import assert from "node:assert/strict";
@@ -1267,6 +1267,179 @@ test("admin node modals: owner picker counts, header refresh, revoke/issue token
   const confirmOverlay = buildMainItems().find(i => i.id === "modal-overlay");
   assert.equal(confirmOverlay.items.find(i => i.id === "nd-drop-nd2").text, "[точно?]");
 });
+
+test("admin settings button opens FrameMono hub-settings modal without native HTML dialog", async () => {
+  const source = fs.readFileSync(new URL("./public/admin.js", import.meta.url), "utf8");
+  assert.ok(!source.includes("createElement('dialog')") && !source.includes('createElement("dialog")'));
+  assert.ok(!source.includes("window.alert("));
+
+  const savedCalls = [];
+  let coreSupported = true;
+  const mockFetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (url.endsWith("/admin/api/core/settings") && (!init.method || init.method === "GET")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          supported: coreSupported,
+          domains: ["core.example.org", "alt.example.org"],
+          lanEnabled: true,
+          lanAddress: "http://192.168.1.50:24881",
+          lanNodes: false,
+          listenPort: 24881,
+          detectedLanIps: ["192.168.1.50"],
+          poll: true,
+          botConfigured: true,
+          botMasked: "12345…abc",
+          hub: {
+            ready: true,
+            enabled: true,
+            url: "https://hub.example.org",
+            web: true,
+            core: true,
+            autoCore: false,
+            native: true,
+            catalog: true,
+            sequence: Date.UTC(2026, 11, 20, 12, 0, 0),
+            coreUpdate: { supported: true, currentVersion: "1.2.0", availableVersion: "1.3.0" },
+          },
+          safeRestart: { state: "idle" },
+        }),
+      };
+    }
+    if (url.endsWith("/admin/api/hub") && init.method === "POST") {
+      savedCalls.push({ url, body });
+      return { ok: true, status: 200, json: async () => ({ ready: true, ...body }) };
+    }
+    if (url.endsWith("/admin/api/core/settings") && init.method === "POST") {
+      savedCalls.push({ url, body });
+      return { ok: true, status: 200, json: async () => ({ ok: true, supported: true, ...body, restarting: false }) };
+    }
+    if (url.endsWith("/admin/api/core/logs")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, text: "line one\nline two" }) };
+    }
+    throw new Error("unexpected fetch: " + url);
+  };
+
+  let createdDialog = false;
+  const context = {
+    textWidth,
+    fitText,
+    wrapWords,
+    CELL_W: 10,
+    CELL_H: 15,
+    FONT_SIZE: 14,
+    DEFAULT_FONT_SIZE: 14,
+    FONT_SIZES: [14, 15, 16],
+    MONO_FONTS: [{}],
+    THEMES: [{ palette: { green: "green", muted: "muted", line: "line", foreground: "fg", background: "bg", dim: "dim", light: "light", amber: "amber" } }],
+    FONT_FAMILY_PREF_KEY: "",
+    FONT_SIZE_PREF_KEY: "",
+    THEME_PREF_KEY: "",
+    FrameMono: class { mount() { return this; } render() {} setMetricsAndGrid() {} getNode() {} },
+    document: {
+      documentElement: { style: { setProperty() {} } },
+      querySelector() {},
+      createElement(tag) {
+        if (tag === "dialog") createdDialog = true;
+        return { style: {}, addEventListener() {}, append() {} };
+      },
+    },
+    location: { pathname: "/admin", protocol: "https:", hostname: "core.example.org", origin: "https://core.example.org" },
+    window: { innerWidth: 1200, innerHeight: 700, addEventListener() {} },
+    fetch: mockFetch,
+    setTimeout,
+    clearTimeout,
+  };
+  const { buildMainItems, state, openHub } = vm.runInNewContext(
+    source.slice(source.indexOf("function loadAdminPref"), source.lastIndexOf("init();")) + "({ state, buildMainItems, openHub })",
+    context
+  );
+  Object.assign(state, {
+    cols: 96,
+    rows: 34,
+    authed: true,
+    authChecking: false,
+    me: { admin: true, owner: "1001", username: "@boss" },
+    users: [],
+    managed: [],
+    tab: null,
+    modal: null,
+  });
+
+  // Footer button [настройки] invokes FrameMono overlay instead of HTML <dialog>
+  const mainItems = buildMainItems();
+  const cfgBtn = mainItems.find(i => i.id === "ft-hub");
+  assert.ok(cfgBtn && cfgBtn.text === "[настройки]");
+  const pending = openHub();
+  assert.equal(state.modal?.kind, "hub-settings");
+  assert.equal(state.modal?.loading, true);
+  assert.ok(buildMainItems().find(i => i.id === "modal-overlay"));
+  await pending;
+
+  assert.equal(createdDialog, false);
+  assert.equal(state.modal?.loading, false);
+  assert.equal(state.modal?.tab, "access");
+
+  const assertOverlayBounds = (overlay) => {
+    assert.ok(overlay && overlay.type === "overlay");
+    assert.ok(overlay.x >= 0 && overlay.y >= 0);
+    assert.ok(overlay.x + overlay.width <= state.cols);
+    assert.ok(overlay.y + overlay.height <= state.rows);
+    const scroll = overlay.items.find(i => i.type === "scroll");
+    assert.ok(scroll);
+    for (const item of scroll.items) {
+      assert.ok(item.x >= 0, `negative x on ${item.id}`);
+      const w = item.width ?? (item.text ? textWidth(item.text) : 0);
+      assert.ok(item.x + w <= scroll.width - 1, `overflow on ${item.id}: ${item.x}+${w} > ${scroll.width - 1}`);
+      if (item.type === "button") {
+        assert.ok(item.text.startsWith("[") && item.text.endsWith("]"), `button syntax on ${item.id}: ${item.text}`);
+        assert.ok(["green", "muted", undefined].includes(item.color), `button color on ${item.id}: ${item.color}`);
+      }
+    }
+  };
+
+  // Test all 3 tabs on wide and narrow viewports
+  for (const [cols, rows] of [[96, 34], [34, 22]]) {
+    state.cols = cols;
+    state.rows = rows;
+    for (const tab of ["access", "hub", "service"]) {
+      state.modal.tab = tab;
+      const ov = buildMainItems().find(i => i.id === "modal-overlay");
+      assertOverlayBounds(ov);
+    }
+  }
+
+  // Test domain add, logs load, and save
+  state.cols = 96;
+  state.rows = 34;
+  state.modal.tab = "access";
+  state.modal.newDomain = "third.example.org";
+  const accOv = buildMainItems().find(i => i.id === "modal-overlay");
+  const accScroll = accOv.items.find(i => i.id === "hs-scroll-access");
+  accScroll.items.find(i => i.id === "hs-add-domain").onActivate();
+  assert.deepEqual(Array.from(state.modal.domains), ["core.example.org", "alt.example.org", "third.example.org"]);
+
+  state.modal.tab = "service";
+  const srvOv = buildMainItems().find(i => i.id === "modal-overlay");
+  await srvOv.items.find(i => i.id === "hs-scroll-service").items.find(i => i.id === "hs-core-logs").onActivate();
+  assert.equal(state.modal.logsText, "line one\nline two");
+  assertOverlayBounds(buildMainItems().find(i => i.id === "modal-overlay"));
+
+  await buildMainItems().find(i => i.id === "modal-overlay").items.find(i => i.id === "hs-save").onActivate();
+  assert.equal(savedCalls.length, 2);
+  assert.equal(state.modal, null);
+
+  // Non-core server hides access tab and defaults to hub
+  coreSupported = false;
+  await openHub();
+  assert.equal(state.modal?.tab, "hub");
+  const nonCoreOv = buildMainItems().find(i => i.id === "modal-overlay");
+  assert.ok(!nonCoreOv.items.some(i => i.id === "hs-tab-access"));
+  assertOverlayBounds(nonCoreOv);
+});
+
 
 
 

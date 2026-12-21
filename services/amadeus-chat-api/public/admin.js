@@ -1748,6 +1748,7 @@ function buildModalOverlay() {
   const m = state.modal;
   if (!m) return null;
 
+  if (m.kind === 'hub-settings') return hubSettingsModal(m);
   if (m.kind === 'access-requests') return accessRequestsModal(m);
   if (m.kind === 'user-note' && m.user) return userNoteModal(m);
   if (m.kind === 'core-defaults') return coreDefaultsModal(m);
@@ -2593,486 +2594,1033 @@ function listMenu(id, key, labels, text) {
     })) };
 }
 
+const HUB_DOMAIN_RE_UI = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$/;
+const HUB_LOCAL_SUFFIX_RE_UI = /\.(?:local|lan|home\.arpa|internal|localhost)$/;
+const HUB_TOGGLE_FIELDS = ['enabled', 'web', 'core', 'autoCore', 'native', 'catalog'];
+
+function applyCoreSettingsToModal(m, s) {
+  const prevSafeRestart = m.settings?.safeRestart || null;
+  m.settings = { ...s, safeRestart: s?.safeRestart || s?.restart || prevSafeRestart };
+  if (!s?.supported) return;
+  m.domains = Array.isArray(s.domains) ? [...s.domains] : (s.domain ? [s.domain] : []);
+  m.lanEnabled = Boolean(s.lanEnabled);
+  m.lanAddress = s.lanAddress || '';
+  m.lanNodes = Boolean(s.lanEnabled && s.lanNodes);
+  m.poll = Boolean(s.poll);
+}
+
+function applyHubStatusToModal(m, data, { preserveHubFields = false } = {}) {
+  m.cfg = data;
+  if (!preserveHubFields) {
+    m.hub = {
+      url: data.url || '',
+      enabled: data.enabled !== false && Boolean(data.enabled),
+      web: data.web !== false && Boolean(data.web),
+      core: data.core !== false && Boolean(data.core),
+      autoCore: Boolean(data.autoCore),
+      native: data.native !== false && Boolean(data.native),
+      catalog: data.catalog !== false && Boolean(data.catalog),
+    };
+  }
+  m.hubSummary = !data.ready
+    ? 'ключ хаба не настроен'
+    : data.error || (data.sequence ? 'релиз от ' + formatDateTime(data.sequence) : 'нет релизов');
+}
+
+function tryAddPendingHubDomain(m, target = 'domain') {
+  const setMsg = (msg, isErr) => {
+    if (target === 'status') {
+      m.statusText = msg;
+      m.statusTone = isErr ? 'amber' : 'muted';
+    } else {
+      m.domainStatus = msg;
+      m.domainStatusError = isErr;
+    }
+  };
+  const raw = String(m.newDomain || '').trim().toLowerCase();
+  if (!raw) return true;
+  if (raw.length > 253 || !HUB_DOMAIN_RE_UI.test(raw) || HUB_LOCAL_SUFFIX_RE_UI.test(raw)) {
+    setMsg('неверный домен · укажи только хост, например core.example.org', true);
+    return false;
+  }
+  if (m.domains.includes(raw)) {
+    m.newDomain = '';
+    setMsg('домен уже в списке', false);
+    return true;
+  }
+  if (m.domains.length >= 20) {
+    setMsg('слишком много доменов · максимум 20', true);
+    return false;
+  }
+  m.domains.push(raw);
+  m.newDomain = '';
+  if (target !== 'status') {
+    m.domainStatus = '';
+    m.domainStatusError = false;
+  }
+  return true;
+}
+
+function getHubLanSuggestions(m) {
+  const port = Number(m.settings?.listenPort) || 24881;
+  const ips = Array.isArray(m.settings?.detectedLanIps) ? m.settings.detectedLanIps : [];
+  const suggestions = [];
+  const seen = new Set();
+  const add = (label, value) => {
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    suggestions.push({ label, value });
+  };
+  if (typeof location !== 'undefined' && location.protocol === 'http:') {
+    const h = String(location.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    const isLoopback = h === 'localhost' || h === '::1' || h.startsWith('127.');
+    if (h && !isLoopback && location.origin) {
+      add(location.origin, location.origin);
+    }
+  }
+  for (const ip of ips) {
+    add(ip, `http://${ip}:${port}`);
+  }
+  return suggestions;
+}
+
+function getHubCoreUpdateInfo(m) {
+  const cu = m.cfg?.coreUpdate;
+  if (!cu?.supported) return null;
+  const rs = m.cfg?.safeRestart?.state || m.settings?.safeRestart?.state;
+  if (m.coreUpdateNote) {
+    return { text: m.coreUpdateNote, canUpdate: false };
+  }
+  if (rs && rs !== 'idle') {
+    return { text: `core v${cu.currentVersion} · обновление запущено · ${rs}`, canUpdate: false };
+  }
+  if (cu.availableVersion && !m.updateApplied) {
+    return { text: `core v${cu.currentVersion} · доступна v${cu.availableVersion}`, canUpdate: true };
+  }
+  if (cu.lastError) {
+    return { text: `core v${cu.currentVersion} · ${cu.lastError}`, canUpdate: false };
+  }
+  return { text: `core v${cu.currentVersion} · актуально`, canUpdate: false };
+}
+
 async function openHub() {
+  const m = {
+    kind: 'hub-settings',
+    loading: true,
+    tab: 'hub',
+    settings: null,
+    cfg: null,
+    domains: [],
+    newDomain: '',
+    domainStatus: '',
+    domainStatusError: false,
+    lanEnabled: false,
+    lanAddress: '',
+    lanNodes: false,
+    botToken: '',
+    poll: false,
+    hub: { enabled: false, url: '', web: false, core: false, autoCore: false, native: false, catalog: false },
+    hubSummary: '',
+    coreUpdateNote: '',
+    updateApplied: false,
+    statusText: '',
+    statusTone: 'muted',
+    busy: '',
+    restarting: false,
+    logsText: null,
+  };
+  state.modal = m;
+  draw();
   try {
-    let settings = await api('/admin/api/core/settings');
-    let cfg = settings.hub || await api('/admin/api/hub');
-    const DOMAIN_RE_UI = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$/;
-    const LOCAL_SUFFIX_RE_UI = /\.(?:local|lan|home\.arpa|internal|localhost)$/;
-    const dialog = document.createElement('dialog');
-    dialog.style.cssText = 'background:#171324;color:inherit;border:1px solid currentColor;padding:1.4em;font:inherit;max-width:92vw;width:40em;max-height:88vh;overflow:auto';
-    dialog.innerHTML = `<form method="dialog" style="display:grid;gap:0.9em">
-      <strong>настройки</strong>
-
-      <div data-core-cfg style="display:none;border-top:1px solid currentColor;padding-top:0.8em;gap:0.65em">
-        <strong>адреса и доступ</strong>
-        <div style="display:grid;gap:0.4em">
-          <div style="opacity:0.85">домены core · https</div>
-          <div data-domains-list style="display:grid;gap:0.25em"></div>
-          <div style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">
-            <input name="newDomain" type="text" placeholder="core.example.org" size="26">
-            <button type="button" data-action="add-domain">(добавить)</button>
-            <button type="button" data-action="check-domain">(проверить домены)</button>
-          </div>
-          <div data-domain-status style="opacity:0.85;white-space:pre-wrap"></div>
-        </div>
-
-        <label><input type="checkbox" name="lanEnabled"> локальный доступ · http / lan</label>
-        <div data-lan-warn style="display:none;opacity:0.9"></div>
-        <div data-lan-box style="display:grid;gap:0.45em;padding-left:1.2em">
-          <label style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">локальный адрес
-            <input name="lanAddress" type="text" placeholder="http://192.168.1.50:24881" size="28">
-          </label>
-          <div data-lan-ips style="display:none;gap:0.5em;align-items:center;flex-wrap:wrap;opacity:0.85"></div>
-          <label><input type="checkbox" name="lanNodes"> подключение нод по http в локалке</label>
-        </div>
-
-        <div style="border-top:1px solid rgba(255,255,255,0.16);padding-top:0.6em;display:grid;gap:0.5em">
-          <label style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">токен бота
-            <input name="botToken" type="password" autocomplete="new-password" placeholder="оставить пустым чтобы не менять" size="30">
-          </label>
-          <div data-bot-status style="opacity:0.85"></div>
-          <label><input type="checkbox" name="corePoll"> telegram poller</label>
-        </div>
-      </div>
-
-      <div style="border-top:1px solid currentColor;padding-top:0.8em;display:grid;gap:0.55em">
-        <strong>хаб и автообновления</strong>
-        <label><input type="checkbox" name="enabled"> связь с хабом</label>
-        <label style="display:flex;gap:0.6em;align-items:center;flex-wrap:wrap">адрес
-          <input name="url" type="url" required size="34">
-        </label>
-        <label><input type="checkbox" name="web"> автообновление веба</label>
-        <label><input type="checkbox" name="core"> проверять обновления core</label>
-        <label><input type="checkbox" name="autoCore"> автообновление core</label>
-        <label><input type="checkbox" name="native"> нативные клиенты</label>
-        <label><input type="checkbox" name="catalog"> глобальный каталог</label>
-        <div data-core-box style="display:none;padding-top:0.4em;gap:0.45em">
-          <div data-core-status></div>
-          <div style="display:flex;gap:0.8em;flex-wrap:wrap">
-            <button type="button" data-action="check">(проверить)</button>
-            <button type="button" data-action="update" style="display:none">(обновить core)</button>
-          </div>
-        </div>
-      </div>
-
-      <div style="border-top:1px solid currentColor;padding-top:0.8em;display:grid;gap:0.55em">
-        <strong>обслуживание</strong>
-        <div style="display:flex;gap:0.8em;flex-wrap:wrap">
-          <button type="button" data-action="backup-db">(скачать бд)</button>
-          <button type="button" data-action="logs" style="display:none">(журнал)</button>
-          <button type="button" data-action="restart-core" style="display:none">(перезапустить core)</button>
-        </div>
-        <pre data-core-logs style="display:none;max-height:14em;overflow:auto;margin:0;padding:0.6em;border:1px solid currentColor;white-space:pre-wrap;word-break:break-word;font-size:0.85em"></pre>
-      </div>
-
-      <output style="min-height:1.2em"></output>
-      <div style="display:flex;gap:0.8em"><button value="save">(сохранить)</button> <button value="cancel" formnovalidate>(отмена)</button></div>
-    </form>`;
-
-    const q = sel => dialog.querySelector(sel);
-    const newDomainInput = q('input[name="newDomain"]');
-    const domainsListEl = q('[data-domains-list]');
-    const addDomainBtn = q('[data-action="add-domain"]');
-    const lanEnabledInput = q('input[name="lanEnabled"]');
-    const lanWarnEl = q('[data-lan-warn]');
-    const lanBoxEl = q('[data-lan-box]');
-    const lanAddressInput = q('input[name="lanAddress"]');
-    const lanIpsEl = q('[data-lan-ips]');
-    const lanNodesInput = q('input[name="lanNodes"]');
-    const botInput = q('input[name="botToken"]');
-    const pollInput = q('input[name="corePoll"]');
-    const coreCfgBox = q('[data-core-cfg]');
-    const domainStatusEl = q('[data-domain-status]');
-    const botStatusEl = q('[data-bot-status]');
-    const output = q('output');
-    const coreBox = q('[data-core-box]');
-    const coreStatusEl = q('[data-core-status]');
-    const checkDomainBtn = q('[data-action="check-domain"]');
-    const checkBtn = q('[data-action="check"]');
-    const updateBtn = q('[data-action="update"]');
-    const backupBtn = q('[data-action="backup-db"]');
-    const logsBtn = q('[data-action="logs"]');
-    const restartBtn = q('[data-action="restart-core"]');
-    const logsPre = q('[data-core-logs]');
-    const saveBtn = q('button[value="save"]');
-
-    const styleBtn = (el, isPositive = false) => {
-      el.style.cssText = 'font:inherit;background:none;border:none;cursor:pointer;padding:0';
-      el.style.color = isPositive ? PALETTE.positive : PALETTE.muted;
-    };
-
-    const hubFields = ['enabled', 'url', 'web', 'core', 'autoCore', 'native', 'catalog'];
-    for (const name of hubFields) {
-      const el = q(`input[name="${name}"]`);
-      if (!el) continue;
-      if (el.type === 'url') el.value = cfg.url || '';
-      else if (name === 'autoCore') el.checked = Boolean(cfg.autoCore);
-      else el.checked = cfg[name] !== false && Boolean(cfg[name]);
+    const settings = await api('/admin/api/core/settings');
+    const cfg = settings.hub || await api('/admin/api/hub');
+    if (state.modal !== m) return;
+    applyCoreSettingsToModal(m, settings);
+    applyHubStatusToModal(m, { ...cfg, safeRestart: settings.safeRestart });
+    m.tab = settings?.supported ? 'access' : 'hub';
+    m.loading = false;
+    draw();
+  } catch (err) {
+    if (state.modal === m) {
+      state.modal = null;
+      draw();
     }
-    for (const el of dialog.querySelectorAll('button')) {
-      const isPositive = el.value === 'save' || el.dataset.action === 'update';
-      styleBtn(el, isPositive);
-    }
+    showNotice(err?.message || 'не удалось загрузить настройки');
+  }
+}
 
-    let domainList = [];
+function hubSettingsModal(m) {
+  const close = () => {
+    state.modal = null;
+    draw();
+  };
 
-    const syncLanState = () => {
-      const on = lanEnabledInput.checked;
-      lanBoxEl.style.opacity = on ? '1' : '0.6';
-      lanNodesInput.disabled = !on;
-      const isHttpPage = typeof location !== 'undefined' && location.protocol === 'http:';
-      if (isHttpPage && !on && domainList.length > 0) {
-        lanWarnEl.textContent = 'после сохранения открой админку по https · убедись что прокси передаёт x-forwarded-proto: https';
-        lanWarnEl.style.display = 'block';
-      } else {
-        lanWarnEl.textContent = '';
-        lanWarnEl.style.display = 'none';
-      }
+  if (m.loading) {
+    const w = Math.max(28, Math.min(state.cols - 2, 44));
+    const h = 5;
+    const msg = 'загрузка настроек…';
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      scrimTopRows: 0,
+      x: Math.floor((state.cols - w) / 2),
+      y: Math.floor((state.rows - h) / 2),
+      width: w,
+      height: h,
+      label: 'настройки',
+      onDismiss: close,
+      items: [
+        { id: 'hs-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'настройки', color: PALETTE.muted },
+        modalCloseBtn('hs-close', w),
+        caption('hs-loading', Math.max(2, Math.floor((w - textWidth(msg)) / 2)), 2, w - 4, msg, PALETTE.muted),
+      ],
     };
+  }
 
-    const renderDomainsList = () => {
-      domainsListEl.innerHTML = '';
-      if (!domainList.length) {
-        const empty = document.createElement('div');
-        empty.style.opacity = '0.7';
-        empty.textContent = lanEnabledInput.checked
-          ? 'домены не заданы · режим только lan'
-          : 'домены не заданы · включи локальный доступ или добавь домен';
-        domainsListEl.append(empty);
-        syncLanState();
-        return;
-      }
-      domainList.forEach((d, idx) => {
-        const row = document.createElement('div');
-        row.style.cssText = 'display:flex;gap:0.6em;align-items:center;flex-wrap:wrap';
-        const label = document.createElement('span');
-        label.textContent = idx === 0 ? `${d} · основной` : d;
-        const removeBtn = document.createElement('button');
-        removeBtn.type = 'button';
-        removeBtn.textContent = '(убрать)';
-        styleBtn(removeBtn, false);
-        removeBtn.onclick = () => {
-          domainList.splice(idx, 1);
-          renderDomainsList();
-        };
-        if (idx > 0) {
-          const primaryBtn = document.createElement('button');
-          primaryBtn.type = 'button';
-          primaryBtn.textContent = '(основной)';
-          styleBtn(primaryBtn, false);
-          primaryBtn.onclick = () => {
-            const [moved] = domainList.splice(idx, 1);
-            domainList.unshift(moved);
-            renderDomainsList();
-          };
-          row.append(label, primaryBtn, removeBtn);
-        } else {
-          row.append(label, removeBtn);
-        }
-        domainsListEl.append(row);
+  const coreSupported = Boolean(m.settings?.supported);
+  const w = Math.max(30, Math.min(state.cols - 2, 72));
+  const h = Math.max(16, Math.min(state.rows - 2, coreSupported ? 28 : 23));
+  const x = Math.floor((state.cols - w) / 2);
+  const y = Math.floor((state.rows - h) / 2);
+  const inner = Math.max(18, w - 6);
+  const divTop = 4;
+  const divBottom = h - 3;
+  const scrollY = 5;
+  const scrollH = Math.max(4, divBottom - scrollY);
+  const busy = Boolean(m.busy);
+
+  const tabSpecs = coreSupported
+    ? [
+        { key: 'access', full: 'адреса и доступ', short: 'доступ' },
+        { key: 'hub', full: 'хаб и обновления', short: 'хаб' },
+        { key: 'service', full: 'обслуживание', short: 'сервис' },
+      ]
+    : [
+        { key: 'hub', full: 'хаб и обновления', short: 'хаб' },
+        { key: 'service', full: 'обслуживание', short: 'сервис' },
+      ];
+  const validKeys = tabSpecs.map((t) => t.key);
+  const tab = validKeys.includes(m.tab) ? m.tab : validKeys[0];
+  m.tab = tab;
+
+  const setStatus = (text, tone = 'muted') => {
+    m.statusText = text;
+    m.statusTone = tone;
+  };
+
+  const addDomain = () => {
+    if (busy) return;
+    tryAddPendingHubDomain(m, 'domain');
+    draw();
+  };
+
+  const checkDomains = async () => {
+    if (busy) return;
+    if (!tryAddPendingHubDomain(m, 'domain')) {
+      draw();
+      return;
+    }
+    if (!m.domains.length) {
+      m.domainStatus = 'нет доменов для проверки';
+      m.domainStatusError = true;
+      draw();
+      return;
+    }
+    m.busy = 'check-domain';
+    m.domainStatus = m.domains.length > 1 ? 'проверка доменов…' : 'проверка домена…';
+    m.domainStatusError = false;
+    draw();
+    try {
+      const res = await api('/admin/api/core/check-domain', {
+        method: 'POST',
+        body: JSON.stringify({ domains: m.domains }),
       });
-      syncLanState();
-    };
-
-    const tryAddPendingDomain = (targetStatusEl = domainStatusEl) => {
-      const raw = newDomainInput.value.trim().toLowerCase();
-      if (!raw) return true;
-      if (raw.length > 253 || !DOMAIN_RE_UI.test(raw) || LOCAL_SUFFIX_RE_UI.test(raw)) {
-        targetStatusEl.textContent = 'неверный домен · укажи только хост, например core.example.org';
-        return false;
+      if (state.modal !== m) return;
+      const list = Array.isArray(res.results) && res.results.length
+        ? res.results
+        : [{ domain: res.domain, reachable: res.reachable, status: res.status, error: res.error }];
+      m.domainStatus = list
+        .map((r) =>
+          r.reachable
+            ? `${r.domain} · доступен · https://${r.domain}/app/`
+            : `${r.domain} · недоступен · направь https://${r.domain} на порт core и сохрани заголовок host${r.error ? ' · ' + r.error : ''}`
+        )
+        .join('\n');
+      m.domainStatusError = list.some((r) => !r.reachable);
+    } catch (err) {
+      if (state.modal !== m) return;
+      m.domainStatus = err?.message || 'ошибка проверки доменов';
+      m.domainStatusError = true;
+    } finally {
+      if (state.modal === m) {
+        m.busy = '';
+        draw();
       }
-      if (domainList.includes(raw)) {
-        newDomainInput.value = '';
-        targetStatusEl.textContent = 'домен уже в списке';
-        return true;
-      }
-      if (domainList.length >= 20) {
-        targetStatusEl.textContent = 'слишком много доменов · максимум 20';
-        return false;
-      }
-      domainList.push(raw);
-      newDomainInput.value = '';
-      targetStatusEl.textContent = '';
-      renderDomainsList();
-      return true;
-    };
+    }
+  };
 
-    lanEnabledInput.onchange = () => {
-      syncLanState();
-      if (!domainList.length) renderDomainsList();
-    };
+  const checkCoreUpdate = async () => {
+    if (busy) return;
+    m.busy = 'check-update';
+    m.coreUpdateNote = 'проверка обновлений core…';
+    draw();
+    try {
+      const data = await api('/admin/api/core/update', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'check' }),
+      });
+      if (state.modal !== m) return;
+      m.coreUpdateNote = '';
+      applyHubStatusToModal(m, data, { preserveHubFields: true });
+      setStatus(m.hubSummary, 'muted');
+    } catch (err) {
+      if (state.modal !== m) return;
+      m.coreUpdateNote = '';
+      setStatus(err?.message || 'ошибка проверки обновлений', 'amber');
+    } finally {
+      if (state.modal === m) {
+        m.busy = '';
+        draw();
+      }
+    }
+  };
 
-    const renderCoreSettings = (s) => {
-      const prevSafeRestart = settings?.safeRestart || null;
-      settings = { ...s, safeRestart: s?.safeRestart || s?.restart || prevSafeRestart };
-      if (!s?.supported) {
-        coreCfgBox.style.display = 'none';
-        logsBtn.style.display = 'none';
-        restartBtn.style.display = 'none';
+  const applyCoreUpdate = async () => {
+    if (busy) return;
+    m.busy = 'apply-update';
+    m.coreUpdateNote = 'загрузка и запуск обновления core…';
+    draw();
+    try {
+      const res = await api('/admin/api/core/update', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'apply' }),
+      });
+      if (state.modal !== m) return;
+      m.updateApplied = true;
+      m.coreUpdateNote = `core v${res.currentVersion} → v${res.targetVersion} · перезапуск…`;
+      if (res.hub) {
+        applyHubStatusToModal(
+          m,
+          { ...res.hub, safeRestart: res.restart || m.settings?.safeRestart || null },
+          { preserveHubFields: true }
+        );
+      }
+      setStatus(`обновление core до v${res.targetVersion} запущено`, 'positive');
+    } catch (err) {
+      if (state.modal !== m) return;
+      m.coreUpdateNote = '';
+      setStatus(err?.message || 'ошибка обновления core', 'amber');
+    } finally {
+      if (state.modal === m) {
+        m.busy = '';
+        draw();
+      }
+    }
+  };
+
+  const downloadBackup = async () => {
+    if (busy) return;
+    m.busy = 'backup';
+    setStatus('подготовка бэкапа бд…', 'muted');
+    draw();
+    try {
+      const res = await fetch(ADMIN_BASE + '/api/backup/db', { credentials: 'include' });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get('content-disposition') || '';
+      const match = /filename="([^"]+)"/.exec(cd);
+      const filename = match ? match[1] : 'amadeus-backup.db';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      if (state.modal === m) setStatus(`бд сохранена · ${filename}`, 'positive');
+    } catch (err) {
+      if (state.modal === m) setStatus(err?.message || 'ошибка бэкапа бд', 'amber');
+    } finally {
+      if (state.modal === m) {
+        m.busy = '';
+        draw();
+      }
+    }
+  };
+
+  const loadCoreLogs = async () => {
+    if (busy) return;
+    m.busy = 'logs';
+    setStatus('загрузка журнала…', 'muted');
+    draw();
+    try {
+      const res = await api('/admin/api/core/logs');
+      if (state.modal !== m) return;
+      m.logsText = res.text || 'журнал пуст';
+      setStatus('журнал обновлён', 'muted');
+      m.busy = '';
+      draw();
+      setTimeout(() => {
+        const ov = frame?.getNode?.('modal-overlay')?.view;
+        const sc = ov?.getNode?.('hs-scroll-service');
+        if (sc?.el) sc.el.scrollTop = sc.el.scrollHeight;
+      }, 0);
+      return;
+    } catch (err) {
+      if (state.modal === m) setStatus(err?.message || 'ошибка загрузки журнала', 'amber');
+    } finally {
+      if (state.modal === m && m.busy === 'logs') {
+        m.busy = '';
+        draw();
+      }
+    }
+  };
+
+  const restartCore = async () => {
+    if (busy || m.restarting) return;
+    m.busy = 'restart';
+    setStatus('перезапуск core…', 'muted');
+    draw();
+    try {
+      await api('/admin/api/core/restart', { method: 'POST', body: '{}' });
+      if (state.modal !== m) return;
+      m.restarting = true;
+      setStatus('core перезапускается…', 'positive');
+    } catch (err) {
+      if (state.modal === m) setStatus(err?.message || 'ошибка перезапуска core', 'amber');
+    } finally {
+      if (state.modal === m) {
+        m.busy = '';
+        draw();
+      }
+    }
+  };
+
+  const save = async () => {
+    if (busy) return;
+    if (coreSupported) {
+      if (!tryAddPendingHubDomain(m, 'status')) {
+        m.tab = 'access';
+        draw();
         return;
       }
-      coreCfgBox.style.display = 'grid';
-      logsBtn.style.display = '';
-      restartBtn.style.display = '';
-      domainList = Array.isArray(s.domains) ? [...s.domains] : (s.domain ? [s.domain] : []);
-      lanEnabledInput.checked = Boolean(s.lanEnabled);
-      lanAddressInput.value = s.lanAddress || '';
-      const port = Number(s.listenPort) || 24881;
-      const ips = Array.isArray(s.detectedLanIps) ? s.detectedLanIps : [];
-      lanAddressInput.placeholder = ips[0] ? `http://${ips[0]}:${port}` : `http://192.168.1.50:${port}`;
-      lanNodesInput.checked = Boolean(s.lanEnabled && s.lanNodes);
-      renderDomainsList();
-
-      const suggestions = [];
-      const seenSuggestions = new Set();
-      const addSuggestion = (label, value) => {
-        if (!value || seenSuggestions.has(value)) return;
-        seenSuggestions.add(value);
-        suggestions.push({ label, value });
-      };
-      if (typeof location !== 'undefined' && location.protocol === 'http:') {
-        const h = String(location.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-        const isLoopback = h === 'localhost' || h === '::1' || h.startsWith('127.');
-        if (h && !isLoopback && location.origin) {
-          addSuggestion(location.origin, location.origin);
-        }
-      }
-      for (const ip of ips) {
-        addSuggestion(ip, `http://${ip}:${port}`);
-      }
-
-      lanIpsEl.innerHTML = '';
-      if (suggestions.length) {
-        lanIpsEl.style.display = 'flex';
-        const lbl = document.createElement('span');
-        lbl.textContent = 'найденные ip:';
-        lanIpsEl.append(lbl);
-        for (const item of suggestions) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.textContent = `(${item.label})`;
-          styleBtn(btn, false);
-          btn.onclick = () => {
-            lanAddressInput.value = item.value;
-            lanEnabledInput.checked = true;
-            syncLanState();
-            if (!domainList.length) renderDomainsList();
-          };
-          lanIpsEl.append(btn);
-        }
-      } else {
-        lanIpsEl.style.display = 'none';
-      }
-      pollInput.checked = Boolean(s.poll);
-      botStatusEl.textContent = s.botConfigured
-        ? `бот настроен · ${s.botMasked || 'ok'}`
-        : 'бот не настроен';
-    };
-
-    const renderHubStatus = (data) => {
-      cfg = data;
-      output.textContent = !data.ready ? 'ключ хаба не настроен' : data.error ||
-        (data.sequence ? 'релиз от ' + new Date(data.sequence).toLocaleString() : 'нет релизов');
-      const cu = data.coreUpdate;
-      if (!cu?.supported) {
-        coreBox.style.display = 'none';
+      if (m.domains.length === 0 && !m.lanEnabled) {
+        setStatus('нужен хотя бы один домен или включённый локальный доступ', 'amber');
+        m.tab = 'access';
+        draw();
         return;
       }
-      coreBox.style.display = 'grid';
-      const rs = data.safeRestart?.state || settings.safeRestart?.state;
-      if (rs && rs !== 'idle') {
-        coreStatusEl.textContent = `core v${cu.currentVersion} · обновление запущено · ${rs}`;
-        updateBtn.style.display = 'none';
-      } else if (cu.availableVersion) {
-        coreStatusEl.textContent = `core v${cu.currentVersion} · доступна v${cu.availableVersion}`;
-        updateBtn.style.display = '';
-      } else if (cu.lastError) {
-        coreStatusEl.textContent = `core v${cu.currentVersion} · ${cu.lastError}`;
-        updateBtn.style.display = 'none';
-      } else {
-        coreStatusEl.textContent = `core v${cu.currentVersion} · актуально`;
-        updateBtn.style.display = 'none';
-      }
-    };
+    }
+    const hubUrl = String(m.hub.url || '').trim();
+    if (!hubUrl) {
+      setStatus('укажи адрес хаба', 'amber');
+      m.tab = 'hub';
+      draw();
+      return;
+    }
+    const hubBody = { url: hubUrl };
+    for (const k of HUB_TOGGLE_FIELDS) hubBody[k] = Boolean(m.hub[k]);
 
-    renderCoreSettings(settings);
-    renderHubStatus({ ...cfg, safeRestart: settings.safeRestart });
-
-    addDomainBtn.onclick = () => {
-      tryAddPendingDomain(domainStatusEl);
-    };
-    newDomainInput.onkeydown = (ev) => {
-      if (ev.key === 'Enter') {
-        ev.preventDefault();
-        tryAddPendingDomain(domainStatusEl);
-      }
-    };
-
-    checkDomainBtn.onclick = async () => {
-      if (!tryAddPendingDomain(domainStatusEl)) return;
-      if (!domainList.length) {
-        domainStatusEl.textContent = 'нет доменов для проверки';
-        return;
-      }
-      checkDomainBtn.disabled = true;
-      domainStatusEl.textContent = domainList.length > 1 ? 'проверка доменов...' : 'проверка домена...';
-      try {
-        const res = await api('/admin/api/core/check-domain', {
+    m.busy = 'save';
+    setStatus('сохранение…', 'muted');
+    draw();
+    try {
+      const savedHub = await api('/admin/api/hub', { method: 'POST', body: JSON.stringify(hubBody) });
+      let restarted = false;
+      if (coreSupported) {
+        const coreRes = await api('/admin/api/core/settings', {
           method: 'POST',
-          body: JSON.stringify({ domains: domainList }),
+          body: JSON.stringify({
+            domains: m.domains,
+            lanEnabled: Boolean(m.lanEnabled),
+            lanAddress: String(m.lanAddress || '').trim(),
+            lanNodes: Boolean(m.lanEnabled && m.lanNodes),
+            poll: Boolean(m.poll),
+            botToken: String(m.botToken || '').trim(),
+          }),
         });
-        const list = Array.isArray(res.results) && res.results.length
-          ? res.results
-          : [{ domain: res.domain, reachable: res.reachable, status: res.status, error: res.error }];
-        domainStatusEl.textContent = list
-          .map((r) =>
-            r.reachable
-              ? `${r.domain} · доступен · https://${r.domain}/app/`
-              : `${r.domain} · недоступен · направь https://${r.domain} на порт core и сохрани заголовок host${r.error ? ' · ' + r.error : ''}`
-          )
-          .join('\n');
-      } catch (err) {
-        domainStatusEl.textContent = err.message;
-      } finally {
-        checkDomainBtn.disabled = false;
+        restarted = Boolean(coreRes.restarting);
+        m.botToken = '';
+        applyCoreSettingsToModal(m, coreRes);
       }
-    };
+      applyHubStatusToModal(m, { ...savedHub, safeRestart: m.settings?.safeRestart || savedHub.safeRestart || null });
+      if (state.modal !== m) return;
+      m.busy = '';
+      if (restarted) {
+        m.restarting = true;
+        setStatus('настройки сохранены · core перезапускается…', 'positive');
+        draw();
+      } else {
+        state.modal = null;
+        showNotice('настройки сохранены');
+      }
+    } catch (err) {
+      if (state.modal !== m) return;
+      m.busy = '';
+      setStatus(err?.message || 'ошибка сохранения', 'amber');
+      draw();
+    }
+  };
 
-    checkBtn.onclick = async () => {
-      checkBtn.disabled = true;
-      coreStatusEl.textContent = 'проверка обновлений core...';
-      try {
-        renderHubStatus(await api('/admin/api/core/update', { method: 'POST', body: JSON.stringify({ action: 'check' }) }));
-      } catch (err) {
-        output.textContent = err.message;
-      } finally {
-        checkBtn.disabled = false;
-      }
-    };
+  const items = [
+    {
+      id: 'hs-box',
+      type: 'box',
+      x: 0,
+      y: 0,
+      width: w,
+      height: h,
+      title: 'настройки',
+      color: PALETTE.muted,
+      dividers: [divTop, divBottom],
+    },
+    modalCloseBtn('hs-close', w),
+  ];
 
-    updateBtn.onclick = async () => {
-      updateBtn.disabled = true;
-      checkBtn.disabled = true;
-      coreStatusEl.textContent = 'загрузка и запуск обновления core...';
-      try {
-        const res = await api('/admin/api/core/update', { method: 'POST', body: JSON.stringify({ action: 'apply' }) });
-        coreStatusEl.textContent = `core v${res.currentVersion} → v${res.targetVersion} · перезапуск...`;
-        updateBtn.style.display = 'none';
-      } catch (err) {
-        output.textContent = err.message;
-        updateBtn.disabled = false;
-        checkBtn.disabled = false;
-      }
-    };
+  // Tabs header row (y = 2)
+  const selectTab = (key) => {
+    m.tab = key;
+    draw();
+  };
+  const fullTabsW = tabSpecs.reduce((sum, t, i) => sum + textWidth('[' + t.full + ']') + (i > 0 ? 2 : 0), 0);
+  const shortTabsW = tabSpecs.reduce((sum, t, i) => sum + textWidth('[' + t.short + ']') + (i > 0 ? 2 : 0), 0);
+  if (fullTabsW <= inner || shortTabsW <= inner) {
+    const useFull = fullTabsW <= inner;
+    let tx = 3;
+    for (const t of tabSpecs) {
+      const text = '[' + (useFull ? t.full : t.short) + ']';
+      items.push(action('hs-tab-' + t.key, tx, 2, text, () => selectTab(t.key), {
+        color: t.key === tab ? PALETTE.positive : PALETTE.muted,
+        label: t.full,
+      }));
+      tx += textWidth(text) + 2;
+    }
+  } else {
+    const activeSpec = tabSpecs.find((t) => t.key === tab) || tabSpecs[0];
+    items.push({
+      id: 'hs-tabs-menu',
+      type: 'menu',
+      compact: true,
+      x: 3,
+      y: 2,
+      label: 'раздел настроек',
+      text: '[' + fitText(activeSpec.full, Math.max(8, inner - 2), true) + ']',
+      color: PALETTE.positive,
+      options: tabSpecs.map((t) => ({
+        text: (t.key === tab ? '● ' : '  ') + t.full,
+        onActivate: () => selectTab(t.key),
+      })),
+    });
+  }
 
-    backupBtn.onclick = async () => {
-      backupBtn.disabled = true;
-      output.textContent = 'подготовка бэкапа бд...';
-      try {
-        const res = await fetch(ADMIN_BASE + '/api/backup/db', { credentials: 'include' });
-        if (!res.ok) {
-          const d = await res.json().catch(() => ({}));
-          throw new Error(d.error || `HTTP ${res.status}`);
-        }
-        const blob = await res.blob();
-        const cd = res.headers.get('content-disposition') || '';
-        const match = /filename="([^"]+)"/.exec(cd);
-        const filename = match ? match[1] : 'amadeus-backup.db';
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.append(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
-        output.textContent = `бд сохранена · ${filename}`;
-      } catch (err) {
-        output.textContent = err.message;
-      } finally {
-        backupBtn.disabled = false;
-      }
-    };
+  // Scrollable tab content (lx = 2 inside scroll x=1, width=w-1)
+  const rows = [];
+  const lx = 2;
+  let r = 0;
 
-    logsBtn.onclick = async () => {
-      logsBtn.disabled = true;
-      try {
-        const res = await api('/admin/api/core/logs');
-        logsPre.textContent = res.text || 'журнал пуст';
-        logsPre.style.display = 'block';
-        logsPre.scrollTop = logsPre.scrollHeight;
-      } catch (err) {
-        output.textContent = err.message;
-      } finally {
-        logsBtn.disabled = false;
-      }
-    };
+  const pushText = (id, text, color = PALETTE.muted, width = inner) => {
+    const lines = wrapWords(String(text || ''), Math.max(4, width));
+    lines.forEach((line, idx) => {
+      rows.push({
+        id: lines.length === 1 ? id : `${id}-${idx}`,
+        type: 'text',
+        x: lx,
+        y: r++,
+        width: Math.max(4, width),
+        text: line,
+        color,
+      });
+    });
+  };
 
-    restartBtn.onclick = async () => {
-      restartBtn.disabled = true;
-      output.textContent = 'перезапуск core...';
-      try {
-        await api('/admin/api/core/restart', { method: 'POST', body: '{}' });
-        output.textContent = 'core перезапускается...';
-      } catch (err) {
-        output.textContent = err.message;
-        restartBtn.disabled = false;
-      }
-    };
+  const pushDivider = (id) => {
+    rows.push({
+      id,
+      type: 'text',
+      x: lx,
+      y: r++,
+      width: inner,
+      text: '─'.repeat(inner),
+      color: PALETTE.line,
+      alpha: 0.75,
+    });
+  };
 
-    dialog.onsubmit = async e => {
-      if (e.submitter?.value !== 'save') return;
-      e.preventDefault();
-      if (settings?.supported) {
-        if (!tryAddPendingDomain(output)) return;
-        if (domainList.length === 0 && !lanEnabledInput.checked) {
-          output.textContent = 'нужен хотя бы один домен или включённый локальный доступ';
-          return;
-        }
+  const pushToggle = (id, label, enabled, onToggle, isDisabled = false, labelColor = PALETTE.foreground) => {
+    const btnText = enabled ? '[вкл]' : '[выкл]';
+    const btnW = textWidth(btnText);
+    const btnX = lx + inner - btnW;
+    const lblMax = Math.max(6, inner - 8);
+    const lines = wrapWords(label, lblMax);
+    const baseY = r;
+    lines.forEach((line, idx) => {
+      rows.push({
+        id: `${id}-lbl-${idx}`,
+        type: 'text',
+        x: lx,
+        y: baseY + idx,
+        width: lblMax,
+        text: line,
+        color: isDisabled ? PALETTE.dim : labelColor,
+      });
+    });
+    rows.push(action(id, btnX, baseY, btnText, onToggle, {
+      label: `${label} · ${enabled ? 'вкл' : 'выкл'}`,
+      disabled: busy || isDisabled,
+      color: enabled && !isDisabled ? PALETTE.positive : PALETTE.muted,
+    }));
+    r += Math.max(1, lines.length);
+  };
+
+  const pushButtonWrap = (buttons, gap = 2) => {
+    let cx = lx;
+    let placed = false;
+    for (const btn of buttons) {
+      const bw = textWidth(btn.text);
+      if (placed && cx + bw > lx + inner) {
+        r++;
+        cx = lx;
       }
-      const hubBody = {};
-      for (const name of hubFields) {
-        const el = q(`input[name="${name}"]`);
-        if (!el) continue;
-        hubBody[name] = el.type === 'url' ? el.value : el.checked;
-      }
-      saveBtn.disabled = true;
-      try {
-        const savedHub = await api('/admin/api/hub', { method: 'POST', body: JSON.stringify(hubBody) });
-        let restarted = false;
-        if (settings?.supported) {
-          const coreRes = await api('/admin/api/core/settings', {
-            method: 'POST',
-            body: JSON.stringify({
-              domains: domainList,
-              lanEnabled: lanEnabledInput.checked,
-              lanAddress: lanAddressInput.value.trim(),
-              lanNodes: lanEnabledInput.checked && lanNodesInput.checked,
-              poll: pollInput.checked,
-              botToken: botInput.value.trim(),
-            }),
-          });
-          restarted = Boolean(coreRes.restarting);
-          botInput.value = '';
-          renderCoreSettings(coreRes);
-        }
-        renderHubStatus({ ...savedHub, safeRestart: settings?.safeRestart || savedHub.safeRestart || null });
-        if (restarted) {
-          output.textContent = 'настройки сохранены · core перезапускается...';
+      rows.push(action(btn.id, cx, r, btn.text, btn.onActivate, {
+        label: btn.label,
+        disabled: btn.disabled,
+        color: btn.color ?? PALETTE.muted,
+      }));
+      cx += bw + gap;
+      placed = true;
+    }
+    if (placed) r++;
+  };
+
+  if (tab === 'access' && coreSupported) {
+    // Section 1: HTTPS domains
+    pushText('hs-dom-hdr', 'домены core · https', PALETTE.muted);
+    r++;
+    if (!m.domains.length) {
+      pushText(
+        'hs-dom-empty',
+        m.lanEnabled
+          ? 'домены не заданы · режим только lan'
+          : 'домены не заданы · включи локальный доступ или добавь домен',
+        PALETTE.dim
+      );
+    } else {
+      m.domains.forEach((d, idx) => {
+        const labelStr = idx === 0 ? `${d} · основной` : d;
+        const priText = '[основной]';
+        const remText = '[убрать]';
+        const btnsW = (idx > 0 ? textWidth(priText) + 1 : 0) + textWidth(remText);
+        if (textWidth(labelStr) + 2 + btnsW <= inner) {
+          const remX = lx + inner - textWidth(remText);
+          const priX = remX - 1 - textWidth(priText);
+          const lblW = Math.max(4, (idx > 0 ? priX : remX) - lx - 1);
+          rows.push(caption(`hs-dom-name-${idx}`, lx, r, lblW, labelStr, PALETTE.foreground));
+          if (idx > 0) {
+            rows.push(action(`hs-dom-pri-${idx}`, priX, r, priText, () => {
+              const [moved] = m.domains.splice(idx, 1);
+              m.domains.unshift(moved);
+              draw();
+            }, { disabled: busy, label: `сделать ${d} основным` }));
+          }
+          rows.push(action(`hs-dom-rem-${idx}`, remX, r, remText, () => {
+            m.domains.splice(idx, 1);
+            draw();
+          }, { disabled: busy, label: `убрать домен ${d}` }));
+          r++;
         } else {
-          dialog.close();
+          rows.push(caption(`hs-dom-name-${idx}`, lx, r++, inner, labelStr, PALETTE.foreground));
+          const domBtns = [];
+          if (idx > 0) {
+            domBtns.push({
+              id: `hs-dom-pri-${idx}`,
+              text: priText,
+              disabled: busy,
+              label: `сделать ${d} основным`,
+              onActivate: () => {
+                const [moved] = m.domains.splice(idx, 1);
+                m.domains.unshift(moved);
+                draw();
+              },
+            });
+          }
+          domBtns.push({
+            id: `hs-dom-rem-${idx}`,
+            text: remText,
+            disabled: busy,
+            label: `убрать домен ${d}`,
+            onActivate: () => {
+              m.domains.splice(idx, 1);
+              draw();
+            },
+          });
+          pushButtonWrap(domBtns, 1);
         }
-      } catch (err) {
-        output.textContent = err.message;
-      } finally {
-        saveBtn.disabled = false;
+      });
+    }
+    r++;
+    rows.push({
+      id: 'hs-new-domain',
+      type: 'input',
+      x: lx,
+      y: r++,
+      width: inner,
+      value: m.newDomain || '',
+      placeholder: 'core.example.org',
+      label: 'новый домен core',
+      disabled: busy,
+      onInput: (v) => { m.newDomain = v; },
+      onSubmit: addDomain,
+    });
+    r++;
+    pushButtonWrap([
+      {
+        id: 'hs-add-domain',
+        text: '[добавить]',
+        disabled: busy,
+        label: 'добавить домен',
+        onActivate: addDomain,
+      },
+      {
+        id: 'hs-check-domain',
+        text: m.busy === 'check-domain'
+          ? '[проверка…]'
+          : inner < 34 ? '[проверить]' : '[проверить домены]',
+        disabled: busy,
+        label: 'проверить доступность доменов',
+        onActivate: checkDomains,
+      },
+    ]);
+    if (m.domainStatus) {
+      r++;
+      pushText('hs-dom-st', m.domainStatus, m.domainStatusError ? PALETTE.amber : PALETTE.muted);
+    }
+
+    // Section 2: LAN access
+    r++;
+    pushDivider('hs-div-lan');
+    r++;
+    pushToggle('hs-lan-en', 'локальный доступ · http / lan', m.lanEnabled, () => {
+      m.lanEnabled = !m.lanEnabled;
+      draw();
+    });
+    const isHttpPage = typeof location !== 'undefined' && location.protocol === 'http:';
+    if (isHttpPage && !m.lanEnabled && m.domains.length > 0) {
+      r++;
+      pushText(
+        'hs-lan-warn',
+        'после сохранения открой админку по https · убедись что прокси передаёт x-forwarded-proto: https',
+        PALETTE.amber
+      );
+    }
+    r++;
+    const port = Number(m.settings?.listenPort) || 24881;
+    const detectedIps = Array.isArray(m.settings?.detectedLanIps) ? m.settings.detectedLanIps : [];
+    const lanPlaceholder = detectedIps[0] ? `http://${detectedIps[0]}:${port}` : `http://192.168.1.50:${port}`;
+    pushText('hs-lan-addr-lbl', 'локальный адрес', m.lanEnabled ? PALETTE.muted : PALETTE.dim);
+    rows.push({
+      id: 'hs-lan-addr',
+      type: 'input',
+      x: lx,
+      y: r++,
+      width: inner,
+      value: m.lanAddress || '',
+      placeholder: lanPlaceholder,
+      label: 'локальный адрес',
+      disabled: busy,
+      onInput: (v) => { m.lanAddress = v; },
+      onSubmit: save,
+    });
+    const lanSuggestions = getHubLanSuggestions(m);
+    if (lanSuggestions.length) {
+      r++;
+      pushText('hs-lan-ips-lbl', 'найденные ip', PALETTE.muted);
+      pushButtonWrap(
+        lanSuggestions.map((item, idx) => ({
+          id: `hs-lan-ip-${idx}`,
+          text: `[${fitText(item.label, Math.max(8, inner - 2), true)}]`,
+          disabled: busy,
+          label: `подставить ${item.value}`,
+          onActivate: () => {
+            m.lanAddress = item.value;
+            m.lanEnabled = true;
+            draw();
+          },
+        })),
+        1
+      );
+    }
+    r++;
+    pushToggle(
+      'hs-lan-nodes',
+      inner < 36 ? 'ноды по http в локалке' : 'подключение нод по http в локалке',
+      Boolean(m.lanEnabled && m.lanNodes),
+      () => {
+        m.lanNodes = !m.lanNodes;
+        draw();
+      },
+      !m.lanEnabled
+    );
+
+    // Section 3: Telegram bot
+    r++;
+    pushDivider('hs-div-bot');
+    r++;
+    const botStatus = m.settings?.botConfigured
+      ? `бот настроен · ${m.settings.botMasked || 'ok'}`
+      : 'бот не настроен';
+    pushText('hs-bot-lbl', `токен бота · ${botStatus}`, PALETTE.muted);
+    rows.push({
+      id: 'hs-bot-token',
+      type: 'input',
+      inputType: 'password',
+      x: lx,
+      y: r++,
+      width: inner,
+      value: m.botToken || '',
+      placeholder: 'оставить пустым чтобы не менять',
+      label: 'токен бота',
+      disabled: busy,
+      onInput: (v) => { m.botToken = v; },
+      onSubmit: save,
+    });
+    r++;
+    pushToggle('hs-core-poll', 'telegram poller', m.poll, () => {
+      m.poll = !m.poll;
+      draw();
+    });
+  } else if (tab === 'hub') {
+    pushToggle('hs-hub-en', 'связь с хабом', m.hub.enabled, () => {
+      m.hub.enabled = !m.hub.enabled;
+      draw();
+    });
+    r++;
+    pushText('hs-hub-url-lbl', 'адрес хаба', PALETTE.muted);
+    rows.push({
+      id: 'hs-hub-url',
+      type: 'input',
+      x: lx,
+      y: r++,
+      width: inner,
+      value: m.hub.url || '',
+      placeholder: 'https://hub.example.org',
+      label: 'адрес хаба',
+      disabled: busy,
+      onInput: (v) => { m.hub.url = v; },
+      onSubmit: save,
+    });
+    r++;
+    pushToggle('hs-hub-web', 'автообновление веба', m.hub.web, () => {
+      m.hub.web = !m.hub.web;
+      draw();
+    });
+    r++;
+    pushToggle('hs-hub-core', 'проверять обновления core', m.hub.core, () => {
+      m.hub.core = !m.hub.core;
+      draw();
+    });
+    r++;
+    pushToggle('hs-hub-autocore', 'автообновление core', m.hub.autoCore, () => {
+      m.hub.autoCore = !m.hub.autoCore;
+      draw();
+    });
+    r++;
+    pushToggle('hs-hub-native', 'нативные клиенты', m.hub.native, () => {
+      m.hub.native = !m.hub.native;
+      draw();
+    });
+    r++;
+    pushToggle('hs-hub-catalog', 'глобальный каталог', m.hub.catalog, () => {
+      m.hub.catalog = !m.hub.catalog;
+      draw();
+    });
+
+    const coreUpd = getHubCoreUpdateInfo(m);
+    if (coreUpd) {
+      r++;
+      pushDivider('hs-div-upd');
+      r++;
+      pushText('hs-upd-hdr', 'обновление core', PALETTE.muted);
+      pushText('hs-upd-st', coreUpd.text, PALETTE.foreground);
+      r++;
+      const updBtns = [
+        {
+          id: 'hs-upd-check',
+          text: m.busy === 'check-update' ? '[проверка…]' : '[проверить]',
+          disabled: busy,
+          label: 'проверить обновления core',
+          onActivate: checkCoreUpdate,
+        },
+      ];
+      if (coreUpd.canUpdate) {
+        updBtns.push({
+          id: 'hs-upd-apply',
+          text: m.busy === 'apply-update' ? '[обновление…]' : '[обновить core]',
+          color: PALETTE.positive,
+          disabled: busy,
+          label: 'загрузить и установить обновление core',
+          onActivate: applyCoreUpdate,
+        });
       }
-    };
-    dialog.onclose = () => dialog.remove();
-    document.body.append(dialog);
-    dialog.showModal();
-  } catch (err) { window.alert(err.message); }
+      pushButtonWrap(updBtns);
+    }
+  } else {
+    // tab === 'service'
+    pushText('hs-srv-db-hdr', 'база данных', PALETTE.muted);
+    r++;
+    pushButtonWrap([
+      {
+        id: 'hs-backup-db',
+        text: m.busy === 'backup' ? '[подготовка…]' : '[скачать бд]',
+        disabled: busy,
+        label: 'скачать резервную копию базы данных',
+        onActivate: downloadBackup,
+      },
+    ]);
+
+    if (coreSupported) {
+      r++;
+      pushDivider('hs-div-srv');
+      r++;
+      pushText('hs-srv-core-hdr', 'управление core', PALETTE.muted);
+      r++;
+      pushButtonWrap([
+        {
+          id: 'hs-core-logs',
+          text: m.busy === 'logs'
+            ? '[загрузка…]'
+            : m.logsText !== null ? '[обновить журнал]' : '[журнал]',
+          disabled: busy,
+          label: 'показать журнал core',
+          onActivate: loadCoreLogs,
+        },
+        {
+          id: 'hs-core-restart',
+          text: m.busy === 'restart' || m.restarting ? '[перезапуск…]' : '[перезапустить core]',
+          disabled: busy || m.restarting,
+          label: 'перезапустить core',
+          onActivate: restartCore,
+        },
+      ]);
+
+      if (m.logsText !== null) {
+        r++;
+        pushDivider('hs-div-logs');
+        const copyText = '[копировать]';
+        const hideText = '[скрыть]';
+        const copyW = textWidth(copyText);
+        const hideW = textWidth(hideText);
+        const hdrLabel = 'журнал core';
+        if (textWidth(hdrLabel) + 2 + copyW + 1 + hideW <= inner) {
+          const hideX = lx + inner - hideW;
+          const copyX = hideX - 1 - copyW;
+          rows.push(
+            caption('hs-logs-hdr', lx, r, copyX - lx - 1, hdrLabel, PALETTE.muted),
+            action('hs-logs-copy', copyX, r, copyText, async () => {
+              const ok = await copyTextToClipboard(m.logsText || '');
+              setStatus(ok ? 'журнал скопирован' : 'не удалось скопировать журнал', ok ? 'positive' : 'amber');
+              draw();
+            }, { label: 'скопировать журнал' }),
+            action('hs-logs-hide', hideX, r, hideText, () => {
+              m.logsText = null;
+              draw();
+            }, { label: 'скрыть журнал' })
+          );
+          r++;
+        } else {
+          pushText('hs-logs-hdr', hdrLabel, PALETTE.muted);
+          pushButtonWrap([
+            {
+              id: 'hs-logs-copy',
+              text: copyText,
+              label: 'скопировать журнал',
+              onActivate: async () => {
+                const ok = await copyTextToClipboard(m.logsText || '');
+                setStatus(ok ? 'журнал скопирован' : 'не удалось скопировать журнал', ok ? 'positive' : 'amber');
+                draw();
+              },
+            },
+            {
+              id: 'hs-logs-hide',
+              text: hideText,
+              label: 'скрыть журнал',
+              onActivate: () => {
+                m.logsText = null;
+                draw();
+              },
+            },
+          ], 1);
+        }
+        r++;
+        const rawLines = String(m.logsText || '').split(/\r?\n/);
+        rawLines.forEach((line, lineIdx) => {
+          const wrapped = line ? wrapWords(line, inner) : [''];
+          wrapped.forEach((wl, wi) => {
+            rows.push({
+              id: `hs-log-${lineIdx}-${wi}`,
+              type: 'text',
+              x: lx,
+              y: r++,
+              width: inner,
+              text: wl,
+              color: PALETTE.dim,
+            });
+          });
+        });
+      }
+    }
+  }
+
+  items.push({
+    id: `hs-scroll-${tab}`,
+    type: 'scroll',
+    fixedWidth: true,
+    x: 1,
+    y: scrollY,
+    width: w - 1,
+    height: scrollH,
+    contentRows: Math.max(scrollH, r + 1),
+    label: 'настройки',
+    items: rows,
+  });
+
+  const statusLine = m.statusText || m.hubSummary || '';
+  const statusColor = m.statusText
+    ? (m.statusTone === 'amber' ? PALETTE.amber : m.statusTone === 'positive' ? PALETTE.positive : PALETTE.muted)
+    : PALETTE.muted;
+  if (statusLine) {
+    items.push(caption('hs-status', 3, h - 2, w - 6, statusLine, statusColor));
+  }
+
+  items.push(...modalFooterPair(
+    w,
+    h,
+    { id: 'hs-cancel', text: '[отмена]', onActivate: close },
+    {
+      id: 'hs-save',
+      text: m.busy === 'save' ? '[сохранение…]' : '[сохранить]',
+      color: PALETTE.positive,
+      disabled: busy,
+      onActivate: save,
+    },
+    'hs-act-dot'
+  ));
+
+  return {
+    id: 'modal-overlay',
+    type: 'overlay',
+    scrimTopRows: 0,
+    x,
+    y,
+    width: w,
+    height: h,
+    label: 'настройки',
+    onDismiss: close,
+    items,
+  };
 }
 
 function buildHeaderBar(items) {
