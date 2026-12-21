@@ -337,7 +337,7 @@ test("buildMessageItems renders question_answer as user without fork/rewind and 
       getNative: () => null,
       activeSession: () => ({
         key: state.activeKey,
-        source: "openclaw",
+        source: "codex",
         capabilities: { fork: true, rewind: true },
         workspace: { mode: "none" },
       }),
@@ -375,7 +375,7 @@ test("buildMessageItems renders wait boxes for pendingQuestion and pendingMcpReq
     getNative: () => null,
     activeSession: () => ({
       key: state.activeKey,
-      source: "openclaw",
+      source: "codex",
       capabilities: { fork: true, rewind: true },
       workspace: { mode: "none" },
     }),

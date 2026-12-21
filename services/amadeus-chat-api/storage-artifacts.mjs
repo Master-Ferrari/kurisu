@@ -3,10 +3,10 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { guessMediaKind, guessMime, prettifyFilename } from "./media-store.mjs";
+import { resolveDefaultUserBase } from "./sandbox.mjs";
 
 export const DEFAULT_QUOTA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 export const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB per chunk (safe under Cloudflare 100MB limit)
-const DEFAULT_USER_BASE = "/home/nv1c56f5f39540/.openclaw/user-repos";
 const STALE_UPLOAD_MS = 2 * 60 * 60 * 1000;
 
 const BLOCKED_NAME_RE = /^(openclaw\.json.*|\.env.*|id_rsa.*|id_ed25519.*|authorized_keys|shadow|passwd)$/i;
@@ -139,7 +139,7 @@ export function extractLocalArtifactPaths(text) {
 }
 
 export function createStorageArtifactsService({
-  userBase = DEFAULT_USER_BASE,
+  userBase = resolveDefaultUserBase(),
   artifactsPath = null,
   mediaStore,
   getQuotaBytes = () => DEFAULT_QUOTA_BYTES,
@@ -383,7 +383,7 @@ export function createStorageArtifactsService({
     const rootReal = await ensureOwnerRoot(ownerStr);
     let finalAbs = realPath;
 
-    // If file came from OpenClaw temp/media outside user's personal storage, mirror it into user's storage so it stays browsable in Tab 3 & deletable!
+    // If file came from temp/media outside user's personal storage, mirror it into user's storage so it stays browsable in Tab 3 & deletable!
     if (copyIntoStorage && !isInside(rootReal, realPath)) {
       const existingByOrigin = artifacts.find(
         (a) => a.owner === ownerStr && a.source === "cloud" && a.originPath === realPath

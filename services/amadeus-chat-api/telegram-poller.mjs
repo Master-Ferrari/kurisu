@@ -376,7 +376,7 @@ export function createTelegramPoller({
         ? userLimits.filterThinkingOptions(owner, linked.engine, rawThinkOpts)
         : rawThinkOpts;
       return {
-        engine: linked.engine === "agy" ? "agy" : "openclaw",
+        engine: linked.engine === "agy" ? "agy" : "codex",
         sessionKey: linked.key,
         model: linked.model,
         defaultModel,
@@ -411,7 +411,7 @@ export function createTelegramPoller({
       ? userLimits.filterThinkingOptions(owner, "codex", ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
       : ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
     return {
-      engine: "openclaw",
+      engine: "codex",
       sessionKey: "",
       model: defModel,
       defaultModel: defModel,

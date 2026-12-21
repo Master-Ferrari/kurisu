@@ -3,6 +3,14 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## /520 · 2026-12-21
+
+### очистка следов OpenClaw и единый `userBase` для Amadeus Core
+- исправлен проброс `userBase` (`AMADEUS_VM_USER_BASE` / `/data/users` в `AMADEUS_CORE_ONLY=1`) в `server.mjs`, `vm-browser.mjs`, `draft-attachments.mjs`, `storage-artifacts.mjs` и заметки себе (`routes/sessions.mjs`) — браузер папок, черновики вложений и `selfChat` больше не падают в захардкоженный `~/.openclaw/user-repos`.
+- переменная `OPENCLAW_STATE_DIR` в `amadeus-core/Dockerfile` заменена на `AMADEUS_STATE_DIR` (`media-store.mjs` и `server.mjs` сохраняют обратную совместимость с `OPENCLAW_STATE_DIR`); скрипт `kurisu-relay/pilot-files` исключён из образа `amadeus-core` и релизов `amadeus-hub`.
+- внутренний идентификатор движка и `source` в `db.mjs`, `legacy-reader.mjs`, `projects.mjs`, `routes/projects.mjs`, `routes/internal-tools.mjs`, `telegram-poller.mjs` и веб-UI (`public/app.js`, `public/modules/modals.js`, `public/modules/projects-modals.js`) переведён с `'openclaw'` на `'codex'` с сохранением чтения старых записей из БД и `projects.json`.
+- веб-UI (`public/app.js`, `public/modules/messages.js`, `public/modules/message-tray.js`) распознаёт личное хранилище пользователей и по `/users/<owner>`, и по старому `/user-repos/<owner>`.
+
 ## /519 · 2026-12-21
 
 ### подключение страниц Amadeus к SDK

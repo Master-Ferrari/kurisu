@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveDefaultUserBase } from "./sandbox.mjs";
 
 export function createDraftAttachmentHelper({
   owner,
-  userBase = "/home/nv1c56f5f39540/.openclaw/user-repos",
+  userBase = resolveDefaultUserBase(),
   mediaStore,
   resolveFile,
 }) {

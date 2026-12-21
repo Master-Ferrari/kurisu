@@ -216,7 +216,7 @@ async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false, al
   if (typeof raw.engine === "string") {
     const eng = raw.engine.trim().toLowerCase();
     if (eng === "" || eng === "openclaw" || eng === "codex" || eng === "agy") {
-      out.engine = eng === "codex" ? "openclaw" : eng;
+      out.engine = eng === "openclaw" ? "codex" : eng;
     }
   }
   if (typeof raw.model === "string") out.model = raw.model.trim().slice(0, 120);

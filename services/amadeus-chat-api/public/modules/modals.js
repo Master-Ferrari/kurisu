@@ -1811,10 +1811,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const engine = canSwitchEngine
       ? m.engine === 'agy'
         ? 'agy'
-        : 'openclaw'
+        : 'codex'
       : canAgy
         ? 'agy'
-        : 'openclaw';
+        : 'codex';
     const w = Math.min(state.cols - 4, 66);
 
     // Keep the same grid when the selected workspace, model or node changes.
@@ -1975,9 +1975,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       id: 'np-engine', type: 'menu', compact: true, x: engineX, y: engineY,
       width: textWidth(engineLabel), text: engineLabel, label: 'движок диалога',
       options: (node?.engines || []).map(e => ({
-        text: (engine === (e === 'agy' ? 'agy' : 'openclaw') ? '● ' : '  ') + (e === 'agy' ? 'agy' : 'cdx'),
+        text: (engine === (e === 'agy' ? 'agy' : 'codex') ? '● ' : '  ') + (e === 'agy' ? 'agy' : 'cdx'),
         onActivate: () => {
-          m.engine = e === 'agy' ? 'agy' : 'openclaw';
+          m.engine = e === 'agy' ? 'agy' : 'codex';
           m.model = '';
           m.thinkingLevel = '';
           draw();

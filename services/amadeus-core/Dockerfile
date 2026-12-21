@@ -7,7 +7,7 @@ COPY amadeus-core/start.mjs .
 RUN mkdir /data /caddy-cfg && chown node:node /data /caddy-cfg
 USER node
 ENV AMADEUS_CORE_ONLY=1 AMADEUS_RELAY_HOST=0.0.0.0 AMADEUS_CHAT_KEY_PATH=/data/chat_api_key CREDENTIALS_DIRECTORY=/data \
-    AMADEUS_CHAT_STATE_PATH=/data/state.json KURISU_DATA=/data/relay AMADEUS_VM_USER_BASE=/data/users OPENCLAW_STATE_DIR=/data/media \
+    AMADEUS_CHAT_STATE_PATH=/data/state.json KURISU_DATA=/data/relay AMADEUS_VM_USER_BASE=/data/users AMADEUS_STATE_DIR=/data/media \
     AMADEUS_HUB_DIR=/data/hub AMADEUS_CADDY_CONFIG_PATH=/caddy-cfg/Caddyfile HOME=/data
 EXPOSE 24781
 CMD ["node","start.mjs"]

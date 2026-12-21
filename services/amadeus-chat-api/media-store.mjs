@@ -1,10 +1,15 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { resolveDefaultUserBase } from "./sandbox.mjs";
 
-const DEFAULT_OPENCLAW_DIR =
-  process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw";
-const DEFAULT_USER_BASE = process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/.openclaw/user-repos";
+export function resolveDefaultStateDir(env = process.env) {
+  if (env.AMADEUS_STATE_DIR) return env.AMADEUS_STATE_DIR;
+  if (env.OPENCLAW_STATE_DIR) return env.OPENCLAW_STATE_DIR;
+  if (env.AMADEUS_CORE_ONLY === "1") return "/data/media";
+  return path.join(os.homedir(), ".openclaw");
+}
 const DEFAULT_DIST_ROOT = "/opt/kurisu-connect/dist";
 
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]);
@@ -72,7 +77,7 @@ const MIME_BY_EXT = {
 const BLOCKED_BASENAME_RE = /^(openclaw\.json.*|\.env.*|id_rsa.*|id_ed25519.*|.*\.(key|pem|p12|pfx)|authorized_keys|shadow|passwd)$/i;
 const BLOCKED_SEGMENT_RE = /(?:^|\/)(\.ssh|\.gnupg|\.system_generated|credentials|secrets?)(?:\/|$)/i;
 
-// Matches OpenClaw inline media directives: "MEDIA:/abs/path/file.png" or "MEDIA: /abs/path/file.png"
+// Matches inline media directives: "MEDIA:/abs/path/file.png" or "MEDIA: /abs/path/file.png"
 export const MEDIA_LINE_RE = /(?:^|\n)[ \t]*MEDIA:[ \t]*([^\n\r]+?)(?=[ \t]*(?:\n|$))/g;
 
 export function guessMime(filePath, explicitMime = "") {
@@ -92,7 +97,7 @@ export function guessMediaKind(filePath, mime = "") {
   return "file";
 }
 
-/** Clean OpenClaw generated filenames like "steins-gate---79b76f61-6225-41ee-ba2f-e024d34599f5.png" -> "steins-gate.png" */
+/** Clean generated filenames with UUID suffixes like "steins-gate---79b76f61-6225-41ee-ba2f-e024d34599f5.png" -> "steins-gate.png" */
 export function prettifyFilename(rawName) {
   const base = path.basename(String(rawName || "file"));
   return base.replace(/---[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\.[^.]+$|$)/i, "");
@@ -307,20 +312,22 @@ function isRawPathWithinDir(absFilePath, dirPath) {
 }
 
 export function createMediaStore({
-  openclawDir = DEFAULT_OPENCLAW_DIR,
-  userBase = DEFAULT_USER_BASE,
+  stateDir = "",
+  openclawDir = "",
+  userBase = resolveDefaultUserBase(),
   distRoot = DEFAULT_DIST_ROOT,
   agyBrainDir = "",
   maxEntries = 2000,
 } = {}) {
+  const effectiveStateDir = stateDir || openclawDir || resolveDefaultStateDir();
   const resolvedAgyBrainDir =
-    agyBrainDir || path.join(path.dirname(openclawDir), ".gemini", "antigravity-cli", "brain");
+    agyBrainDir || path.join(path.dirname(effectiveStateDir), ".gemini", "antigravity-cli", "brain");
   /** @type {Map<string, { token: string, owner: string, realPath: string, name: string, mime: string, kind: string, size: number }>} */
   const registry = new Map();
 
   function expandHome(p) {
     if (p.startsWith("~/")) {
-      const home = path.dirname(openclawDir);
+      const home = path.dirname(effectiveStateDir);
       return path.join(home, p.slice(2));
     }
     return p;
@@ -328,21 +335,21 @@ export function createMediaStore({
 
   function getAllowedRootsForOwner(owner, agentId) {
     const allowedRoots = [
-      path.join(openclawDir, "media"),
-      path.join(openclawDir, "tmp"),
-      path.join(openclawDir, "delivery-queue-media"),
+      path.join(effectiveStateDir, "media"),
+      path.join(effectiveStateDir, "tmp"),
+      path.join(effectiveStateDir, "delivery-queue-media"),
       path.join(userBase, String(owner)),
       "/tmp",
     ];
     if (agentId === "admin") {
       allowedRoots.push(
-        path.join(openclawDir, "workspace-admin"),
-        path.join(openclawDir, "workspace"),
+        path.join(effectiveStateDir, "workspace-admin"),
+        path.join(effectiveStateDir, "workspace"),
         resolvedAgyBrainDir,
         distRoot
       );
     } else {
-      allowedRoots.push(path.join(openclawDir, "workspace"));
+      allowedRoots.push(path.join(effectiveStateDir, "workspace"));
     }
     return allowedRoots;
   }
@@ -354,7 +361,7 @@ export function createMediaStore({
       return false;
     }
     const checkFn = allowNonExistent ? isRawPathWithinDir : isWithinDir;
-    const legacySharedRepos = path.join(openclawDir, "workspace", "repos");
+    const legacySharedRepos = path.join(effectiveStateDir, "workspace", "repos");
     if (checkFn(realPath, legacySharedRepos)) {
       return false;
     }

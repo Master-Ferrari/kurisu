@@ -1866,17 +1866,17 @@ function openNewDialogModal(opts = {}) {
   const rawEngine =
     opts.engine ||
     baseDefs.engine ||
-    (rawModel.startsWith('agy/') ? 'agy' : 'openclaw');
+    (rawModel.startsWith('agy/') ? 'agy' : 'codex');
   const canCodex = state.me?.codexEnabled !== false;
   const canAgy = Boolean(state.me?.agyEnabled);
   const engine =
     canCodex && canAgy
       ? rawEngine === 'agy'
         ? 'agy'
-        : 'openclaw'
+        : 'codex'
       : canAgy
         ? 'agy'
-        : 'openclaw';
+        : 'codex';
 
   state.modal = {
     kind: 'new-project',
@@ -1947,7 +1947,7 @@ function openAskNeighborModal(session, { asSubchat = false } = {}) {
     title: `${s.title || 'диалог'} - вопрос`.slice(0, 72),
     projectId: effectiveProjectId,
     nodeId: s.nodeId || 'nd1',
-    engine: s.source === 'agy' || s.engine === 'agy' ? 'agy' : 'openclaw',
+    engine: s.source === 'agy' || s.engine === 'agy' ? 'agy' : 'codex',
     model: s.model || '',
     thinkingLevel: s.thinkingLevel || '',
     workspace: s.workspace ? { ...s.workspace } : { mode: 'none' },
@@ -4548,7 +4548,7 @@ function buildMainItems() {
             nodeId: 'nd1',
             workspace: { mode: 'none' },
             mcps: [],
-            engine: 'openclaw',
+            engine: 'codex',
             model: '',
             thinkingLevel: '',
             mirrorTelegram: true,
@@ -7470,7 +7470,7 @@ async function selectSession(key, opts = {}) {
   }
 }
 
-async function createProject(title, engine = 'openclaw', projectId = '', extraOpts = {}) {
+async function createProject(title, engine = 'codex', projectId = '', extraOpts = {}) {
   try {
     const payload = {
       title,
@@ -9419,7 +9419,10 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
   openMediaViewer(doc);
   try {
     const absolute = /^(?:[a-z]:[\\/]|\/)/i.test(cleanP);
+    const ownerId = state.me?.owner || '';
     const personal =
+      (ownerId && cleanP.includes(`/users/${ownerId}`)) ||
+      cleanP.includes('/data/users/') ||
       cleanP.includes('/user-repos/') ||
       cleanP.startsWith('/repo/') ||
       cleanP.startsWith('/files/') ||

@@ -183,7 +183,7 @@ export function createLegacyArchiveReader({ archiveDbPath, userBase } = {}) {
       legacySnippet: buildLegacySnippet(legId),
       owner,
       engine: row.source === "agy" ? "agy" : "codex",
-      source: row.source === "agy" ? "agy" : "openclaw",
+      source: row.source === "agy" ? "agy" : "codex",
       title: cleanTitle || "архивный диалог",
       model: row.model || "",
       thinkingLevel: row.thinking_level || "medium",

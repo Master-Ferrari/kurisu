@@ -1,14 +1,13 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
-
-const DEFAULT_USER_REPOS_BASE = "/home/nv1c56f5f39540/.openclaw/user-repos";
+import { resolveDefaultUserBase } from "./sandbox.mjs";
 
 export function getVmRootsForOwner(owner, opts = {}) {
-  const userBase = opts.userBase || DEFAULT_USER_REPOS_BASE;
+  const userBase = opts.userBase || resolveDefaultUserBase();
   return [
     {
       id: "personal",
-      label: `user-repos/${owner}`,
+      label: `${path.basename(userBase) || "users"}/${owner}`,
       rootPath: path.join(userBase, String(owner)),
     },
   ];

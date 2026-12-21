@@ -315,7 +315,7 @@ export async function handleInternalToolsRoutes({
       ok: true,
       activeRuns: active,
       agyRuns: active.filter((r) => r.sessionKey.startsWith("v3:agy:")),
-      openclawRuns: active.filter((r) => !r.sessionKey.startsWith("v3:agy:")),
+      codexRuns: active.filter((r) => !r.sessionKey.startsWith("v3:agy:")),
       totalActive: active.length,
       draining: chatOrchestrator.isDraining?.() || false,
       restartState: restartStatus?.state || "idle",
@@ -2454,7 +2454,7 @@ export async function handleInternalToolsRoutes({
         : rawThinkOpts;
       sendJson(res, 200, {
         ok: true,
-        engine: linked.engine === "agy" ? "agy" : "openclaw",
+        engine: linked.engine === "agy" ? "agy" : "codex",
         sessionKey: linked.key,
         model: linked.model,
         defaultModel,
@@ -2474,7 +2474,7 @@ export async function handleInternalToolsRoutes({
       : ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
     sendJson(res, 200, {
       ok: true,
-      engine: "openclaw",
+      engine: "codex",
       sessionKey: String(body.sessionKey || ""),
       model: defModel,
       defaultModel: defModel,
@@ -2520,7 +2520,7 @@ export async function handleInternalToolsRoutes({
     eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: linked.key });
     sendJson(res, 200, {
       ok: true,
-      engine: updated.engine === "agy" ? "agy" : "openclaw",
+      engine: updated.engine === "agy" ? "agy" : "codex",
       sessionKey: updated.key,
       model: updated.model,
       thinkingLevel: updated.thinkingLevel,

@@ -48,7 +48,7 @@ test("node menu precedes engine, narrows models and blocks offline creation", as
 
   for (const cols of [34, 100]) {
     const state = { cols, rows: 50, models: [], me: { agyEnabled: true },
-      modal: { kind: "new-project", nodeId: "nd1", engine: "openclaw" },
+      modal: { kind: "new-project", nodeId: "nd1", engine: "codex" },
       nodes: [{ id: "nd1", online: true, engines: ["codex", "agy"] },
         { id: "nd2", online: true, engines: ["agy"] }],
       nodeModels: { nd2: [{ id: "agy/remote" }] } };
@@ -64,7 +64,7 @@ test("node menu precedes engine, narrows models and blocks offline creation", as
     await item("np-ok").onActivate();
     assert.equal(created[3].nodeId, "nd2");
     state.nodes = both;
-    state.modal = { kind: "new-project", nodeId: "nd1", engine: "openclaw" };
+    state.modal = { kind: "new-project", nodeId: "nd1", engine: "codex" };
     assert.match(item("np-node").text, /nd1/);
     state.nodes[1].name = "лёд";
     assert.match(item("np-node").options[1].text, /лёд/);

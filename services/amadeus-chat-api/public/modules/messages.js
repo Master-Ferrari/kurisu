@@ -537,12 +537,13 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const cleanFilePath = cleanFileUrlToPath(url);
       const baseName = cleanFilePath.split(/[\\/]/).pop() || '';
       const isPreviewable = PREVIEWABLE_FILE_EXT_RE.test(cleanFilePath);
-      const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
-      const inPersonalStorage = Boolean(storageMarker && cleanFilePath.includes(storageMarker));
+      const storageMarkers = ownerId ? [`/users/${ownerId}`, `/user-repos/${ownerId}`] : [];
+      const matchedStorageMarker = storageMarkers.find((mk) => cleanFilePath.includes(mk)) || '';
+      const inPersonalStorage = Boolean(matchedStorageMarker);
       const isSandboxPersonal = /^\/(?:repo|files)\//.test(cleanFilePath);
       const isSandboxPath = isSandboxPersonal || /^\/project-\d+\//.test(cleanFilePath);
       if (inPersonalStorage && !/\.(?:md|markdown)$/i.test(cleanFilePath)) {
-        const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
+        const rel = cleanFilePath.slice(cleanFilePath.indexOf(matchedStorageMarker) + matchedStorageMarker.length).replace(/^\/+/, '');
         const parts = rel ? rel.split('/') : [];
         const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
         openStorageView?.(dirRel, rel);

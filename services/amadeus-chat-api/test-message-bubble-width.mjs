@@ -125,7 +125,7 @@ test("buildMessageItems constrains bubbles to 100 cols and centers both sides as
     getNative: () => null,
     activeSession: () => ({
       key: state.activeKey,
-      source: "openclaw",
+      source: "codex",
       capabilities: { fork: true, rewind: true },
       workspace: { mode: "none" },
     }),

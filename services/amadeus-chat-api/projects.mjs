@@ -6,7 +6,7 @@ import { normalizeSessionMcps, normalizeWorkspaceSpec } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
 const VALID_THINKING = new Set(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
-const VALID_ENGINE = new Set(["", "openclaw", "codex", "agy"]);
+const VALID_ENGINE = new Set(["", "codex", "agy"]);
 const VALID_INTRO_CHAT_MODE = new Set(["on", "off"]);
 const VALID_INTRO_SUBCHAT_MODE = new Set(["on", "off", "copy"]);
 
@@ -38,7 +38,8 @@ function normalizeDefaults(raw = {}) {
   const src = raw && typeof raw === "object" ? raw : {};
   const nodeId = typeof src.nodeId === "string" ? src.nodeId.trim().slice(0, 60) : "";
   const rawEngine = typeof src.engine === "string" ? src.engine.trim().toLowerCase() : "";
-  const engine = VALID_ENGINE.has(rawEngine) ? rawEngine : "";
+  const normalizedEngine = rawEngine === "openclaw" ? "codex" : rawEngine;
+  const engine = VALID_ENGINE.has(normalizedEngine) ? normalizedEngine : "";
   const model = typeof src.model === "string" ? src.model.trim().slice(0, 120) : "";
   const rawThink = typeof src.thinkingLevel === "string" ? src.thinkingLevel.trim() : "";
   const thinkingLevel = VALID_THINKING.has(rawThink) ? rawThink : "";

@@ -22,7 +22,7 @@ import { createEventBus } from "./event-bus.mjs";
 import { runLegacyArchive } from "./legacy-archive.mjs";
 import { createLegacyArchiveReader } from "./legacy-reader.mjs";
 import { createLoginCodeStore } from "./login-codes.mjs";
-import { createMediaStore } from "./media-store.mjs";
+import { createMediaStore, resolveDefaultStateDir } from "./media-store.mjs";
 import { createChatSnapshots } from "./chat-snapshots.mjs";
 import { createWebArtifacts } from "./web-artifacts.mjs";
 import { createMcpAccess } from "./mcp-access.mjs";
@@ -45,7 +45,7 @@ import { handlePluginRoutes } from "./routes/plugins.mjs";
 import { handleProjectRoutes } from "./routes/projects.mjs";
 import { handleSessionRoutes } from "./routes/sessions.mjs";
 import { handleStorageAndMediaRoutes } from "./routes/storage.mjs";
-import { DEFAULT_USER_BASE } from "./sandbox.mjs";
+import { DEFAULT_USER_BASE, resolveDefaultUserBase } from "./sandbox.mjs";
 import { createSafeRestartController } from "./safe-restart.mjs";
 import { createSelfChatStore } from "./self-chat.mjs";
 import { createStorageArtifactsService } from "./storage-artifacts.mjs";
@@ -62,15 +62,15 @@ const BUNDLED_PUBLIC = path.join(__dirname, "public");
 const PORT = Number(process.env.AMADEUS_CHAT_PORT || 24785);
 const HOST = process.env.AMADEUS_CHAT_HOST || "127.0.0.1";
 const INTERNAL_KEY_PATH =
-  process.env.AMADEUS_CHAT_KEY_PATH || "/home/nv1c56f5f39540/.config/amadeus-chat-api.key";
+  process.env.AMADEUS_CHAT_KEY_PATH || path.join(os.homedir(), ".config", "amadeus-chat-api.key");
 const STATE_PATH =
   process.env.AMADEUS_CHAT_STATE_PATH ||
-  "/home/nv1c56f5f39540/.local/share/amadeus-chat-api/state.json";
+  path.join(os.homedir(), ".local", "share", "amadeus-chat-api", "state.json");
 const AMADEUS_CONFIG_PATH =
   process.env.AMADEUS_CONFIG_PATH ||
   path.join(path.dirname(STATE_PATH), "amadeus-config.json");
 const LEGACY_OPENCLAW_CONFIG_PATH =
-  process.env.OPENCLAW_CONFIG_PATH || "/home/nv1c56f5f39540/.openclaw/openclaw.json";
+  process.env.OPENCLAW_CONFIG_PATH || path.join(os.homedir(), ".openclaw", "openclaw.json");
 
 export function loadOrMigrateAmadeusConfig({
   configPath = AMADEUS_CONFIG_PATH,
@@ -117,7 +117,8 @@ export function createChatApiServer({
   botToken: explicitBotToken = "",
   initialAcl = null,
   openclawConfig = null,
-  openclawDir = process.env.OPENCLAW_STATE_DIR || "/home/nv1c56f5f39540/.openclaw",
+  stateDir = "",
+  openclawDir = "",
   dbPath = null,
   legacyArchiveDbPath = null,
   adminMetaPath = null,
@@ -157,8 +158,10 @@ export function createChatApiServer({
       openclawConfig?.channels?.telegram?.accounts?.default?.botToken ||
       ""
   ).trim();
-  const userBase = vmOpts.userBase || DEFAULT_USER_BASE;
-  const mediaStore = createMediaStore({ openclawDir, ...vmOpts, ...mediaOpts });
+  const userBase = vmOpts.userBase || resolveDefaultUserBase();
+  const effectiveVmOpts = { ...vmOpts, userBase };
+  const effectiveStateDir = stateDir || openclawDir || resolveDefaultStateDir();
+  const mediaStore = createMediaStore({ stateDir: effectiveStateDir, ...effectiveVmOpts, ...mediaOpts });
   const assetVersion = Date.now().toString(36);
 
   const effectiveDbPath =
@@ -742,7 +745,7 @@ export function createChatApiServer({
           owner,
           agentId,
           adminService,
-          vmOpts,
+          vmOpts: effectiveVmOpts,
           db,
           storageArtifacts,
           mediaStore,
@@ -786,7 +789,7 @@ export function createChatApiServer({
           chatOrchestrator,
           projectsStore,
           adminService,
-          vmOpts,
+          vmOpts: effectiveVmOpts,
           eventBus,
         })
       ) {
@@ -814,7 +817,7 @@ export function createChatApiServer({
           mediaStore,
           chatSnapshots,
           pilotCache,
-          vmOpts,
+          vmOpts: effectiveVmOpts,
           eventBus,
         })
       ) {

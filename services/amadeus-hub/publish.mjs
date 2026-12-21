@@ -43,7 +43,7 @@ const skipCoreFile = name => {
   if (parts.some(p => p === "node_modules" || p === ".git" || p.startsWith("."))) return true;
   if (/^\.env/.test(base) || /\.(key|pem|db|db-wal|db-shm|sqlite)$/.test(base)) return true;
   if (/^test.*\.mjs$/.test(base) || /\.test\.mjs$/.test(base)) return true;
-  return base === "rules.mjs";
+  return base === "rules.mjs" || base === "pilot-files";
 };
 const coreFiles = {};
 collectTree(api, "api/", coreFiles, skipCoreFile);

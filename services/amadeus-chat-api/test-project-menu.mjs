@@ -172,8 +172,8 @@ test("project-defaults and project-create match new-dialog grid and support node
           nodeModels: { nd2: [{ id: "agy/remote" }] },
           me: { agyEnabled: true, codexEnabled: true },
           nodes,
-          projects: [{ id: "p1", name: "AMADEUS", defaults: { nodeId: "nd1", engine: "openclaw" } }],
-          modal: { kind: "project-defaults", projectId: "p1", nodeId: "nd1", engine: "openclaw", readIntroWords: true },
+          projects: [{ id: "p1", name: "AMADEUS", defaults: { nodeId: "nd1", engine: "codex" } }],
+          modal: { kind: "project-defaults", projectId: "p1", nodeId: "nd1", engine: "codex", readIntroWords: true },
         };
 
         const snapshot = () => {
@@ -236,8 +236,8 @@ test("project-defaults and project-create match new-dialog grid and support node
       { id: "nd1", online: true, engines: ["codex", "agy"] },
       { id: "nd2", name: "sky", online: true, engines: ["agy"] },
     ],
-    projects: [{ id: "p1", name: "AMADEUS", defaults: { nodeId: "nd1", engine: "openclaw", readIntroWords: true } }],
-    modal: { kind: "project-defaults", projectId: "p1", nodeId: "nd1", engine: "openclaw", readIntroWords: true },
+    projects: [{ id: "p1", name: "AMADEUS", defaults: { nodeId: "nd1", engine: "codex", readIntroWords: true } }],
+    modal: { kind: "project-defaults", projectId: "p1", nodeId: "nd1", engine: "codex", readIntroWords: true },
   };
   const pdCtx = {
     state: pdState,
@@ -274,7 +274,7 @@ test("project-defaults and project-create match new-dialog grid and support node
       { id: "nd2", name: "sky", online: true, engines: ["agy"] },
     ],
     projects: [],
-    modal: { kind: "project-create", name: "LAB", nodeId: "nd1", engine: "openclaw", readIntroWords: true, introWords: "hi" },
+    modal: { kind: "project-create", name: "LAB", nodeId: "nd1", engine: "codex", readIntroWords: true, introWords: "hi" },
   };
   const pcCtx = {
     state: pcState,
@@ -430,7 +430,7 @@ test("project-intro modal supports chat/subchat modes, split layout, saving and 
     kind: "project-create",
     name: "NEWP",
     nodeId: "nd1",
-    engine: "openclaw",
+    engine: "codex",
     readIntroWords: true,
     introWords: "",
   };

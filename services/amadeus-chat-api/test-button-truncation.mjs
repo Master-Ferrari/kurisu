@@ -213,7 +213,7 @@ test('wait-card chat links truncate inside parentheses and keep full label for b
     draw: () => {},
     showNotice: () => {},
     getNative: () => null,
-    activeSession: () => ({ key: 'v3:codex:owner:w1', source: 'openclaw', capabilities: {} }),
+    activeSession: () => ({ key: 'v3:codex:owner:w1', source: 'codex', capabilities: {} }),
     isSelfChatActive: () => false,
     getQueueForSession: () => [],
     openChatRef: snapshotMode ? null : () => {},

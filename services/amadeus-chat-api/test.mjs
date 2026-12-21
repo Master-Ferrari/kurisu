@@ -243,7 +243,7 @@ test("codex gpt-6.3-astra defaults and persistent reasoning effort", async () =>
   assert.ok(fallback[0].inputModalities.includes("audio"));
 
   const picker = buildThinkPickerPayload({
-    engine: "openclaw",
+    engine: "codex",
     thinkingLevel: "persistent",
     thinkingOptions: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
   });
@@ -5411,12 +5411,12 @@ test("chat settings card exposes separate ask-in-subchat and ask-in-new-chat but
   ]);
 
   const ctx = makeCtx({ key: "v3:codex:1:a", title: "тест" });
-  ctx.state.modal = { kind: "new-project", title: "q", parentKey: "v3:codex:1:a", engine: "openclaw", model: "openai/gpt-5" };
+  ctx.state.modal = { kind: "new-project", title: "q", parentKey: "v3:codex:1:a", engine: "codex", model: "openai/gpt-5" };
   const subOverlay = buildModalOverlay(ctx);
   assert.equal(subOverlay.label, "новый подчат");
   assert.equal(subOverlay.items.find((i) => i.id === "np-box").title, "новый подчат");
 
-  ctx.state.modal = { kind: "new-project", title: "q", parentKey: "", engine: "openclaw", model: "openai/gpt-5" };
+  ctx.state.modal = { kind: "new-project", title: "q", parentKey: "", engine: "codex", model: "openai/gpt-5" };
   const sibOverlay = buildModalOverlay(ctx);
   assert.equal(sibOverlay.label, "новый диалог");
   assert.equal(sibOverlay.items.find((i) => i.id === "np-box").title, "новый диалог");

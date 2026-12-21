@@ -83,8 +83,8 @@ export function buildMessageTrayPlan({
       const isMdFile = isFile && /\.(?:md|markdown)$/i.test(cleanFilePath);
       const isPreviewable = isFile && previewableFileExtRe.test(cleanFilePath);
       if (isMdFile && baseName && shownArtNames.has(baseName.toLowerCase())) return;
-      const storageMarker = ownerId ? `/user-repos/${ownerId}` : '';
-      const inPersonalStorage = isFile && storageMarker && cleanFilePath.includes(storageMarker);
+      const storageMarkers = ownerId ? [`/users/${ownerId}`, `/user-repos/${ownerId}`] : [];
+      const inPersonalStorage = isFile && storageMarkers.some((mk) => cleanFilePath.includes(mk));
       const isSandboxPersonal = isFile && /^\/(?:repo|files)\//.test(cleanFilePath);
       const isSandboxPath = isSandboxPersonal || (isFile && /^\/project-\d+\//.test(cleanFilePath));
       const rawLabel =

@@ -154,10 +154,10 @@ function buildDialogDefaultsSection({
   const engine = canSwitchEngine
     ? m.engine === 'agy'
       ? 'agy'
-      : 'openclaw'
+      : 'codex'
     : canAgy
       ? 'agy'
-      : 'openclaw';
+      : 'codex';
 
   const availableEngines = node?.engines?.length
     ? node.engines
@@ -249,9 +249,9 @@ function buildDialogDefaultsSection({
       text: engineLabel,
       label: 'движок диалога',
       options: availableEngines.map((e) => ({
-        text: (engine === (e === 'agy' ? 'agy' : 'openclaw') ? '● ' : '  ') + (e === 'agy' ? 'agy' : 'cdx'),
+        text: (engine === (e === 'agy' ? 'agy' : 'codex') ? '● ' : '  ') + (e === 'agy' ? 'agy' : 'cdx'),
         onActivate: () => {
-          m.engine = e === 'agy' ? 'agy' : 'openclaw';
+          m.engine = e === 'agy' ? 'agy' : 'codex';
           m.model = '';
           m.thinkingLevel = '';
           draw();
@@ -432,7 +432,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
               nodeId: defs.nodeId || 'nd1',
               workspace: defs.workspace ? { ...defs.workspace } : { mode: 'none' },
               mcps: cloneMcpList(defs.mcps),
-              engine: defs.engine || (defs.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
+              engine: defs.engine === 'agy' || (!defs.engine && defs.model?.startsWith('agy/')) ? 'agy' : 'codex',
               model: defs.model || '',
               thinkingLevel: defs.thinkingLevel || '',
               mirrorTelegram: defs.mirrorTelegram !== undefined ? Boolean(defs.mirrorTelegram) : true,
@@ -539,7 +539,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
               nodeId: proj.defaults?.nodeId || 'nd1',
               workspace: proj.defaults?.workspace ? { ...proj.defaults.workspace } : { mode: 'none' },
               mcps: cloneMcpList(proj.defaults?.mcps),
-              engine: proj.defaults?.engine || (proj.defaults?.model?.startsWith('agy/') ? 'agy' : 'openclaw'),
+              engine: proj.defaults?.engine === 'agy' || (!proj.defaults?.engine && proj.defaults?.model?.startsWith('agy/')) ? 'agy' : 'codex',
               model: proj.defaults?.model || '',
               thinkingLevel: proj.defaults?.thinkingLevel || '',
               mirrorTelegram: proj.defaults?.mirrorTelegram !== undefined ? Boolean(proj.defaults.mirrorTelegram) : true,
@@ -1314,7 +1314,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
       (init.nodeId || 'nd1') === nodeId &&
       sameWorkspace(init.workspace, ws) &&
       sameMcpSelection(init.mcps, mcps, state.me?.devices) &&
-      (init.engine || 'openclaw') === engine &&
+      (init.engine === 'agy' ? 'agy' : 'codex') === engine &&
       (init.model || '') === effectiveModel &&
       init.thinkingLevel === curThink &&
       Boolean(init.mirrorTelegram !== undefined ? init.mirrorTelegram : true) === curMirrorTg &&
@@ -1564,7 +1564,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
               nodeId: 'nd1',
               workspace: { mode: 'none' },
               mcps: [],
-              engine: 'openclaw',
+              engine: 'codex',
               model: '',
               thinkingLevel: '',
               mirrorTelegram: true,

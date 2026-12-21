@@ -2,6 +2,7 @@
 !amadeus-core/
 !amadeus-chat-api/
 !kurisu-relay/
+kurisu-relay/pilot-files
 **/.env*
 **/*.key
 **/*.pem

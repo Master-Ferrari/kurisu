@@ -1,8 +1,9 @@
+import path from "node:path";
 import { isLegacySessionKey, LEGACY_CAPABILITIES } from "../legacy-reader.mjs";
 import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { findOnlinePc } from "../pc-workspace-proxy.mjs";
 import { createDialog, VALID_THINKING } from "../create-dialog.mjs";
-import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec } from "../sandbox.mjs";
+import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec, resolveDefaultUserBase } from "../sandbox.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { createDraftAttachmentHelper } from "../draft-attachments.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
@@ -516,7 +517,7 @@ export async function handleSessionRoutes({
       return { absPath: file.realPath, name: file.name, mime: file.mime };
     });
     if (isSelfChatKeyForOwner(key, owner)) {
-      const ownerRoot = `${vmOpts?.userBase || "/home/nv1c56f5f39540/.openclaw/user-repos"}/${owner}`;
+      const ownerRoot = path.join(vmOpts?.userBase || resolveDefaultUserBase(), String(owner));
       const filePaths = attachments.map(a => ({
         absPath: a.absPath || `${ownerRoot}/${a.relPath.replace(/^\/+/, "")}`,
         name: a.name || a.relPath.split("/").pop(),

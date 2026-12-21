@@ -15,8 +15,12 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export const DEFAULT_USER_BASE =
-  process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/.openclaw/user-repos";
+export function resolveDefaultUserBase(env = process.env) {
+  if (env.AMADEUS_VM_USER_BASE) return env.AMADEUS_VM_USER_BASE;
+  if (env.AMADEUS_CORE_ONLY === "1") return "/data/users";
+  return path.join(os.homedir(), ".openclaw", "user-repos");
+}
+export const DEFAULT_USER_BASE = resolveDefaultUserBase();
 export const DEFAULT_BWRAP_BIN = process.env.AMADEUS_BWRAP_BIN || "/usr/bin/bwrap";
 export const PC_MCP_SCRIPT = path.join(__dirname, "amadeus-pc-mcp.mjs");
 export const USER_MCP_BRIDGE_SCRIPT = path.join(__dirname, "amadeus-mcp-bridge.mjs");

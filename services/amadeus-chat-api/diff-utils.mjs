@@ -1,9 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { hostPath, workspaceItems } from "./sandbox.mjs";
+import { hostPath, resolveDefaultUserBase, workspaceItems } from "./sandbox.mjs";
 
-const DEFAULT_USER_BASE =
-  process.env.AMADEUS_VM_USER_BASE || "/home/nv1c56f5f39540/.openclaw/user-repos";
+const DEFAULT_USER_BASE = resolveDefaultUserBase();
 const MAX_DIFF_FILES = 30;
 const MAX_DIFF_LINES_PER_FILE = 260;
 const MAX_LINE_CHARS = 320;
@@ -229,7 +228,7 @@ export function buildDeletedFileDiff(oldContent = "", { maxLines = MAX_DIFF_LINE
 }
 
 /**
- * Parse Codex / OpenClaw `apply_patch` unified patch text into file diff entries.
+ * Parse Codex `apply_patch` unified patch text into file diff entries.
  */
 export function parseApplyPatchText(patchText) {
   const raw = String(patchText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -340,7 +339,7 @@ function extractSimpleRmPaths(cmd) {
 }
 
 /**
- * Extract normalized raw diff records from a single tool call (OpenClaw or AGY).
+ * Extract normalized raw diff records from a single tool call (Codex or AGY).
  * `preContent` is optional pre-existing file text snapshotted before a write/delete.
  */
 export function extractDiffsFromToolCall(name, rawArgs, { contentBlocks = null, preContent = null, existedBefore = null } = {}) {
@@ -370,7 +369,7 @@ export function extractDiffsFromToolCall(name, rawArgs, { contentBlocks = null, 
     if (out.length) return out;
   }
 
-  // 2. apply_patch (Codex / OpenClaw)
+  // 2. apply_patch (Codex)
   if (low === "apply_patch" || low === "applypatch" || low === "patch") {
     const patchStr = pickRawString(args, ["input", "patch", "diff", "content", "text"]);
     if (patchStr) return parseApplyPatchText(patchStr);

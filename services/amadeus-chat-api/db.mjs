@@ -615,8 +615,8 @@ export function createAmadeusDb({ dbPath }) {
       owner: row.owner,
       engine,
       nodeId: row.node_id,
-      // Keep UI `source` backwards-compatible (`'agy'` vs `'openclaw'` for cdx badge)
-      source: engine === "agy" ? "agy" : "openclaw",
+      // Match UI engine/source identifier ('agy' vs 'codex')
+      source: engine === "agy" ? "agy" : "codex",
       // Empty storage distinguishes auto naming from a literal "новый диалог".
       title: row.title || "новый диалог",
       autoTitle: !row.title,
