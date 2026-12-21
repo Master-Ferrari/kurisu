@@ -732,11 +732,11 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     const isAdminHost = isAdminRequestHost(host);
 
     if (process.env.AMADEUS_CORE_ONLY === '1' && process.env.AMADEUS_LAN_ENABLED === '0' && !isHttpsRequest(req)) {
-      const isLoopbackHealthcheck =
-        (req.method === 'GET' || req.method === 'HEAD') &&
-        (urlPath === '/app' || urlPath === '/app/') &&
-        isLoopbackRemote(req);
-      if (!isLoopbackHealthcheck) {
+      const isLoopbackInternal =
+        isLoopbackRemote(req) &&
+        (((req.method === 'GET' || req.method === 'HEAD') && (urlPath === '/app' || urlPath === '/app/')) ||
+          (req.method === 'POST' && urlPath === '/device/workspace-heartbeat'));
+      if (!isLoopbackInternal) {
         res.writeHead(403, {'Content-Type':'application/json','Cache-Control':'no-store'})
           .end(JSON.stringify({ error: 'локальный http-доступ отключён в настройках core' }));
         return;

@@ -552,6 +552,13 @@ test("4. AMADEUS_LAN_ENABLED=0 in Core: strict allowlist blocks everything excep
   assert.equal(healthBare.status, 200);
   const healthHead = await httpReq(relayPort, "HEAD", "/app/", { host: "127.0.0.1:24781" });
   assert.notEqual(healthHead.status, 403);
+  // Loopback POST /device/workspace-heartbeat (from local amadeus-workspace-server) MUST bypass LAN gate and hit device auth
+  const hbLoopback = await httpReq(relayPort, "POST", "/device/workspace-heartbeat", {
+    host: "127.0.0.1:24781",
+    body: { device: "00000000-0000-0000-0000-000000000000", ready: false },
+  });
+  assert.equal(hbLoopback.status, 403);
+  assert.equal(hbLoopback.json?.error, "Device disconnected");
 
   // ALL non-healthcheck plain HTTP routes MUST return 403 (allowlist)
   const blockedRequests = [
