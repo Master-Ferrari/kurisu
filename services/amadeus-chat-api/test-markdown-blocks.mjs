@@ -443,9 +443,16 @@ test("web-snippets plugin manifest, document hardening, and runtime lifecycle wo
   assert.ok(iframeItem.srcdoc.includes('<div id="app">ok</div>'));
   assert.ok(iframeItem.srcdoc.includes("default-src 'none'"));
   const wsnpHead = after.items.find((it) => String(it.id).endsWith("-hd"));
+  const wsnpTail = after.items.find((it) => String(it.id).endsWith("-tl"));
   const wsnpBot = after.items.find((it) => String(it.id).endsWith("-bt"));
   assert.equal(wsnpHead?.text, "╭─ виджет · осциллятор ────");
+  assert.ok(wsnpTail && wsnpTail.text.length >= 1 && wsnpTail.text.length <= 3 && /^─+$/.test(wsnpTail.text));
+  assert.equal(wsnpTail?.frameChrome, true);
   assert.equal(wsnpBot?.text, "╰─────────────────");
+  const afterWide = buildMessageItems(msgCtx, 110, 30);
+  const wsnpTailWide = afterWide.items.find((it) => String(it.id).endsWith("-tl"));
+  assert.equal(wsnpTailWide?.text, "───");
+  assert.equal(wsnpTailWide?.frameChrome, true);
   assert.equal(wsnpBot?.width, 18);
 
   // Expanding opens a FrameMono modal overlay via onDraw and hides the inline iframe.
@@ -532,34 +539,47 @@ test("non-message dialog bubbles use compact 18-char top and bottom frames while
   const rendered = renderMarkdownBlocksToItems(blocks, { idPrefix: "s0", startY: 0, bodyX: 3, bodyW: 90 });
   const byId = (re) => rendered.items.find((it) => re.test(String(it.id)));
 
-  // Code block: compact top bar (+3 extra dashes before copy button) + 18-char bottom bar, while body stays full width
+  // Code block: compact top bar (+3 extra dashes before copy button, 3-char tail after) + 18-char bottom bar, while body stays full width
   const codeHead = byId(/^s0-ch-/);
   const codeCopy = byId(/^s0-cp-/);
+  const codeTail = byId(/^s0-ct-/);
   const codeBot = byId(/^s0-cb-/);
   assert.equal(codeHead.text, "╭─ js ────");
   assert.equal(codeCopy.x, codeHead.x + codeHead.width);
+  assert.equal(codeTail.text, "───");
+  assert.equal(codeTail.x, codeCopy.x + codeCopy.text.length);
+  assert.equal(codeTail.frameChrome, true);
   assert.equal(codeBot.text, "╰─────────────────");
   assert.equal(codeBot.text.length, 18);
   assert.equal(codeBot.width, 18);
 
   // Mermaid block
   const mmdHead = byId(/^s0-mh-/);
+  const mmdTail = byId(/^s0-mt-/);
   const mmdBot = byId(/^s0-mb-/);
   assert.equal(mmdHead.text, "╭─ mermaid ────");
+  assert.equal(mmdTail.text, "───");
+  assert.equal(mmdTail.frameChrome, true);
   assert.equal(mmdBot.text, "╰─────────────────");
   assert.equal(mmdBot.width, 18);
 
   // LaTeX block
   const mathHead = byId(/^s0-txh-/);
+  const mathTail = byId(/^s0-txt-/);
   const mathBot = byId(/^s0-txb-/);
   assert.equal(mathHead.text, "╭─ latex ────");
+  assert.equal(mathTail.text, "───");
+  assert.equal(mathTail.frameChrome, true);
   assert.equal(mathBot.text, "╰─────────────────");
   assert.equal(mathBot.width, 18);
 
   // Carousel block
   const carHead = byId(/^s0-carh-/);
+  const carTail = byId(/^s0-cart-/);
   const carBot = byId(/^s0-carb-/);
   assert.ok(carHead.text.endsWith("────") && !carHead.text.endsWith("─────"), `unexpected carousel header fill: ${carHead.text}`);
+  assert.equal(carTail.text, "───");
+  assert.equal(carTail.frameChrome, true);
   assert.equal(carBot.text, "╰─────────────────");
   assert.equal(carBot.width, 18);
 

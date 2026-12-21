@@ -102,7 +102,7 @@ import {
   normalizeConsoleFavorites,
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
-import { SHORT_BUBBLE_FRAME_W, parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.12';
+import { SHORT_BUBBLE_BTN_TAIL, SHORT_BUBBLE_FRAME_W, parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.12';
 import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.31';
 import { buildChatScrollButtonItem, createScrollJumpController } from './modules/scroll-jump.js';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.2';
@@ -4814,6 +4814,7 @@ function buildMainItems() {
     const snipTopW = Math.min(snipBoxW, Math.max(SHORT_BUBBLE_FRAME_W, 2 + copyW));
     const ruleW = Math.max(1, snipTopW - 1 - copyW);
     const headAreaW = Math.max(1, snipTopW - copyW);
+    const snipTailW = Math.min(SHORT_BUBBLE_BTN_TAIL, Math.max(0, snipBoxW - (headAreaW + copyW)));
     const snipBotW = Math.max(2, Math.min(snipBoxW, SHORT_BUBBLE_FRAME_W));
     const doCopyLegacyRef = () => {
       copyTextToClipboard(legSnippetText);
@@ -4849,6 +4850,18 @@ function buildMainItems() {
         onActivate: doCopyLegacyRef,
       }
     );
+    if (snipTailW > 0) {
+      items.push({
+        id: 'leg-snip-tail',
+        type: 'text',
+        frameChrome: true,
+        x: lx + headAreaW + copyW,
+        y: ly,
+        width: snipTailW,
+        text: '─'.repeat(snipTailW),
+        color: PALETTE.dim,
+      });
+    }
     ly++;
 
     legSnippetLines.forEach((cl, li) => {

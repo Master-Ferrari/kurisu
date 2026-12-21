@@ -31,6 +31,7 @@ export { setMathFontMetrics };
 
 export const SHORT_BUBBLE_FRAME_W = 18;
 export const SHORT_BUBBLE_BTN_GAP = 4;
+export const SHORT_BUBBLE_BTN_TAIL = 3;
 
 let mdUiHandlers = { onRedraw: null, onPreviewImage: null };
 const carouselSlideIndex = new Map();
@@ -975,6 +976,7 @@ export function renderMarkdownBlocksToItems(
         const codeTopW = Math.min(codeW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(codeHead) + SHORT_BUBBLE_BTN_GAP + copyW));
         const codeRule = Math.max(1, codeTopW - textWidth(codeHead) - copyW);
         const codeHeadW = Math.max(1, codeTopW - copyW);
+        const codeTailW = Math.min(SHORT_BUBBLE_BTN_TAIL, Math.max(0, codeW - (codeHeadW + copyW)));
         const codeBotW = Math.max(2, Math.min(codeW, SHORT_BUBBLE_FRAME_W));
 
         if (railColor) destItems.push({ id: `${idPrefix}-cr-${bIdx}-top`, type: 'text', x: 1, y: curY, width: 2, text: '│ ', color: railColor });
@@ -993,6 +995,18 @@ export function renderMarkdownBlocksToItems(
             },
           }
         );
+        if (codeTailW > 0) {
+          destItems.push({
+            id: `${idPrefix}-ct-${bIdx}`,
+            type: 'text',
+            frameChrome: true,
+            x: bodyX + codeHeadW + copyW,
+            y: curY,
+            width: codeTailW,
+            text: '─'.repeat(codeTailW),
+            color: PALETTE.dim,
+          });
+        }
         curY++;
 
         codeLines.forEach((cl, li) => {
@@ -1068,6 +1082,7 @@ export function renderMarkdownBlocksToItems(
       const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headLbl) + SHORT_BUBBLE_BTN_GAP + btnsTotalW));
       const ruleW = Math.max(1, topW - textWidth(headLbl) - btnsTotalW);
       const headAreaW = Math.max(1, topW - btnsTotalW);
+      const tailW = Math.min(SHORT_BUBBLE_BTN_TAIL, Math.max(0, boxW - (headAreaW + btnsTotalW)));
       const botW = Math.max(2, Math.min(boxW, SHORT_BUBBLE_FRAME_W));
 
       pushRail(`${idPrefix}-mr-${bIdx}-top`);
@@ -1125,6 +1140,18 @@ export function renderMarkdownBlocksToItems(
           else navigator.clipboard?.writeText(b.content).catch(() => {});
         },
       });
+      if (tailW > 0) {
+        items.push({
+          id: `${idPrefix}-mt-${bIdx}`,
+          type: 'text',
+          frameChrome: true,
+          x: bodyX + headAreaW + btnsTotalW,
+          y,
+          width: tailW,
+          text: '─'.repeat(tailW),
+          color: PALETTE.dim,
+        });
+      }
       y++;
 
       if (!showCode && mmdRes.status === 'ready' && mmdRes.dataUrl) {
@@ -1243,6 +1270,7 @@ export function renderMarkdownBlocksToItems(
       const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headLbl) + SHORT_BUBBLE_BTN_GAP + btnsTotalW));
       const ruleW = Math.max(1, topW - textWidth(headLbl) - btnsTotalW);
       const headAreaW = Math.max(1, topW - btnsTotalW);
+      const tailW = Math.min(SHORT_BUBBLE_BTN_TAIL, Math.max(0, boxW - (headAreaW + btnsTotalW)));
       const botW = Math.max(2, Math.min(boxW, SHORT_BUBBLE_FRAME_W));
 
       pushRail(`${idPrefix}-txr-${bIdx}-top`);
@@ -1304,6 +1332,18 @@ export function renderMarkdownBlocksToItems(
           else navigator.clipboard?.writeText(b.content).catch(() => {});
         },
       });
+      if (tailW > 0) {
+        items.push({
+          id: `${idPrefix}-txt-${bIdx}`,
+          type: 'text',
+          frameChrome: true,
+          x: bodyX + headAreaW + btnsTotalW,
+          y,
+          width: tailW,
+          text: '─'.repeat(tailW),
+          color: PALETTE.dim,
+        });
+      }
       y++;
 
       if (!showCode && mathRes.status === 'ready' && mathRes.dataUrl) {
@@ -1426,6 +1466,7 @@ export function renderMarkdownBlocksToItems(
       const topW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headText) + (navW ? SHORT_BUBBLE_BTN_GAP : 1) + navW));
       const ruleW = Math.max(1, topW - textWidth(headText) - navW);
       const headAreaW = Math.max(1, topW - navW);
+      const tailW = total > 1 ? Math.min(SHORT_BUBBLE_BTN_TAIL, Math.max(0, boxW - (headAreaW + navW))) : 0;
       const botW = Math.max(2, Math.min(boxW, SHORT_BUBBLE_FRAME_W));
 
       pushRail(`${idPrefix}-carr-${bIdx}-top`);
@@ -1468,6 +1509,18 @@ export function renderMarkdownBlocksToItems(
             },
           }
         );
+        if (tailW > 0) {
+          items.push({
+            id: `${idPrefix}-cart-${bIdx}`,
+            type: 'text',
+            frameChrome: true,
+            x: navX + navW,
+            y,
+            width: tailW,
+            text: '─'.repeat(tailW),
+            color: PALETTE.dim,
+          });
+        }
       }
       y++;
 

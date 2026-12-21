@@ -671,6 +671,7 @@ export default function mountWebSnippets(amadeus) {
 
       const SHORT_BUBBLE_FRAME_W = 18;
       const SHORT_BUBBLE_BTN_GAP = 4;
+      const SHORT_BUBBLE_BTN_TAIL = 3;
       const btnsTotalW = actionButtons.reduce((acc, b, idx) => acc + textWidth(b.text) + (idx > 0 ? 1 : 0), 0);
       const headRoom = Math.max(4, boxW - btnsTotalW - (btnsTotalW ? 1 : 0));
       const headLbl = fitText(`╭─ ${displayTitle} `, headRoom, true);
@@ -678,6 +679,7 @@ export default function mountWebSnippets(amadeus) {
       const topFrameW = Math.min(boxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headLbl) + minRule + btnsTotalW));
       const ruleW = Math.max(1, topFrameW - textWidth(headLbl) - btnsTotalW);
       const headAreaW = Math.max(1, topFrameW - btnsTotalW);
+      const tailW = btnsTotalW ? Math.min(SHORT_BUBBLE_BTN_TAIL, Math.max(0, boxW - (headAreaW + btnsTotalW))) : 0;
       const botFrameW = Math.max(2, Math.min(boxW, SHORT_BUBBLE_FRAME_W));
 
       emitOuterRail(`${blockKey}-rt`, y);
@@ -706,6 +708,18 @@ export default function mountWebSnippets(amadeus) {
           onActivate: btn.onActivate,
         });
         bx += textWidth(btn.text) + 1;
+      }
+      if (tailW > 0) {
+        items.push({
+          id: `${blockKey}-tl`,
+          type: 'text',
+          frameChrome: true,
+          x: bodyX + headAreaW + btnsTotalW,
+          y,
+          width: tailW,
+          text: '─'.repeat(tailW),
+          color: p.dim,
+        });
       }
       y++;
 
