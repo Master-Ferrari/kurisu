@@ -33,6 +33,7 @@ export function createSnapshotsPane({
   let owner = null;
   let itemsList = [];
   let busy = false;
+  let updatingId = '';
   let error = '';
   let confirmId = '';
 
@@ -55,6 +56,34 @@ export function createSnapshotsPane({
       showNotice(error);
     } finally {
       busy = false;
+      draw();
+    }
+  }
+
+  async function update(snap) {
+    if (busy || !snap?.id) return;
+    busy = true;
+    updatingId = snap.id;
+    confirmId = '';
+    error = '';
+    draw();
+    try {
+      const res = await api('/app/api/snapshots/update', {
+        method: 'POST',
+        body: JSON.stringify({ id: snap.id }),
+      });
+      const updated = res?.snapshot;
+      if (updated) {
+        itemsList = [updated, ...itemsList.filter((item) => item.id !== snap.id)];
+      }
+      showNotice('снапшот обновлён');
+      refreshSessions?.().catch(() => {});
+    } catch (err) {
+      error = err?.message || 'не удалось обновить снапшот';
+      showNotice(error);
+    } finally {
+      busy = false;
+      updatingId = '';
       draw();
     }
   }
@@ -180,6 +209,7 @@ export function createSnapshotsPane({
           button(`copy-${snap.id}`, 'копировать', async () => {
             showNotice((await copyTextToClipboard(snap.url)) ? 'ссылка скопирована' : 'не удалось скопировать');
           });
+          button(`upd-${snap.id}`, updatingId === snap.id ? 'обновление…' : 'обновить', () => update(snap));
           if (snap.sessionKey && sessionKeys.has(snap.sessionKey) && selectSession) {
             button(`chat-${snap.id}`, 'к чату', () => selectSession(snap.sessionKey));
           }
@@ -253,6 +283,7 @@ export function buildChatSnapshotsModalOverlay(ctx) {
     showNotice,
     copyTextToClipboard,
     createChatSnapshot,
+    updateChatSnapshot,
     revokeChatSnapshot,
     openSnapshotsView,
   } = ctx;
@@ -355,6 +386,9 @@ export function buildChatSnapshotsModalOverlay(ctx) {
         sBtn(`copy-${snap.id}`, 'копировать', async () => {
           showNotice((await copyTextToClipboard(snap.url)) ? 'ссылка скопирована' : 'не удалось скопировать');
         });
+        sBtn(`upd-${snap.id}`, m.updatingId === snap.id ? 'обновление…' : 'обновить', () =>
+          updateChatSnapshot?.(snap.id, m.sessionKey)
+        );
         sBtn(`rev-${snap.id}`, 'отозвать', () => {
           m.confirmId = snap.id;
           draw();

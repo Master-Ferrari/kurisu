@@ -162,6 +162,7 @@ export function createAmadeusClient(options = {}) {
     snapshots: {
       list: (sessionKey) => request(`/app/api/snapshots${qs({ sessionKey })}`),
       create: (payload) => post("/app/api/snapshots", payload),
+      update: (id) => post("/app/api/snapshots/update", { id }),
       revoke: (id) => post("/app/api/snapshots/revoke", { id }),
     },
 

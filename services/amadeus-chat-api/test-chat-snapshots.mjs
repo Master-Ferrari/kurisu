@@ -232,13 +232,70 @@ test("chat snapshots: create multiple, sanitize media/execs/diffs, serve public,
   assert.equal(svgRes.status, 200);
   assert.match(svgRes.headers["content-disposition"], /^attachment;/);
 
-  // Another user cannot revoke OWNER_A's snapshot
+  // Another user cannot update or revoke OWNER_A's snapshot
+  const badUpdate = await httpRequest(port, "/app/api/snapshots/update", {
+    method: "POST",
+    headers: authB,
+    body: { id: c1.json.snapshot.id },
+  });
+  assert.equal(badUpdate.status, 404);
+
   const badRevoke = await httpRequest(port, "/app/api/snapshots/revoke", {
     method: "POST",
     headers: authB,
     body: { id: c1.json.snapshot.id },
   });
   assert.equal(badRevoke.status, 404);
+
+  // Append new message + file + rename chat, then update snapshot #1 in-place
+  const extraImgPath = path.join(ownerADir, "extra.png");
+  fs.writeFileSync(extraImgPath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 9, 8, 7, 6]));
+  srv.db.patchSession(sess.key, OWNER_A, { title: "обновлённый рефакторинг" });
+  srv.db.appendMessage({
+    sessionKey: sess.key,
+    owner: OWNER_A,
+    role: "user",
+    text: "добавил ещё один шаг после снапшота",
+    files: [{ absPath: extraImgPath, name: "extra.png", mime: "image/png" }],
+  });
+  const beforeCreatedAt = c1.json.snapshot.createdAt;
+  await new Promise((r) => setTimeout(r, 10));
+
+  const upd1 = await httpRequest(port, "/app/api/snapshots/update", {
+    method: "POST",
+    headers: authA,
+    body: { id: c1.json.snapshot.id },
+  });
+  assert.equal(upd1.status, 200);
+  assert.equal(upd1.json.ok, true);
+  assert.equal(upd1.json.snapshot.id, c1.json.snapshot.id);
+  assert.equal(upd1.json.snapshot.url, c1.json.snapshot.url);
+  assert.equal(upd1.json.snapshot.title, "обновлённый рефакторинг");
+  assert.equal(upd1.json.snapshot.messageCount, 3);
+  assert.ok(upd1.json.snapshot.createdAt >= beforeCreatedAt);
+
+  // Snapshot count did not increase
+  const sessListAfterUpd = await httpRequest(port, "/app/api/sessions", { headers: authA });
+  assert.equal(sessListAfterUpd.json.sessions.find((s) => s.key === sess.key).snapshotCount, 2);
+
+  // Updated public data has new message, preserves old media fileId, adds new media
+  const dataAfterUpd = await httpRequest(port, `/snapshots/${c1.json.snapshot.id}/data`);
+  assert.equal(dataAfterUpd.status, 200);
+  const snapUpd = dataAfterUpd.json.snapshot;
+  assert.equal(snapUpd.title, "обновлённый рефакторинг");
+  assert.equal(snapUpd.messageCount, 3);
+  assert.equal(snapUpd.messages[2].text, "добавил ещё один шаг после снапшота");
+  assert.equal(snapUpd.messages[0].files[0].url, pngFile.url);
+  assert.equal((await httpRequest(port, pngFile.url)).status, 200);
+  assert.equal((await httpRequest(port, snapUpd.messages[2].files[0].url)).status, 200);
+
+  // Non-existent snapshot update returns 404
+  const missingUpd = await httpRequest(port, "/app/api/snapshots/update", {
+    method: "POST",
+    headers: authA,
+    body: { id: "0000000000000000" },
+  });
+  assert.equal(missingUpd.status, 404);
 
   // OWNER_A revokes snapshot #1 -> HTML, data, media immediately 404
   const okRevoke = await httpRequest(port, "/app/api/snapshots/revoke", {
@@ -376,6 +433,7 @@ test("delete-chat snapshot warning text and snapshots pane/modal revoke confirma
   const modalsSrc = fs.readFileSync(new URL("./public/modules/modals.js", import.meta.url), "utf8");
   assert.match(modalsSrc, /formatDeleteSnapshotsWarning\(snapCount\)/);
 
+  const updatedCalls = [];
   const mkCtx = (modal, sessions = []) => ({
     state: { cols: 80, rows: 30, modal, sessions, models: [], me: {} },
     draw() {},
@@ -383,19 +441,27 @@ test("delete-chat snapshot warning text and snapshots pane/modal revoke confirma
     showNotice() {},
     copyTextToClipboard: async () => true,
     createChatSnapshot: async () => {},
+    updateChatSnapshot: async (id, sk) => {
+      updatedCalls.push({ id, sk });
+    },
     revokeChatSnapshot: async () => {},
     openSnapshotsView() {},
   });
 
-  // Snapshots pane confirm-before-revoke flow
+  // Snapshots pane one-click update + confirm-before-revoke flow
   const calls = [];
   const snap = {
     id: "abcd1234efgh5678",
     sessionKey: "s1",
     title: "мой чат",
     messageCount: 5,
-    createdAt: Date.now(),
+    createdAt: Date.now() - 60_000,
     url: "https://amadeus.master-ferrari.com/snapshots/abcd1234efgh5678",
+  };
+  const updatedSnap = {
+    ...snap,
+    messageCount: 9,
+    createdAt: Date.now(),
   };
   const pane = createSnapshotsPane({
     getOwner: () => "1",
@@ -407,18 +473,25 @@ test("delete-chat snapshot warning text and snapshots pane/modal revoke confirma
     api: async (url, opts) => {
       calls.push({ url, opts });
       if (url === "/app/api/snapshots") return { ok: true, snapshots: [snap] };
+      if (url === "/app/api/snapshots/update") return { ok: true, snapshot: updatedSnap };
       return { ok: true, deleted: true };
     },
   });
   await pane.refresh();
   const scrollItems = () => pane.build(60, 24, 2, 2).find((i) => i.id === "sn-list").items;
-  scrollItems().find((i) => i.text === "[отозвать]").onActivate();
-  assert.equal(calls.length, 1);
-  await scrollItems().find((i) => i.text === "[подтвердить]").onActivate();
+  // One-click update works without confirmation and updates message count in list
+  await scrollItems().find((i) => i.text === "[обновить]").onActivate();
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].url, "/app/api/snapshots/revoke");
+  assert.equal(calls[1].url, "/app/api/snapshots/update");
+  assert.ok(scrollItems().some((i) => String(i.text || "").includes("сообщений: 9")));
 
-  // Chat snapshots modal renders create + items
+  scrollItems().find((i) => i.text === "[отозвать]").onActivate();
+  assert.equal(calls.length, 2);
+  await scrollItems().find((i) => i.text === "[подтвердить]").onActivate();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].url, "/app/api/snapshots/revoke");
+
+  // Chat snapshots modal renders create + update (one-click) + revoke
   const modalCtx = mkCtx({
     kind: "chat-snapshots",
     sessionKey: "s1",
@@ -426,11 +499,17 @@ test("delete-chat snapshot warning text and snapshots pane/modal revoke confirma
     loading: false,
     busy: false,
     creating: false,
+    updatingId: "",
     items: [snap],
     confirmId: "",
     error: "",
   });
   const mOv = buildChatSnapshotsModalOverlay(modalCtx);
   assert.ok(mOv.items.find((i) => i.id === "csm-create" && i.text === "[создать снапшот]"));
-  assert.ok(mOv.items.find((i) => i.id === "csm-scroll").items.some((i) => i.text === "[отозвать]"));
+  const modalScrollItems = mOv.items.find((i) => i.id === "csm-scroll").items;
+  assert.ok(modalScrollItems.some((i) => i.text === "[отозвать]"));
+  const modalUpdateBtn = modalScrollItems.find((i) => i.text === "[обновить]");
+  assert.ok(modalUpdateBtn);
+  await modalUpdateBtn.onActivate();
+  assert.deepEqual(updatedCalls, [{ id: snap.id, sk: "s1" }]);
 });

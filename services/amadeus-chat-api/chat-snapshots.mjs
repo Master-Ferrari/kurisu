@@ -291,20 +291,7 @@ export function createChatSnapshots({
     return rows.map(describe);
   }
 
-  function create(owner, sessionKey, { agentId = "main" } = {}) {
-    const ownerStr = String(owner || "");
-    const sk = String(sessionKey || "").trim();
-    if (!sk) fail(400, "не указан диалог");
-    const sess = db.getSession(sk, ownerStr);
-    if (!sess) fail(404, "диалог не найден");
-
-    const countRow = rawDb
-      .prepare("SELECT COUNT(*) AS n FROM chat_snapshots WHERE owner = ?")
-      .get(ownerStr);
-    if (Number(countRow?.n || 0) >= maxPerOwner) {
-      fail(409, `достигнут лимит в ${maxPerOwner} снапшотов`);
-    }
-
+  function buildSnapshotData(ownerStr, sess, id, { agentId = "main", existingMediaByRealPath = null } = {}) {
     const resolveFile = (absPath, opts) =>
       mediaStore?.registerFile ? mediaStore.registerFile(ownerStr, agentId, absPath, opts) : null;
     const rawMessages = db.listMessages(sess.key, {
@@ -315,18 +302,8 @@ export function createChatSnapshots({
     const visible = rawMessages.filter((m) => m && m.kind !== "context" && m.status !== "streaming");
     if (!visible.length) fail(400, "в диалоге пока нет сообщений");
 
-    let id = "";
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const candidate = generateSnapshotId();
-      const exists = rawDb.prepare("SELECT 1 FROM chat_snapshots WHERE id = ?").get(candidate);
-      if (!exists) {
-        id = candidate;
-        break;
-      }
-    }
-    if (!id) fail(500, "не удалось создать идентификатор снапшота");
-
     const mediaByRealPath = new Map();
+    const usedFileIds = new Set();
     const mediaRows = [];
     let msgNum = 0;
 
@@ -378,7 +355,16 @@ export function createChatSnapshots({
           if (!entry || !entry.realPath || isBlockedSecretPath(entry.realPath)) continue;
           let rec = mediaByRealPath.get(entry.realPath);
           if (!rec) {
-            const fileId = crypto.randomBytes(6).toString("hex");
+            let fileId = "";
+            const reused = existingMediaByRealPath?.get(entry.realPath);
+            if (reused && FILE_ID_RE.test(reused) && !usedFileIds.has(reused)) {
+              fileId = reused;
+            } else {
+              do {
+                fileId = crypto.randomBytes(6).toString("hex");
+              } while (usedFileIds.has(fileId));
+            }
+            usedFileIds.add(fileId);
             rec = {
               fileId,
               realPath: entry.realPath,
@@ -436,6 +422,37 @@ export function createChatSnapshots({
       messages: sanitizedMessages,
     };
     const payloadJson = JSON.stringify(payload);
+    return { cleanTitle, payload, payloadJson, mediaRows, createdAt };
+  }
+
+  function create(owner, sessionKey, { agentId = "main" } = {}) {
+    const ownerStr = String(owner || "");
+    const sk = String(sessionKey || "").trim();
+    if (!sk) fail(400, "не указан диалог");
+    const sess = db.getSession(sk, ownerStr);
+    if (!sess) fail(404, "диалог не найден");
+
+    const countRow = rawDb
+      .prepare("SELECT COUNT(*) AS n FROM chat_snapshots WHERE owner = ?")
+      .get(ownerStr);
+    if (Number(countRow?.n || 0) >= maxPerOwner) {
+      fail(409, `достигнут лимит в ${maxPerOwner} снапшотов`);
+    }
+
+    let id = "";
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const candidate = generateSnapshotId();
+      const exists = rawDb.prepare("SELECT 1 FROM chat_snapshots WHERE id = ?").get(candidate);
+      if (!exists) {
+        id = candidate;
+        break;
+      }
+    }
+    if (!id) fail(500, "не удалось создать идентификатор снапшота");
+
+    const { cleanTitle, payload, payloadJson, mediaRows, createdAt } = buildSnapshotData(ownerStr, sess, id, {
+      agentId,
+    });
 
     rawDb.exec("BEGIN IMMEDIATE");
     try {
@@ -477,6 +494,76 @@ export function createChatSnapshots({
          FROM chat_snapshots WHERE id = ?`
       )
       .get(id);
+    return { ok: true, snapshot: describe(row) };
+  }
+
+  function update(owner, id, { agentId = "main" } = {}) {
+    const ownerStr = String(owner || "");
+    const cleanId = String(id || "").trim();
+    if (!isValidSnapshotId(cleanId)) fail(404, "снапшот не найден");
+    const existing = rawDb
+      .prepare("SELECT id, session_key FROM chat_snapshots WHERE id = ? AND owner = ?")
+      .get(cleanId, ownerStr);
+    if (!existing) fail(404, "снапшот не найден");
+    const sess = db.getSession(existing.session_key, ownerStr);
+    if (!sess) fail(404, "диалог не найден");
+
+    const prevMediaRows = rawDb
+      .prepare("SELECT file_id, real_path FROM chat_snapshot_media WHERE snapshot_id = ?")
+      .all(cleanId);
+    const existingMediaByRealPath = new Map();
+    for (const r of prevMediaRows) {
+      if (r.real_path && r.file_id && !existingMediaByRealPath.has(r.real_path)) {
+        existingMediaByRealPath.set(r.real_path, r.file_id);
+      }
+    }
+
+    const { cleanTitle, payload, payloadJson, mediaRows, createdAt } = buildSnapshotData(ownerStr, sess, cleanId, {
+      agentId,
+      existingMediaByRealPath,
+    });
+
+    rawDb.exec("BEGIN IMMEDIATE");
+    try {
+      const info = rawDb
+        .prepare(
+          `UPDATE chat_snapshots
+           SET title = ?, model = ?, engine = ?, message_count = ?, payload_json = ?, created_at = ?
+           WHERE id = ? AND owner = ?`
+        )
+        .run(
+          cleanTitle,
+          payload.model,
+          payload.engine,
+          payload.messageCount,
+          payloadJson,
+          createdAt,
+          cleanId,
+          ownerStr
+        );
+      if (!info?.changes) fail(404, "снапшот не найден");
+      rawDb.prepare("DELETE FROM chat_snapshot_media WHERE snapshot_id = ?").run(cleanId);
+      if (mediaRows.length) {
+        const insMedia = rawDb.prepare(
+          `INSERT INTO chat_snapshot_media (snapshot_id, file_id, real_path, name, mime, kind, size)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const rec of mediaRows) {
+          insMedia.run(cleanId, rec.fileId, rec.realPath, rec.name, rec.mime, rec.kind, rec.size);
+        }
+      }
+      rawDb.exec("COMMIT");
+    } catch (err) {
+      rawDb.exec("ROLLBACK");
+      throw err;
+    }
+
+    const row = rawDb
+      .prepare(
+        `SELECT id, session_key, title, model, engine, message_count, created_at
+         FROM chat_snapshots WHERE id = ?`
+      )
+      .get(cleanId);
     return { ok: true, snapshot: describe(row) };
   }
 
@@ -571,6 +658,16 @@ export function createChatSnapshots({
     if (req.method === "POST" && pathname === "/app/api/snapshots") {
       const body = await readJsonBody(req);
       const result = create(owner, body?.sessionKey, { agentId });
+      eventBus?.broadcast(owner, "sessions", {
+        action: "snapshots",
+        sessionKey: result.snapshot.sessionKey,
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
+    if (req.method === "POST" && pathname === "/app/api/snapshots/update") {
+      const body = await readJsonBody(req);
+      const result = update(owner, body?.id, { agentId });
       eventBus?.broadcast(owner, "sessions", {
         action: "snapshots",
         sessionKey: result.snapshot.sessionKey,
@@ -751,6 +848,7 @@ export function createChatSnapshots({
 
   return {
     create,
+    update,
     list,
     revoke,
     getPublic,

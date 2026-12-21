@@ -3505,6 +3505,7 @@ function getUiCtx(pane = state) {
     openChatSnapshotsModal,
     openSnapshotsView,
     createChatSnapshot,
+    updateChatSnapshot,
     revokeChatSnapshot,
     copyPluginPrompt,
     copyTextToClipboard,
@@ -8900,6 +8901,7 @@ async function openChatSnapshotsModal(session) {
     title: s.title || 'диалог',
     loading: true,
     creating: false,
+    updatingId: '',
     busy: false,
     items: [],
     confirmId: '',
@@ -8958,6 +8960,41 @@ async function createChatSnapshot(sessionKey) {
     if (modal && state.modal === modal) {
       modal.creating = false;
       modal.busy = false;
+      draw();
+    }
+  }
+}
+
+async function updateChatSnapshot(id, sessionKey = '') {
+  if (!id) return;
+  const modal = state.modal?.kind === 'chat-snapshots' ? state.modal : null;
+  if (modal) {
+    modal.busy = true;
+    modal.updatingId = id;
+    modal.confirmId = '';
+    modal.error = '';
+    draw();
+  }
+  try {
+    const res = await api('/app/api/snapshots/update', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    });
+    const updated = res?.snapshot;
+    if (updated && modal && state.modal === modal) {
+      modal.items = [updated, ...(modal.items || []).filter((x) => x.id !== id)];
+      updateSessionSnapshotCount(sessionKey || modal.sessionKey, modal.items.length);
+    }
+    showNotice('снапшот обновлён');
+    if (state.rightView === 'snapshots') snapshotsPane.refresh().catch(() => {});
+  } catch (err) {
+    const msg = err?.message || 'не удалось обновить снапшот';
+    if (modal && state.modal === modal) modal.error = msg;
+    showNotice(msg);
+  } finally {
+    if (modal && state.modal === modal) {
+      modal.busy = false;
+      modal.updatingId = '';
       draw();
     }
   }
