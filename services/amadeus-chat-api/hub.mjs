@@ -1,15 +1,33 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, createPublicKey, verify } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { WEB_VERSION } from "./public/sdk/version.js";
+import { DESKTOP_LATEST_VERSION } from "./public/modules/desktop-release.js";
 import { CORE_VERSION } from "./core-version.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const LOCAL_WEB_VERSION_PATH = path.join(__dirname, "public/sdk/version.js");
+const LOCAL_DESKTOP_RELEASE_PATH = path.join(__dirname, "public/modules/desktop-release.js");
 
 const official = "https://amadeus-hub.master-ferrari.com";
 const officialKey = "MCowBQYDK2VwAyEAWm8HgT+HqfSCMC9y7erIcVupYtljtppI37zRsf4ay4w=";
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const validHash = hash => /^[a-f0-9]{64}$/.test(hash);
 const fail = message => { throw Object.assign(Error(message), { status: 400 }); };
+
+export function compareDesktopVersion(a, b) {
+  const pa = String(a || "").trim().replace(/^v/i, "").split(".").map(n => Number.parseInt(n, 10) || 0);
+  const pb = String(b || "").trim().replace(/^v/i, "").split(".").map(n => Number.parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da !== db) return da - db;
+  }
+  return 0;
+}
 
 export function checkIndex({ manifest, signature }, key, floor = 0) {
   const pub = createPublicKey({ key: Buffer.from(key, "base64"), type: "spki", format: "der" });
@@ -82,6 +100,39 @@ export function createHub(dir, transport = fetch, opts = {}) {
       catch (e) { error = e.message; }
     }
   }
+  let cachedLocalWeb = { mtimeMs: -1, version: WEB_VERSION };
+  let cachedLocalDesktop = { mtimeMs: -1, version: DESKTOP_LATEST_VERSION };
+  function readLocalWebVersion() {
+    if (opts.localWebVersion !== undefined) return opts.localWebVersion;
+    try {
+      const st = fs.statSync(LOCAL_WEB_VERSION_PATH);
+      if (st.mtimeMs === cachedLocalWeb.mtimeMs) return cachedLocalWeb.version;
+      const text = fs.readFileSync(LOCAL_WEB_VERSION_PATH, "utf8");
+      const m = /WEB_VERSION\s*=\s*(\d+)/.exec(text);
+      const ver = m ? Number(m[1]) : WEB_VERSION;
+      cachedLocalWeb = { mtimeMs: st.mtimeMs, version: ver };
+      return ver;
+    } catch {
+      return WEB_VERSION;
+    }
+  }
+  function readLocalDesktopVersion() {
+    if (opts.localDesktopVersion !== undefined) return opts.localDesktopVersion;
+    try {
+      const st = fs.statSync(LOCAL_DESKTOP_RELEASE_PATH);
+      if (st.mtimeMs === cachedLocalDesktop.mtimeMs) return cachedLocalDesktop.version;
+      const text = fs.readFileSync(LOCAL_DESKTOP_RELEASE_PATH, "utf8");
+      const m = /DESKTOP_LATEST_VERSION\s*=\s*["']([^"']+)["']/.exec(text);
+      const ver = m ? m[1].trim() : DESKTOP_LATEST_VERSION;
+      cachedLocalDesktop = { mtimeMs: st.mtimeMs, version: ver };
+      return ver;
+    } catch {
+      return DESKTOP_LATEST_VERSION;
+    }
+  }
+  function isHubDesktopStale() {
+    return Boolean(index?.desktop && compareDesktopVersion(index.desktop, readLocalDesktopVersion()) < 0);
+  }
   const enabled = () => Boolean(dir && key && config.enabled);
   async function get(name, limit, signal) {
     // Only the operator can configure an internal mirror. Signatures remain mandatory.
@@ -135,7 +186,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
     const raw = await get("index.json", 1024 * 1024, signal);
     const next = checkIndex(JSON.parse(raw), key, index?.sequence);
     const web = next.web;
-    if (config.web && web.version > WEB_VERSION && web.version >= (index?.web.version || 0)) {
+    if (config.web && web.version > readLocalWebVersion() && web.version >= (index?.web.version || 0)) {
       const dest = file("web-" + web.sha256);
       if (!validHash(web.sha256)) fail("invalid web digest");
       if (!fs.existsSync(dest)) {
@@ -203,7 +254,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
     start();
   }
   function webRoot() {
-    if (!enabled() || !config.web || !index || index.web.version <= WEB_VERSION) return null;
+    if (!enabled() || !config.web || !index || index.web.version <= readLocalWebVersion()) return null;
     const dest = file("web-" + index.web.sha256);
     return fs.existsSync(dest) ? dest : null;
   }
@@ -213,7 +264,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
   async function artifact(name) {
     if (!enabled() || !index) return null;
     const spec = validHash(name) ? catalog().find(p => p.sha256 === name) :
-      config.native && Object.hasOwn(index.native, name) && index.native[name];
+      config.native && !isHubDesktopStale() && Object.hasOwn(index.native, name) && index.native[name];
     return spec ? blob(spec, controller.signal) : null;
   }
   function coreStatus() {
@@ -293,7 +344,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
       core: config.core && index.core ? index.core.version : null,
       desktop: config.native ? index.desktop : null, changelog: index.changelog } : null,
     status: () => ({ ...config, ready: Boolean(dir && key), error, sequence: index?.sequence, coreUpdate: coreStatus() }),
-    desktop: () => enabled() && config.native && index?.desktop || null,
+    desktop: () => enabled() && config.native && !isHubDesktopStale() && index?.desktop || null,
   };
 }
 

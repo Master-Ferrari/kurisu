@@ -122,3 +122,60 @@ test("hub detects core updates, notifies once, and stages signed core bundle", a
   assert.equal(state.next, 2);
   assert.equal(state.notifiedVersion, 2);
 });
+
+test("hub does not override newer local desktop release or native installer with stale hub manifest", async t => {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-desktop-stale-"));
+  const old = process.env.AMADEUS_HUB_KEY;
+  process.env.AMADEUS_HUB_KEY = key;
+  t.after(() => {
+    if (old) process.env.AMADEUS_HUB_KEY = old;
+    else delete process.env.AMADEUS_HUB_KEY;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const exeBytes = Buffer.from("MZ-old-installer");
+  const pkgBytes = Buffer.from("plugin-bundle");
+  const spec = data => ({ size: data.length, sha256: createHash("sha256").update(data).digest("hex") });
+  const web = gzipSync(JSON.stringify({
+    "app.js": "eA==", "index.html": "eA==",
+    "sdk/version.js": Buffer.from("export const WEB_VERSION = 511;").toString("base64"),
+  }));
+  const pkgSpec = spec(pkgBytes);
+  const manifest = {
+    schema: 1,
+    sequence: 100,
+    desktop: "3.10.8",
+    native: { "KurisuConnect.exe": spec(exeBytes) },
+    packages: [{ kind: "plugin", id: "demo", version: "1", ...pkgSpec }],
+    web: { version: 511, minCoreProtocol: 1, ...spec(web) },
+  };
+  const signed = () => ({ manifest, signature: sign(null, Buffer.from(JSON.stringify(manifest)), privateKey).toString("base64") });
+  const transport = async url => new Response(
+    url.endsWith("index.json") ? JSON.stringify(signed()) :
+      url.endsWith(pkgSpec.sha256) ? pkgBytes :
+      url.endsWith(manifest.native["KurisuConnect.exe"].sha256) ? exeBytes : web
+  );
+
+  // Local desktop 3.11.8 is newer than Hub 3.10.8 -> Hub must not downgrade version or native installer.
+  const staleHub = createHub(dir, transport, { localDesktopVersion: "3.11.8", localWebVersion: 514 });
+  t.after(() => staleHub.stop());
+  staleHub.configure({ enabled: true, url: "https://test.example", web: true, native: true, catalog: true });
+  while (!staleHub.status().sequence && !staleHub.status().error) await new Promise(r => setTimeout(r, 5));
+  assert.equal(staleHub.status().error, "");
+  assert.equal(staleHub.webRoot(), null);
+  assert.equal(staleHub.desktop(), null);
+  assert.equal(await staleHub.artifact("KurisuConnect.exe"), null);
+  // Catalog packages by sha256 remain available even when desktop manifest is behind local.
+  assert.deepEqual(fs.readFileSync(await staleHub.artifact(pkgSpec.sha256)), pkgBytes);
+
+  // When local desktop matches or is older than Hub 3.10.8 -> Hub serves desktop version and installer.
+  const equalDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-desktop-eq-"));
+  t.after(() => fs.rmSync(equalDir, { recursive: true, force: true }));
+  const currentHub = createHub(equalDir, transport, { localDesktopVersion: "3.10.8", localWebVersion: 511 });
+  t.after(() => currentHub.stop());
+  currentHub.configure({ enabled: true, url: "https://test.example", web: true, native: true, catalog: true });
+  while (!currentHub.status().sequence && !currentHub.status().error) await new Promise(r => setTimeout(r, 5));
+  assert.equal(currentHub.desktop(), "3.10.8");
+  assert.deepEqual(fs.readFileSync(await currentHub.artifact("KurisuConnect.exe")), exeBytes);
+});
