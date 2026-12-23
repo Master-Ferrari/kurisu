@@ -8,6 +8,7 @@ import {
   parseExternalAppUrl,
 } from './web-links.js';
 import { resolveArtifactMediaFile, resolveArtifactTextFile } from './media-viewer.js';
+import { highlightQuoteInMessageItems, parseQuoteLabel } from './message-quotes.js';
 import { buildMessageSelectionRegion, fitButtonText, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatCountdownCompact, formatElapsed, formatShortTime, formatTokensShort, resolveMessageBubbleBodyWidth, resolveMessageTrackLayout } from './formatters.js';
@@ -629,8 +630,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
       }
       return;
     }
-    if (/^amadeus:\/\/(?:chat|legacy)\//i.test(url)) {
-      openChatRef(url);
+    if (/^amadeus:\/\/(?:chat|legacy|self)\//i.test(url)) {
+      openChatRef(url, label);
     } else if (/^conversation:\/\//i.test(url)) {
       const convId = url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim();
       openConversationLink?.(convId, label || 'разговор');
@@ -750,13 +751,15 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const foldKey = m.role === 'assistant' && foldAnchor
       ? JSON.stringify([state.activeKey, 'reply', foldAnchor])
       : bodyKey;
-    const expanded = state.messageBodyExpansion?.get(foldKey) ?? (idx === latestReply);
+    const highlightQuote = isHighlighted && hl?.quote ? String(hl.quote) : '';
+    const expanded = highlightQuote ? true : (state.messageBodyExpansion?.get(foldKey) ?? (idx === latestReply));
     const copiedThis = state.copiedCodeKey && state.copiedCodeKey.startsWith(`m${idx}-`) ? state.copiedCodeKey : '';
     const canCacheWhole =
       !isCompaction && !isWait &&
       !isQueued &&
       !m.streaming &&
       !rawSearchQ &&
+      !highlightQuote &&
       player?.key !== speechKey;
 
     let wholeCacheKey = '';
@@ -800,7 +803,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const msgStartItem = items.length;
     let msgHasDynamicBlock = false;
     const trimmedMsgText = String(m.text || '').trim();
-    rowMap.push({ idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: trimmedMsgText, y });
+    const rowMapEntry = { idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: trimmedMsgText, y, quoteRow: -1 };
+    rowMap.push(rowMapEntry);
     if (isWait) {
       const w = m.wait;
       const railColor = PALETTE.dim;
@@ -1231,6 +1235,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         !m.streaming &&
         !isQueued &&
         !rawSearchQ &&
+        !highlightQuote &&
         !hasDynamicBlock;
       if (canCacheLayout) {
         let variants = messageLayoutCache.get(m);
@@ -1264,7 +1269,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
             messageFiles: m.files || null,
           });
           const measuredW = alignRight ? measureRenderedItemsWidth(rendered.items) : 0;
-          const chatLinks = cachedLinks.filter(link => /^amadeus:\/\/(?:chat|legacy)\//i.test(link.url));
+          const chatLinks = cachedLinks.filter(link => !parseQuoteLabel(link.label) && /^amadeus:\/\/(?:chat|legacy|self)\//i.test(link.url));
           cached = { rawText: displayRawText, items: rendered.items, height: rendered.endY, links: cachedLinks, chatLinks, measuredW };
           if (variants.size >= MAX_VARIANTS_PER_MSG) {
             const oldestKey = variants.keys().next().value;
@@ -1325,6 +1330,17 @@ export function buildMessageItems(ctx, innerW, viewH) {
         }
         y = rendered.endY;
       }
+    }
+
+    if (highlightQuote) {
+      const qRes = highlightQuoteInMessageItems(
+        items,
+        firstBodyItem,
+        items.length,
+        highlightQuote,
+        PALETTE.selectionBg || PALETTE.activeBg || PALETTE.amber
+      );
+      if (qRes.matched) rowMapEntry.quoteRow = qRes.firstRow;
     }
 
     // Only the Markdown body folds. Attachments, tools and actions keep their own layout.
@@ -1630,6 +1646,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
         footerEndY: y + 1,
         alignRight,
         railX: alignRight ? rightRailX : 1,
+        msgIdx: idx,
+        msgNum,
+        entryId: m.entryId || '',
         measure: textWidth,
       })
     );
@@ -1645,7 +1664,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         const oldestKey = wholeVariants.keys().next().value;
         wholeVariants.delete(oldestKey);
       }
-      const chatLinks = mdLinks.filter((link) => /^amadeus:\/\/(?:chat|legacy)\//i.test(link.url));
+      const chatLinks = mdLinks.filter((link) => !parseQuoteLabel(link.label) && /^amadeus:\/\/(?:chat|legacy|self)\//i.test(link.url));
       wholeVariants.set(wholeCacheKey, {
         text: m.text,
         trimmedText: trimmedMsgText,

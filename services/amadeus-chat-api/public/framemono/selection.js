@@ -18,6 +18,9 @@ export function buildMessageSelectionRegion({
   footerEndY,
   alignRight = false,
   railX = 1,
+  msgIdx = -1,
+  msgNum = 0,
+  entryId = '',
   measure = (s) => [...String(s ?? '')].length,
 }) {
   const rowBounds = new Map();
@@ -88,6 +91,9 @@ export function buildMessageSelectionRegion({
     footerEndY,
     alignRight: Boolean(alignRight),
     railX,
+    msgIdx,
+    msgNum,
+    entryId,
     rows,
     frameRows: [...frameRows].sort((a, b) => a - b),
   };

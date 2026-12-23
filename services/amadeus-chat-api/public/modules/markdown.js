@@ -7,6 +7,7 @@ import {
   parseExternalAppUrl,
 } from './web-links.js';
 import { formatAttachmentName } from './composer-attachments.js';
+import { formatQuoteButtonText, parseQuoteLabel } from './message-quotes.js';
 import { fitText, textWidth, wrapWords } from '../framemono/index.js';
 import { PALETTE } from './constants.js';
 import {
@@ -110,7 +111,7 @@ const PARSE_BLOCKS_CACHE = new Map();
 const PARSE_BLOCKS_CACHE_MAX = 500;
 const PLAIN_INLINE_MD_RE =
   /[\\*_`~[$]|:\/\/|\b(?:localhost(?:[:/]|$)|www\.|(?:mailto|tel|magnet|spotify|ms-settings):)|\b\d{1,3}(?:\.\d{1,3}){3}:\d+/i;
-const CHAT_REF_RE = /^amadeus:\/\/(chat|legacy)\/([a-z0-9_-]+)(?:\/([1-9]\d*))?$/i;
+const CHAT_REF_RE = /^amadeus:\/\/(chat|legacy|self)\/([a-z0-9_-]+)(?:\/([1-9]\d*))?$/i;
 const SPECIAL_SCHEME_RE =
   /^(?:mailto:[^\s<>"'`@]+@[^\s<>"'`]+|tel:\+?[0-9][0-9().-]{2,}|magnet:\?[^\s<>"'`]+|spotify:[a-z]+:[a-z0-9]+|ms-settings:[a-z0-9_-]+)/i;
 
@@ -131,7 +132,8 @@ export function parseChatRefUri(url) {
 export function chatRefLabel(url) {
   const parsed = parseChatRefUri(url);
   if (!parsed) return null;
-  const title = mdUiHandlers.getChatTitle?.(parsed.chatRef)?.trim() || 'диалог';
+  const fallback = parsed.kind === 'self' ? 'самочат' : 'диалог';
+  const title = mdUiHandlers.getChatTitle?.(parsed.chatRef)?.trim() || fallback;
   return parsed.msgNum ? `(${title} #${parsed.msgNum})` : `(${title})`;
 }
 
@@ -189,6 +191,24 @@ function isValidIpv4Port(s) {
   }
   const port = Number(m[5]);
   return port >= 1 && port <= 65535;
+}
+
+function findClosingLinkBracket(s, startIdx) {
+  let depth = 0;
+  for (let k = startIdx; k < s.length; k++) {
+    const ch = s[k];
+    if (ch === '\n') return -1;
+    if (ch === '\\' && k + 1 < s.length) {
+      k++;
+      continue;
+    }
+    if (ch === '[') depth++;
+    else if (ch === ']') {
+      if (depth === 0) return k;
+      depth--;
+    }
+  }
+  return -1;
 }
 
 function findClosingLinkParen(s, openIdx) {
@@ -297,7 +317,7 @@ function matchBareLink(s, i) {
   // Fast check for scheme://
   const protoEnd = rest.indexOf('://');
   if (protoEnd >= 2 && protoEnd <= 32) {
-    const mChat = rest.match(/^amadeus:\/\/(?:chat|legacy)\/[a-z0-9_-]+(?:\/[1-9]\d*)?/i);
+    const mChat = rest.match(/^amadeus:\/\/(?:chat|legacy|self)\/[a-z0-9_-]+(?:\/[1-9]\d*)?/i);
     if (mChat) {
       return { raw: mChat[0], url: mChat[0], label: mChat[0] };
     }
@@ -433,14 +453,18 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
   const pushLink = (url, label, style = baseStyle) => {
     flush();
     const chatLabel = chatRefLabel(url);
+    const quoteText = chatLabel !== null ? parseQuoteLabel(label) : null;
     const isWeb = /^https?:\/\//i.test(url);
     const bareFileLabel = chatLabel === null && label === url ? fileRefLabel(url) : null;
-    const rawLabel =
-      chatLabel !== null
+    const rawLabel = quoteText
+      ? `«${quoteText}»`
+      : chatLabel !== null
         ? chatLabel
         : bareFileLabel || stripOuterLinkParens(label) || String(url || '').trim();
-    const text = chatLabel ?? formatLinkButtonText(rawLabel);
-    const linkStyle = chatLabel === null
+    const text = quoteText
+      ? formatQuoteButtonText(quoteText)
+      : chatLabel ?? formatLinkButtonText(rawLabel);
+    const linkStyle = chatLabel === null || quoteText
       ? { color: resolveInlineLinkColor(style?.color), underline: false, buttonGroup: Symbol() }
       : { color: PALETTE.muted, underline: false, buttonGroup: Symbol() };
     runs.push({ ...style, ...linkStyle, text, href: url, linkLabel: rawLabel });
@@ -510,7 +534,7 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
     }
     // Markdown link: [label](url)
     if (s[i] === '[') {
-      const closeBr = s.indexOf(']', i + 1);
+      const closeBr = findClosingLinkBracket(s, i + 1);
       if (closeBr > i + 1 && s[closeBr + 1] === '(') {
         const closePar = findClosingLinkParen(s, closeBr + 2);
         if (closePar > closeBr + 2) {

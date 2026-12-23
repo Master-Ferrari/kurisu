@@ -847,7 +847,8 @@ function fmMenuOptionsEqual(a, b) {
 
 function fmSelectionRegionEqual(a, b) {
   if (a.headerY !== b.headerY || a.footerY !== b.footerY || a.footerEndY !== b.footerEndY ||
-      Boolean(a.alignRight) !== Boolean(b.alignRight) || a.railX !== b.railX) {
+      Boolean(a.alignRight) !== Boolean(b.alignRight) || a.railX !== b.railX ||
+      a.msgNum !== b.msgNum || a.entryId !== b.entryId) {
     return false;
   }
   if (!fmFlatArrayEqual(a.frameRows, b.frameRows)) return false;
@@ -1723,6 +1724,84 @@ export class FrameMono {
     return this.selection.contains(sel.anchorNode) && this.selection.contains(sel.focusNode);
   }
 
+  clearSelection() {
+    if (!this.hasActiveSelection()) return false;
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {}
+    this._selAnchorRegion = null;
+    return true;
+  }
+
+  getSelectionInfo() {
+    if (!this.hasActiveSelection()) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    if (!this.selection.contains(range.commonAncestorContainer)) return null;
+    const rawText = this.selectionRegions.length
+      ? this.extractCleanSelectionText(range)
+      : sel.toString();
+    const text = String(rawText || '').replace(/\r\n?/g, '\n').trim();
+    if (!text) return null;
+
+    const countNewlines = (str) => {
+      let n = 0;
+      for (let k = 0; k < str.length; k++) if (str.charCodeAt(k) === 10) n++;
+      return n;
+    };
+    const baseRow = this._selStartRow || 0;
+    let startRow = baseRow;
+    let endRow = baseRow;
+    try {
+      const preStart = document.createRange();
+      preStart.selectNodeContents(this.selection);
+      preStart.setEnd(range.startContainer, range.startOffset);
+      startRow = baseRow + countNewlines(preStart.toString());
+
+      const preEnd = document.createRange();
+      preEnd.selectNodeContents(this.selection);
+      preEnd.setEnd(range.endContainer, range.endOffset);
+      endRow = baseRow + countNewlines(preEnd.toString());
+    } catch {}
+    if (endRow < startRow) endRow = startRow;
+
+    let region = null;
+    const regions = this.selectionRegions || [];
+    const spans = (r, row) => {
+      const rStart = Math.min(r.headerY ?? r.y, r.y);
+      const rEnd = Math.max(r.footerEndY ?? r.footerY ?? r.y + (r.height ?? 1), r.y + (r.height ?? 1));
+      return row >= rStart && row < rEnd;
+    };
+    const overlaps = (r) => {
+      const rStart = Math.min(r.headerY ?? r.y, r.y);
+      const rEnd = Math.max(r.footerEndY ?? r.footerY ?? r.y + (r.height ?? 1), r.y + (r.height ?? 1));
+      return rEnd > startRow && rStart <= endRow;
+    };
+    for (const r of regions) {
+      if (startRow >= r.y && startRow < (r.footerY ?? r.y + (r.height ?? 1))) {
+        region = r;
+        break;
+      }
+    }
+    if (!region && this._selAnchorRegion && regions.includes(this._selAnchorRegion) && overlaps(this._selAnchorRegion)) {
+      region = this._selAnchorRegion;
+    }
+    if (!region) {
+      region = regions.find((r) => spans(r, startRow)) || regions.find(overlaps) || null;
+    }
+
+    return {
+      text,
+      startRow,
+      endRow,
+      regionId: region?.id || '',
+      msgIdx: Number.isInteger(region?.msgIdx) ? region.msgIdx : -1,
+      msgNum: Number(region?.msgNum || 0),
+      entryId: region?.entryId || '',
+    };
+  }
+
   selectionRegionForStart(x, y) {
     return findSelectionStartRegion(this.selectionRegions, x, y, (cx, cy) => {
       const cell = this.grid.cells[cy]?.[cx];
@@ -2521,6 +2600,9 @@ export class FrameMono {
         if (this.hoveredGroup && this.hoveredGroup === entry.item.hoverGroup) this.hoveredGroup = null;
         if (this.marqueeId === item.id) this.setMarqueeTarget(null);
         this.paint();
+      });
+      el.addEventListener('mousedown', (e) => {
+        if (e.button === 0 && entry.item.keepSelection) e.preventDefault();
       });
       el.addEventListener('pointerdown', (e) => {
         if (e.button !== 0 || entry.item.disabled) return;

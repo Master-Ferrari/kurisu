@@ -22,6 +22,7 @@ const { createSnapshotsPane } = await import('./public/modules/snapshots-pane.js
 const { createWebPane } = await import('./public/modules/web-artifacts.js');
 const { PALETTE, THEMES } = await import('./public/modules/constants.js');
 const { textWidth } = await import('./public/framemono/index.js');
+const quotes = await import('./public/modules/message-quotes.js');
 
 test.after(() => {
   hook.deregister();
@@ -447,4 +448,112 @@ test('clicking a quoted attachment link in a message opens the matched attachmen
   assert.ok(oldBtn);
   oldBtn.onActivate();
   assert.deepEqual(cloudOpened, [['/repo/uploads/2026-12-20/old shot.png', 'old shot.png']]);
+});
+
+test('message text quotes format cleanly for agent, parse as inline buttons, and highlight exact wrapped span in target message', () => {
+  // 1. Building agent-friendly quote links (including brackets & newlines & self-chat)
+  const ref = quotes.buildMessageQuoteRef({
+    chatRef: 'amadeus://chat/1369d88dd8f54be7',
+    msgNum: 4,
+    text: 'выделенный\n  текст с arr[0] и «кавычками»',
+  });
+  assert.equal(ref, '[«выделенный текст с arr\\[0\\] и "кавычками"»](amadeus://chat/1369d88dd8f54be7/4)');
+  assert.equal(quotes.parseQuoteLabel('«выделенный текст с arr\\[0\\] и "кавычками"»'), 'выделенный текст с arr[0] и "кавычками"');
+
+  // 2. Quote button placement inside composer bottom bar
+  const widePlace = quotes.resolveQuoteButtonPlacement({
+    afterVoiceX: 10,
+    afterMicX: 20,
+    rightLimitX: 50,
+    hasMic: true,
+  });
+  assert.equal(widePlace.text, '[tab: цитата]');
+  assert.equal(widePlace.hideMic, false);
+  assert.equal(widePlace.x, 50 - textWidth('[tab: цитата]'));
+
+  const midPlace = quotes.resolveQuoteButtonPlacement({
+    afterVoiceX: 10,
+    afterMicX: 20,
+    rightLimitX: 26,
+    hasMic: true,
+  });
+  assert.equal(midPlace.text, '[tab: цитата]');
+  assert.equal(midPlace.hideMic, true);
+
+  const narrowPlace = quotes.resolveQuoteButtonPlacement({
+    afterVoiceX: 10,
+    afterMicX: 18,
+    rightLimitX: 20,
+    hasMic: true,
+  });
+  assert.equal(narrowPlace.text, '[цитата]');
+  assert.equal(narrowPlace.hideMic, true);
+
+  // 3. Inline parsing preserves quote text while plain [label](amadeus://chat/...) keeps chat title
+  const runs = md.parseInlineMarkdown(
+    `см. ${ref} и [«заметка»](amadeus://self/notes/2) и [тут](amadeus://chat/1369d88dd8f54be7/4)`,
+    {}
+  );
+  const hrefRuns = runs.filter((r) => r.href);
+  assert.equal(hrefRuns.length, 3);
+  assert.equal(hrefRuns[0].href, 'amadeus://chat/1369d88dd8f54be7/4');
+  assert.equal(hrefRuns[0].text, '(«выделенный текст с arr[0] и "кавычками"»)');
+  assert.equal(hrefRuns[0].linkLabel, '«выделенный текст с arr[0] и "кавычками"»');
+  assert.equal(hrefRuns[1].href, 'amadeus://self/notes/2');
+  assert.equal(hrefRuns[1].text, '(«заметка»)');
+  assert.equal(hrefRuns[2].href, 'amadeus://chat/1369d88dd8f54be7/4');
+  assert.equal(hrefRuns[2].text, '(диалог #4)');
+
+  // 4. Clicking quote passes (url, label) to openChatRef, and highlightMsg highlights the exact wrapped zone
+  const openedRefs = [];
+  const longLines = Array.from({ length: 24 }, (_, k) => `строка контекста номер ${k + 1} перед цитатой`).join('\n');
+  const targetMsg = {
+    entryId: 'm1',
+    num: 1,
+    role: 'assistant',
+    kind: 'chat',
+    text: `${longLines}\n\nЗдесь находится длинный фрагмент который переносится на следующую строчку и должен подсветиться целиком.`,
+    timestamp: 1000,
+  };
+  const quoteMsg = {
+    entryId: 'm2',
+    num: 2,
+    role: 'user',
+    kind: 'chat',
+    text: 'поправь [«фрагмент который переносится на следующую строчку»](amadeus://chat/1369d88dd8f54be7/1)',
+    timestamp: 2000,
+  };
+  const ctx = makeMsgCtx([targetMsg, quoteMsg], {
+    openChatRef: (u, l) => openedRefs.push([u, l]),
+  });
+  ctx.state.highlightMsg = { num: 1, quote: 'фрагмент который переносится на следующую строчку' };
+  const built = buildMessageItems(ctx, 56, 40);
+
+  // Selection region carries message metadata for quoting
+  const selReg0 = built.items.find((it) => it.id === 'msel-0');
+  assert.equal(selReg0?.type, 'selectionRegion');
+  assert.equal(selReg0?.msgNum, 1);
+  assert.equal(selReg0?.entryId, 'm1');
+
+  // Target message was auto-expanded and the exact wrapped phrase is highlighted with PALETTE.selectionBg
+  const hlRuns = [];
+  for (const it of built.items) {
+    if (it.type !== 'rich' || !Array.isArray(it.runs)) continue;
+    for (const r of it.runs) {
+      if (r.bg === PALETTE.selectionBg) hlRuns.push({ y: it.y, text: r.text });
+    }
+  }
+  assert.ok(hlRuns.length >= 2, 'wrapped quote span highlights across multiple lines');
+  const combinedHl = hlRuns.map((r) => r.text).join(' ').replace(/\s+/g, ' ').trim();
+  assert.equal(combinedHl, 'фрагмент который переносится на следующую строчку');
+  const rowEntry0 = ctx.state.messageRowMap.find((r) => r.num === 1);
+  assert.equal(rowEntry0.quoteRow, hlRuns[0].y, 'messageRowMap records the exact first highlighted row');
+
+  // Clicking the inline quote button passes both URL and quote label
+  const qBtn = built.items.find((it) => it.type === 'button' && it.text.includes('фрагмент который'));
+  assert.ok(qBtn);
+  qBtn.onActivate();
+  assert.deepEqual(openedRefs, [
+    ['amadeus://chat/1369d88dd8f54be7/1', '«фрагмент который переносится на следующую строчку»'],
+  ]);
 });

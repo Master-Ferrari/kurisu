@@ -268,12 +268,18 @@ export function createScrollJumpController({
   let rafId = 0;
   let anim = null;
 
-  function stopRaf() {
+  function stopRaf({ invokeDone = false } = {}) {
     if (rafId) {
       cancelFrame(rafId);
       rafId = 0;
     }
+    const prev = anim;
     anim = null;
+    if (invokeDone && prev?.onDone) {
+      const cb = prev.onDone;
+      prev.onDone = null;
+      cb();
+    }
   }
 
   function currentSessionKey() {
@@ -299,7 +305,7 @@ export function createScrollJumpController({
   function cancel({ resetState = false } = {}) {
     if (resetState) return reset();
     const hadAnim = Boolean(anim || state.animating);
-    stopRaf();
+    stopRaf({ invokeDone: true });
     const res = interruptScrollJump(state, buildMetricsInput(getMetrics?.()));
     if (hadAnim || res.changed) onChange?.();
     return res;
@@ -403,6 +409,88 @@ export function createScrollJumpController({
     return true;
   }
 
+  function scrollToRow(targetRow, { onDone = null } = {}) {
+    stopRaf({ invokeDone: true });
+    state.animating = null;
+    const m = getMetrics?.();
+    if (!m) {
+      onDone?.();
+      return false;
+    }
+    const sessionKey = currentSessionKey();
+    const ch = Math.max(1, Number(m.cellHeight) || 14);
+    const clampedRow = Math.max(0, Math.min(Math.max(0, Number(m.maxRow) || 0), Number(targetRow) || 0));
+    const toPx = Math.max(0, Math.min(Math.max(0, Number(m.maxPx) || 0), clampedRow * ch));
+    const plan = planScrollJump({ fromPx: m.topPx, toPx, cellHeight: ch });
+
+    const finish = () => {
+      const doneCb = anim?.onDone || onDone;
+      if (anim) anim.onDone = null;
+      stopRaf();
+      if (!isChatActive() || currentSessionKey() !== sessionKey) {
+        reset(currentSessionKey());
+        doneCb?.();
+        return;
+      }
+      const fresh = getMetrics?.();
+      const freshCh = Math.max(1, Number(fresh?.cellHeight) || ch);
+      const finalPx = Math.max(0, Math.min(fresh?.maxPx ?? toPx, Math.round(clampedRow) * freshCh));
+      setScrollTopPx?.(finalPx);
+      const after = getMetrics?.();
+      const res = syncScrollJumpState(state, buildMetricsInput(after, sessionKey));
+      if (res.changed) onChange?.();
+      doneCb?.();
+    };
+
+    if (plan.durationMs <= 0) {
+      finish();
+      return true;
+    }
+
+    const activeAnim = {
+      sessionKey,
+      startedAt: now(),
+      plan,
+      targetMode: 'row',
+      targetRow: clampedRow,
+      lastWrittenPx: m.topPx,
+      writing: false,
+      onDone,
+    };
+    anim = activeAnim;
+
+    const step = (ts) => {
+      if (anim !== activeAnim) return;
+      rafId = 0;
+      if (!isChatActive() || currentSessionKey() !== sessionKey) {
+        const doneCb = activeAnim.onDone;
+        activeAnim.onDone = null;
+        reset(currentSessionKey());
+        doneCb?.();
+        return;
+      }
+      const curNow = Number.isFinite(ts) ? ts : now();
+      const elapsed = Math.max(0, curNow - activeAnim.startedAt);
+      const t = Math.min(1, elapsed / plan.durationMs);
+      if (t >= 1) {
+        finish();
+        return;
+      }
+      const fresh = getMetrics?.();
+      const freshCh = Math.max(1, Number(fresh?.cellHeight) || plan.cellHeight);
+      const liveToPx = Math.max(0, Math.min(fresh?.maxPx ?? plan.toPx, clampedRow * freshCh));
+      const nextPx = sampleScrollJump(plan, t, liveToPx);
+      activeAnim.writing = true;
+      activeAnim.lastWrittenPx = nextPx;
+      setScrollTopPx?.(nextPx);
+      activeAnim.writing = false;
+      rafId = requestFrame(step);
+    };
+
+    rafId = requestFrame(step);
+    return true;
+  }
+
   return {
     get state() {
       return state;
@@ -411,6 +499,7 @@ export function createScrollJumpController({
       return state.mode;
     },
     activate,
+    scrollToRow,
     onScroll,
     onUserInput,
     syncSession,

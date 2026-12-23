@@ -211,4 +211,23 @@ test("createScrollJumpController handles down -> back, >10-row forget rule, user
   assert.equal(rafs.size, 0);
   assert.equal(ctrl.state.returnRow, null);
   assert.equal(ctrl.mode, "hidden");
+
+  // Smooth scrollToRow animates cleanly to arbitrary target row and invokes onDone on completion or user cancel
+  topPx = 420 * ch;
+  ctrl.onScroll(getMetrics());
+  let doneCount = 0;
+  assert.equal(ctrl.scrollToRow(40, { onDone: () => doneCount++ }), true);
+  stepFrame(200);
+  assert.ok(topPx < 420 * ch && topPx > 40 * ch, "animating smoothly toward target row");
+  assert.equal(doneCount, 0);
+  stepFrame(350);
+  assert.equal(topPx, 40 * ch);
+  assert.equal(doneCount, 1);
+
+  let cancelDone = 0;
+  assert.equal(ctrl.scrollToRow(300, { onDone: () => cancelDone++ }), true);
+  stepFrame(100);
+  ctrl.onUserInput();
+  assert.equal(rafs.size, 0);
+  assert.equal(cancelDone, 1, "onDone fires even when user interrupts smooth scroll");
 });

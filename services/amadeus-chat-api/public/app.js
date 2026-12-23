@@ -5,6 +5,12 @@ import { actionButton } from './modules/ui-actions.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
 import { insertTextAtSelection, moveComposerLines, resolveComposerSubmitAction } from './modules/composer-lines.js';
 import {
+  QUOTE_HIGHLIGHT_MS,
+  buildMessageQuoteRef,
+  parseQuoteLabel,
+  resolveQuoteButtonPlacement,
+} from './modules/message-quotes.js';
+import {
   COMPOSER_ATTACH_ROWS,
   attachmentIdentityKey,
   buildAttachmentQuoteRef,
@@ -1685,6 +1691,7 @@ function getSessionRefUri(session) {
   if (session.legacyRef) return String(session.legacyRef);
   const k = String(session.key || '');
   if (!k) return '';
+  if (k.startsWith('self:')) return 'amadeus://self/notes';
   if (isLegacySessionKey(k)) {
     return `amadeus://legacy/${k.replace(/^legacy:/, '')}`;
   }
@@ -1694,16 +1701,39 @@ function getSessionRefUri(session) {
 
 function findChatRefSession(uri) {
   const parsed = parseChatRefUri(uri);
+  if (parsed?.kind === 'self') {
+    const sk = selfChatKey();
+    return sk ? { key: sk, title: 'самочат' } : undefined;
+  }
   const ref = (parsed ? parsed.chatRef : String(uri || '').trim()).toLowerCase();
   if (!ref) return undefined;
   return state.sessions.find(s => getSessionRefUri(s).toLowerCase() === ref);
 }
 
-async function openChatRef(uri) {
+function scrollPaneToHighlightedMessage(pane, targetRow, holdMs) {
+  const scheduleClear = () => {
+    if (pane.highlightTimer) clearTimeout(pane.highlightTimer);
+    pane.highlightTimer = setTimeout(() => {
+      pane.highlightMsg = null;
+      pane.highlightTimer = null;
+      draw();
+    }, holdMs);
+  };
+  if (pane.scrollJump?.scrollToRow) {
+    pane.scrollJump.scrollToRow(targetRow, { onDone: scheduleClear });
+  } else {
+    paneView(pane)?.scrollTo('scroll-messages', targetRow);
+    scheduleClear();
+  }
+}
+
+async function openChatRef(uri, label = '') {
   try {
     const parsed = parseChatRefUri(uri);
     const targetChatRef = parsed ? parsed.chatRef : String(uri || '').trim();
     const targetNum = parsed?.msgNum || null;
+    const quoteText = parseQuoteLabel(label) || '';
+    const holdMs = quoteText ? QUOTE_HIGHLIGHT_MS : 2600;
     let session = findChatRefSession(targetChatRef);
     if (!session) {
       await refreshSessions();
@@ -1724,21 +1754,21 @@ async function openChatRef(uri) {
           clearTimeout(pane.highlightTimer);
           pane.highlightTimer = null;
         }
-        pane.highlightMsg = { num: targetNum };
+        pane.highlightMsg = { num: targetNum, ...(quoteText ? { quote: quoteText } : {}) };
         draw();
         const freshHit = Array.isArray(pane.messageRowMap)
           ? pane.messageRowMap.find((r) => r.num && r.num === targetNum)
           : hit;
-        paneView(pane)?.scrollTo('scroll-messages', Math.max(0, (freshHit || hit).y - 2));
-        pane.highlightTimer = setTimeout(() => {
-          pane.highlightMsg = null;
-          pane.highlightTimer = null;
-          draw();
-        }, 2600);
+        const target = freshHit || hit;
+        const focusRow = Number.isInteger(target?.quoteRow) && target.quoteRow >= 0 ? target.quoteRow : target.y;
+        scrollPaneToHighlightedMessage(pane, Math.max(0, focusRow - 3), holdMs);
         return;
       }
     }
-    await selectSession(session.key, targetNum ? { jumpTo: { num: targetNum } } : {});
+    await selectSession(
+      session.key,
+      targetNum ? { jumpTo: { num: targetNum, ...(quoteText ? { quote: quoteText } : {}) } } : {}
+    );
   } catch (err) {
     showNotice('не удалось открыть диалог: ' + err.message);
   }
@@ -4051,6 +4081,7 @@ async function restorePendingPaneViews(epoch) {
 
 function activatePane(id) {
   if (id === state.paneId || !panes.has(id)) return;
+  activeMessageQuote = null;
   rememberSelection();
   frame.closeMenus();
   layout.active = id;
@@ -5085,6 +5116,9 @@ function buildMainItems() {
       });
       const micX = rightX + 2 + textWidth(voiceTxt) + 2;
       const availMicW = btnColX - 2 - micX;
+      let micW = 0;
+      let micTxt = '';
+      let micOptions = null;
       if (availMicW >= 8) {
         const matchedDev = state.micDeviceId
           ? state.audioInputDevices.find((d) => d.deviceId === state.micDeviceId)
@@ -5094,11 +5128,12 @@ function buildMainItems() {
           : 'авто';
         const maxMicLbl = Math.min(8, availMicW - 2);
         const micLbl = fitText(rawMicName, maxMicLbl, true);
-        const micTxt = `[${micLbl}]`;
+        micTxt = `[${micLbl}]`;
+        micW = textWidth(micTxt);
         const namedDevs = state.audioInputDevices
           .map((d) => ({ deviceId: d.deviceId, label: cleanMicLabel(d.label) }))
           .filter((d) => d.deviceId && d.label);
-        const micOptions = [
+        micOptions = [
           {
             text: (!state.micDeviceId ? '● ' : '  ') + 'по умолчанию',
             onActivate: () => selectMicDevice('', ''),
@@ -5120,6 +5155,18 @@ function buildMainItems() {
             onActivate: () => refreshAudioInputDevices(false),
           },
         ];
+      }
+      const quoteSel = isComposerActiveForQuote() ? activeMessageQuote : null;
+      const qPlace = quoteSel
+        ? resolveQuoteButtonPlacement({
+            afterVoiceX: micX,
+            afterMicX: micW ? micX + micW + 2 : micX,
+            rightLimitX: btnColX - 2,
+            hasMic: micW > 0,
+            measure: textWidth,
+          })
+        : null;
+      if (micOptions && !qPlace?.hideMic) {
         items.push({
           id: 'btn-mic-select',
           type: 'menu',
@@ -5127,10 +5174,25 @@ function buildMainItems() {
           y: voiceY,
           compact: true,
           text: micTxt,
-          width: textWidth(micTxt),
+          width: micW,
           buttonSurface: 'composer',
           label: 'выбрать микрофон',
           options: micOptions,
+        });
+      }
+      if (qPlace) {
+        items.push({
+          id: 'btn-quote-selection',
+          type: 'button',
+          x: qPlace.x,
+          y: voiceY,
+          text: qPlace.text,
+          width: qPlace.width,
+          color: PALETTE.positive,
+          buttonSurface: 'composer',
+          keepSelection: true,
+          label: 'цитировать выделенный текст (Tab)',
+          onActivate: () => applyMessageQuoteToComposer(quoteSel),
         });
       }
     }
@@ -6609,6 +6671,18 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (
+    e.key === 'Tab' &&
+    !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.isComposing && !e.defaultPrevented &&
+    !state.modal && isComposerActiveForQuote()
+  ) {
+    const q = resolveCurrentMessageQuote() || activeMessageQuote;
+    if (q) {
+      e.preventDefault();
+      applyMessageQuoteToComposer(q);
+      return;
+    }
+  }
+  if (
     e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && !e.defaultPrevented &&
     (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
     state.rightView === 'chat' && !state.modal && e.target === frame.getNode('composer')?.el &&
@@ -7457,12 +7531,9 @@ async function selectSession(key, opts = {}) {
           hit = pane.messageRowMap.find((r) => r.text === needle || r.text.toLowerCase().includes(nl));
         }
         if (hit) {
-          paneView(pane)?.scrollTo('scroll-messages', Math.max(0, hit.y - 2));
-          pane.highlightTimer = setTimeout(() => {
-            pane.highlightMsg = null;
-            pane.highlightTimer = null;
-            draw();
-          }, 2600);
+          const focusRow = Number.isInteger(hit.quoteRow) && hit.quoteRow >= 0 ? hit.quoteRow : hit.y;
+          const holdMs = jt.quote ? QUOTE_HIGHLIGHT_MS : 2600;
+          scrollPaneToHighlightedMessage(pane, Math.max(0, focusRow - 3), holdMs);
         } else {
           pane.highlightMsg = null;
           paneView(pane)?.scrollToBottom('scroll-messages');
@@ -9362,9 +9433,86 @@ async function openCloudFileByPath(cleanFilePath, label = '') {
   }
 }
 
-function insertQuoteForAttachment(att) {
-  const ref = buildAttachmentQuoteRef(att, { workspace: activeSession()?.workspace || null });
-  if (!ref) return;
+let activeMessageQuote = null;
+let quoteSelectionRaf = 0;
+
+function isComposerActiveForQuote() {
+  return (
+    state.screen === 'main' &&
+    state.rightView === 'chat' &&
+    Boolean(state.activeKey) &&
+    !isLegacyActive() &&
+    !state.modal &&
+    !editingLayout &&
+    !visiblePairing() &&
+    state.voiceRec?.status === 'idle'
+  );
+}
+
+function resolveCurrentMessageQuote() {
+  if (!isComposerActiveForQuote()) return null;
+  const candidatePanes = [state];
+  for (const id of layout.ids) {
+    const p = panes.get(id);
+    if (p && p !== state) candidatePanes.push(p);
+  }
+  for (const p of candidatePanes) {
+    if (!p || p.rightView !== 'chat' || !p.activeKey) continue;
+    const msgView = paneView(p)?.getNode('scroll-messages')?.view;
+    const info = msgView?.getSelectionInfo?.();
+    if (!info || !info.text) continue;
+    let msgNum = Number(info.msgNum || 0);
+    if (msgNum < 1 && Array.isArray(p.messageRowMap)) {
+      const hit =
+        (info.entryId ? p.messageRowMap.find((r) => r.entryId && r.entryId === info.entryId) : null) ||
+        (info.msgIdx >= 0 ? p.messageRowMap.find((r) => r.idx === info.msgIdx) : null);
+      if (hit?.num > 0) msgNum = hit.num;
+    }
+    if (msgNum < 1) continue;
+    const sess = isSelfChatActive(p)
+      ? { key: p.activeKey }
+      : state.sessions.find((s) => s.key === p.activeKey) || { key: p.activeKey };
+    const chatRef = getSessionRefUri(sess);
+    if (!chatRef) continue;
+    return {
+      paneId: p.paneId,
+      chatRef,
+      msgNum,
+      entryId: info.entryId || '',
+      text: info.text,
+      view: msgView,
+    };
+  }
+  return null;
+}
+
+function syncMessageQuoteSelection() {
+  const prev = activeMessageQuote;
+  const next = resolveCurrentMessageQuote();
+  activeMessageQuote = next;
+  if (Boolean(prev) !== Boolean(next)) {
+    draw();
+  }
+}
+
+function scheduleSyncMessageQuoteSelection() {
+  if (quoteSelectionRaf) return;
+  quoteSelectionRaf = requestAnimationFrame(() => {
+    quoteSelectionRaf = 0;
+    syncMessageQuoteSelection();
+  });
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('selectionchange', scheduleSyncMessageQuoteSelection);
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('pointerup', syncMessageQuoteSelection, { passive: true });
+}
+
+function insertSnippetIntoComposer(snippet) {
+  const ref = String(snippet || '');
+  if (!ref) return false;
   const el = frame.getNode('composer')?.el;
   if (el && !el.disabled && !el.readOnly) {
     const prevVal = el.value;
@@ -9376,7 +9524,7 @@ function insertQuoteForAttachment(att) {
         }
         if (el.value !== prevVal) draw();
       }
-      return;
+      return true;
     }
   }
   const cur = String(state.composerText || '');
@@ -9399,6 +9547,28 @@ function insertQuoteForAttachment(att) {
       nodeEl.setSelectionRange?.(caret, caret);
     }
   }, 0);
+  return true;
+}
+
+function applyMessageQuoteToComposer(quote = null) {
+  const q = quote || resolveCurrentMessageQuote() || activeMessageQuote;
+  if (!q || !isComposerActiveForQuote()) return false;
+  const ref = buildMessageQuoteRef({ chatRef: q.chatRef, msgNum: q.msgNum, text: q.text });
+  if (!ref) return false;
+  activeMessageQuote = null;
+  q.view?.clearSelection?.();
+  try {
+    window.getSelection()?.removeAllRanges();
+  } catch {}
+  insertSnippetIntoComposer(ref);
+  draw();
+  return true;
+}
+
+function insertQuoteForAttachment(att) {
+  const ref = buildAttachmentQuoteRef(att, { workspace: activeSession()?.workspace || null });
+  if (!ref) return;
+  insertSnippetIntoComposer(ref);
 }
 
 function openMediaViewer(file, opts = {}) {
