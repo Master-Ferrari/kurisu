@@ -129,9 +129,10 @@ const BUILTIN_TOOL_SHORT = {
   create_file: 'write',
   delete_file: 'delete',
   remove_file: 'delete',
-  run_command: 'exec',
-  gateway_exec: 'exec',
-  command_status: 'exec',
+  run_command: 'bash',
+  gateway_exec: 'bash',
+  command_status: 'bash',
+  bash: 'bash',
   list_dir: 'list',
   find_by_name: 'find',
   grep_search: 'grep',
@@ -145,7 +146,7 @@ const BUILTIN_TOOL_SHORT = {
   read_terminal: 'terminal',
 };
 
-function formatToolsSummary(tools) {
+export function formatToolsSummary(tools) {
   if (!Array.isArray(tools) || !tools.length) return '';
   const pcTools = [];
   const otherTools = [];
@@ -155,9 +156,21 @@ function formatToolsSummary(tools) {
     const name = String(raw || '').trim();
     if (!name) continue;
     const low = name.toLowerCase();
-    const isPc = /^(?:mcp_(?:amadeus-pc|pc)_|amadeus_)/.test(low);
+    if (/^bash(?:\s*:|$)/.test(low)) {
+      if (!seenOther.has('bash')) {
+        seenOther.add('bash');
+        otherTools.push('bash');
+      }
+      continue;
+    }
+    const isPc = /^(?:mcp_(?:amadeus-pc|pc)_|(?:amadeus-pc|pc):|amadeus_)/.test(low);
     if (isPc) {
-      const short = low.replace(/^mcp_(?:amadeus-pc|pc)_/, '').replace(/^amadeus_/, '').replace(/[_-]+/g, ' ').trim();
+      const short = low
+        .replace(/^mcp_(?:amadeus-pc|pc)_/, '')
+        .replace(/^(?:amadeus-pc|pc):/, '')
+        .replace(/^amadeus_/, '')
+        .replace(/[_-]+/g, ' ')
+        .trim();
       if (short && !seenPc.has(short)) {
         seenPc.add(short);
         pcTools.push(short);
@@ -1036,52 +1049,6 @@ export function buildMessageItems(ctx, innerW, viewH) {
             marquee: false,
             text: toolLines[ti],
             color: PALETTE.dim,
-          });
-          y++;
-        }
-      }
-      const execList = Array.isArray(m.execs) ? m.execs.filter((e) => e && e.cmd) : [];
-      if (execList.length) {
-        const maxInline = execList.length > 5 ? 4 : execList.length;
-        for (let ei = 0; ei < maxInline; ei++) {
-          const ex = execList[ei];
-          const firstLine = String(ex.cmd || '').split(/\r?\n/)[0].trim();
-          const codeTag = typeof ex.exitCode === 'number' && ex.exitCode !== 0 ? ` · код ${ex.exitCode}` : '';
-          const cmdTxt = `$ ${firstLine}${codeTag}`;
-          items.push({
-            id: `mex-${idx}-${ei}`,
-            type: 'button',
-            x: 2,
-            y,
-            width: Math.min(metaW, Math.max(4, textWidth(cmdTxt))),
-            marquee: true,
-            marqueeWidth: metaW,
-            text: cmdTxt,
-            color: PALETTE.dim,
-            label: `показать вывод команды: ${firstLine}`,
-            onActivate: () => {
-              state.modal = { kind: 'message-execs', execs: execList, selectedIdx: ei };
-              draw();
-            },
-          });
-          y++;
-        }
-        if (execList.length > maxInline) {
-          const moreCount = execList.length - maxInline;
-          const moreTxt = `… ещё команд: ${moreCount}`;
-          items.push({
-            id: `mex-more-${idx}`,
-            type: 'button',
-            x: 2,
-            y,
-            width: Math.min(metaW, textWidth(moreTxt)),
-            text: moreTxt,
-            color: PALETTE.dim,
-            label: `показать все команды (${execList.length})`,
-            onActivate: () => {
-              state.modal = { kind: 'message-execs', execs: execList, selectedIdx: -1 };
-              draw();
-            },
           });
           y++;
         }

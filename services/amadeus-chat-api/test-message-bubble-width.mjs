@@ -26,7 +26,7 @@ if (typeof module.registerHooks === "function") {
     },
   });
 }
-const { buildMessageItems } = await import("./public/modules/messages.js");
+const { buildMessageItems, formatToolsSummary } = await import("./public/modules/messages.js");
 
 test("resolveMessageTrackLayout caps horizontal feed track at 180 cols and centers it beyond that", () => {
   assert.equal(MESSAGE_TRACK_MAX_COLS, 180);
@@ -195,3 +195,82 @@ test("buildMessageItems constrains bubbles to 100 cols and centers both sides as
     }
   }
 });
+
+test("formatToolsSummary collapses bash commands and groups pc:* tools, and buildMessageItems omits inline exec rows above bubble", () => {
+  assert.equal(
+    formatToolsSummary([
+      "bash: ls -la /repo",
+      "bash: rg -n foo bar",
+      "run_command",
+      "bash",
+      "pc:read",
+      "pc:exec",
+      "amadeus-pc:edit",
+      "mcp_pc_search",
+      "amadeus:send_to_chat",
+    ]),
+    "pc: read, exec, edit, search · bash, amadeus:send to chat"
+  );
+
+  const state = {
+    activeKey: "v3:codex:owner:tools1",
+    loadingHistory: false,
+    loadingSessions: false,
+    messages: [
+      {
+        entryId: "a1",
+        num: 1,
+        role: "assistant",
+        kind: "chat",
+        text: "готово",
+        tools: ["bash: ls -la", "bash: git status", "pc:exec", "pc:read"],
+        execs: [
+          { cmd: "ls -la", exitCode: 0, output: "ok" },
+          { cmd: "git status", exitCode: 0, output: "clean" },
+        ],
+        timestamp: 2000,
+      },
+    ],
+    queuedTurns: [],
+    streamingRunId: null,
+    streamingText: "",
+    streamingStatus: "",
+    streamingSteps: [],
+    activeTools: [],
+    animFrame: 0,
+    me: { owner: "owner", username: "testuser" },
+    snapshotMode: false,
+    messageBodyExpansion: new Map(),
+  };
+  const ctx = {
+    state,
+    draw: () => {},
+    showNotice: () => {},
+    getNative: () => null,
+    activeSession: () => ({
+      key: state.activeKey,
+      source: "codex",
+      capabilities: { fork: true, rewind: true },
+      workspace: { mode: "none" },
+    }),
+    isSelfChatActive: () => false,
+    getQueueForSession: () => [],
+    forwardMessageToSelfChat: () => {},
+    copyMessageRefLink: () => {},
+    speechPlayer: { key: null, start: () => {} },
+  };
+
+  const built = buildMessageItems(ctx, 100, 40);
+  const toolItems = built.items.filter((it) => typeof it.id === "string" && it.id.startsWith("mt-0-"));
+  assert.equal(toolItems.length, 1);
+  assert.equal(toolItems[0].text, "pc: exec, read · bash");
+
+  const inlineExecRows = built.items.filter(
+    (it) => typeof it.id === "string" && (it.id.startsWith("mex-0-") || it.id === "mex-more-0")
+  );
+  assert.equal(inlineExecRows.length, 0);
+
+  const execModalBtn = built.items.find((it) => it.id === "mexb-0");
+  assert.equal(execModalBtn?.text, "[команды: 2]");
+});
+

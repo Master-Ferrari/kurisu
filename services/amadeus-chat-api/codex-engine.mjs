@@ -839,8 +839,7 @@ export function createCodexEngine({
     if (method === "item/started" && params.item) {
       const item = params.item;
       if (item.type === "commandExecution") {
-        const label = `bash: ${String(item.command || "").trim().slice(0, 60)}`;
-        turn.recordTool(label);
+        turn.recordTool("bash");
         turn.onStatus?.(`выполняет: ${String(item.command || "").trim().slice(0, 72)}`);
       } else if (item.type === "mcpToolCall") {
         const label = `${item.server}:${item.tool}`;
