@@ -1,6 +1,19 @@
 const webLinkOpeners = new Map();
 let webLinkOpenersVersion = 0;
 
+const BLOCKED_EXTERNAL_SCHEMES = new Set([
+  'javascript:',
+  'vbscript:',
+  'data:',
+  'blob:',
+  'file:',
+  'amadeus:',
+  'conversation:',
+  'explorer:',
+  'http:',
+  'https:',
+]);
+
 function parseHttpUrl(url) {
   let target;
   try {
@@ -10,6 +23,56 @@ function parseHttpUrl(url) {
   }
   if (target.protocol !== 'https:' && target.protocol !== 'http:') return null;
   return target.href;
+}
+
+export function isUnsafeUriScheme(scheme) {
+  const s = String(scheme || '').trim().toLowerCase().replace(/:$/, '');
+  return s === 'javascript' || s === 'vbscript' || s === 'data' || s === 'blob';
+}
+
+export function parseExternalAppUrl(url) {
+  const raw = String(url || '').trim();
+  if (!raw || /[\x00-\x1f\x7f]/.test(raw)) return null;
+  let target;
+  try {
+    target = new URL(raw);
+  } catch {
+    return null;
+  }
+  const proto = String(target.protocol || '').toLowerCase();
+  if (!/^[a-z][a-z0-9+.-]*:$/.test(proto)) return null;
+  if (BLOCKED_EXTERNAL_SCHEMES.has(proto)) return null;
+  return target.href;
+}
+
+export function openExternalAppLink(url) {
+  const href = parseExternalAppUrl(url);
+  if (!href) return false;
+
+  if (typeof window !== 'undefined' && typeof window.runtime?.BrowserOpenURL === 'function') {
+    window.runtime.BrowserOpenURL(href);
+    return true;
+  }
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const a = document.createElement('a');
+    a.href = href;
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    const parent = document.body || document.documentElement;
+    if (parent && typeof parent.appendChild === 'function') {
+      parent.appendChild(a);
+      a.click();
+      a.remove?.();
+      return true;
+    }
+    a.click();
+    return true;
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    window.open(href, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  return false;
 }
 
 export function openWebLinkExternal(url) {

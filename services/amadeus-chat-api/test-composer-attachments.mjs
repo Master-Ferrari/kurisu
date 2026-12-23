@@ -3,11 +3,13 @@ import test from 'node:test';
 import {
   COMPOSER_ATTACH_ROWS,
   attachmentIdentityKey,
+  buildAttachmentQuoteRef,
   buildComposerAttachmentItems,
   buildFileThumbnailSvg,
   draftStateSignature,
   extractFileExtension,
   extractTextSnippet,
+  formatAttachmentName,
   formatAttachmentSubtitle,
   inferAttachmentKind,
   isTextPreviewable,
@@ -54,13 +56,15 @@ test('detects text-previewable files and extracts cleaned snippets', async () =>
   assert.deepEqual(await extractTextSnippet(binaryFile), []);
 });
 
-test('renders rounded card with real thumbnails, filename, separate remove button, and horizontal scroll overflow', () => {
+test('renders rounded card with real thumbnails, middle-truncated filename, quote & remove buttons, and horizontal scroll overflow', () => {
   const removed = [];
   const previewed = [];
+  const quoted = [];
   const attachments = [
     {
       id: 'att_img',
       name: 'screenshot-2026.png',
+      relPath: 'uploads/2026-12-23/screenshot-2026.png',
       kind: 'image',
       mime: 'image/png',
       size: 245760,
@@ -70,6 +74,7 @@ test('renders rounded card with real thumbnails, filename, separate remove butto
     {
       id: 'att_vid',
       name: 'demo.mp4',
+      relPath: 'uploads/2026-12-23/demo.mp4',
       kind: 'video',
       mime: 'video/mp4',
       size: 4200000,
@@ -117,6 +122,7 @@ test('renders rounded card with real thumbnails, filename, separate remove butto
     formatBytes: (n) => `${Math.round(n / 1024)} KB`,
     onRemove: (att) => removed.push(att.id),
     onPreview: (att, src) => previewed.push([att.id, src]),
+    onQuote: (att) => quoted.push(att.id),
   });
 
   assert.equal(strip.type, 'scroll');
@@ -137,13 +143,27 @@ test('renders rounded card with real thumbnails, filename, separate remove butto
 
     const nameItem = byId.get(`patt-name-${att.id}`);
     assert.equal(nameItem.type, 'text');
-    assert.equal(nameItem.text, att.name);
+    assert.equal(nameItem.text, formatAttachmentName(att.name, nameItem.width));
+    assert.equal(nameItem.label, att.name);
 
     const rmBtn = byId.get(`patt-rm-${att.id}`);
     assert.equal(rmBtn.type, 'button');
     assert.equal(rmBtn.text, '[×]');
     assert.equal(rmBtn.y, 0);
   }
+
+  // Long filename preserves extension with middle ellipsis
+  assert.equal(byId.get('patt-name-att_img').text, 'scre…2026.png');
+  assert.equal(byId.get('patt-name-att_vid').text, 'demo.mp4');
+
+  // Ready attachments show (цитировать) button instead of "фото · png" subtitle
+  const quoteImgBtn = byId.get('patt-quote-att_img');
+  assert.equal(quoteImgBtn.type, 'button');
+  assert.equal(quoteImgBtn.text, '[цитировать]');
+  assert.equal(quoteImgBtn.y, 3);
+  quoteImgBtn.onActivate();
+  assert.deepEqual(quoted, ['att_img']);
+  assert.equal(byId.get('patt-sub-att_img'), undefined);
 
   // Real image thumbnail
   const imgThumb = byId.get('patt-thumb-att_img');
@@ -172,13 +192,40 @@ test('renders rounded card with real thumbnails, filename, separate remove butto
   assert.ok(decodedSvg.includes('import http from'));
   assert.ok(decodedSvg.includes('MJS'));
 
-  // Uploading item displays progress percentage and rich progress bar
+  // Uploading item displays progress percentage and rich progress bar (no quote button while uploading)
   assert.equal(byId.get('patt-meta-att_txt').text, 'загрузка 50%');
   assert.equal(byId.get('patt-sub-att_txt').type, 'rich');
+  assert.equal(byId.get('patt-quote-att_txt'), undefined);
 
   // Separate remove button triggers onRemove only for that attachment
   byId.get('patt-rm-att_vid').onActivate();
   assert.deepEqual(removed, ['att_vid']);
+});
+
+test('formatAttachmentName middle-truncates while preserving extension and buildAttachmentQuoteRef builds agent-friendly URIs', () => {
+  assert.equal(formatAttachmentName('image (5).png', 13), 'image (5).png');
+  assert.equal(formatAttachmentName('название_файла.png', 13), 'назв…айла.png');
+  assert.equal(formatAttachmentName('screenshot-2026-12-23.png', 13), 'scre…2-23.png');
+  assert.equal(formatAttachmentName('super_long_makefile_without_ext', 13), 'super_…ut_ext');
+
+  assert.equal(
+    buildAttachmentQuoteRef({ relPath: 'uploads/2026-12-23/image (5).png', name: 'image (5).png' }),
+    'file:///repo/uploads/2026-12-23/image%20%285%29.png'
+  );
+  assert.equal(
+    buildAttachmentQuoteRef(
+      { relPath: 'uploads/2026-12-23/скриншот 1.png', name: 'скриншот 1.png' },
+      { workspace: { mode: 'vm', relPath: 'proj' } }
+    ),
+    'file:///files/uploads/2026-12-23/скриншот%201.png'
+  );
+  assert.equal(
+    buildAttachmentQuoteRef(
+      { relPath: 'uploads/2026-12-23/photo.png', name: 'photo.png' },
+      { workspace: { mode: 'multi', items: [{ mode: 'pc' }, { mode: 'vm' }] } }
+    ),
+    'file:///files/uploads/2026-12-23/photo.png'
+  );
 });
 
 test('does not overflow horizontally when cards fit within viewport width', () => {

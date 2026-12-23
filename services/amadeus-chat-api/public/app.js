@@ -3,10 +3,11 @@ import { createOwnerFiles, ownerRoots } from './modules/owner-files.js';
 import { createSnapshotsPane } from './modules/snapshots-pane.js';
 import { actionButton } from './modules/ui-actions.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
-import { moveComposerLines, resolveComposerSubmitAction } from './modules/composer-lines.js';
+import { insertTextAtSelection, moveComposerLines, resolveComposerSubmitAction } from './modules/composer-lines.js';
 import {
   COMPOSER_ATTACH_ROWS,
   attachmentIdentityKey,
+  buildAttachmentQuoteRef,
   draftStateSignature,
   mergePendingAttachmentsWithDraft,
   normalizeDraftAttachment,
@@ -88,6 +89,8 @@ import {
   createViewerState,
   createViewerZoomState,
   isTextViewerFile,
+  resolveArtifactMediaFile,
+  resolveArtifactTextFile,
   selectViewerPaneId,
 } from './modules/media-viewer.js';
 import {
@@ -3495,6 +3498,7 @@ function getUiCtx(pane = state) {
     openExplorerLink,
     openMarkdownArtifactByPath,
     openMarkdownArtifactModal,
+    openCloudFileByPath,
     openCloudLocationInStorage,
     downloadMediaFile,
     copyMediaFile,
@@ -4915,19 +4919,10 @@ function buildMainItems() {
         draw();
       },
       onPreview: (att, mediaSrc) => {
-        if (!mediaSrc) return;
-        state.modal = {
-          kind: 'media-preview',
-          file: {
-            name: att.name,
-            kind: att.kind,
-            mime: att.mime,
-            size: att.size,
-            url: mediaSrc,
-            downloadUrl: att.downloadUrl || mediaSrc,
-          },
-        };
-        draw();
+        openAttachmentInViewer(att, mediaSrc);
+      },
+      onQuote: (att) => {
+        insertQuoteForAttachment(att);
       },
     });
     if (attachStrip) items.push(attachStrip);
@@ -9284,6 +9279,126 @@ function closeMediaModal(modal) {
     state.modal = null;
     draw();
   }
+}
+
+function openAttachmentInViewer(att, mediaSrc = '') {
+  if (!att) return false;
+  const candidate = {
+    source: att.source || 'cloud',
+    ...att,
+    url: mediaSrc || att.url || att.previewUrl || '',
+    downloadUrl: att.downloadUrl || att.url || mediaSrc || '',
+  };
+  const mediaFile = resolveArtifactMediaFile(candidate);
+  if (mediaFile) {
+    openMediaViewer(mediaFile, { artifact: candidate.id ? candidate : null });
+    return true;
+  }
+  const textFile = resolveArtifactTextFile(candidate);
+  if (textFile) {
+    openMediaViewer(textFile, { artifact: candidate.id ? candidate : null });
+    return true;
+  }
+  if (candidate.url) {
+    state.modal = { kind: 'artifact-detail', artifact: candidate };
+    draw();
+    return true;
+  }
+  return false;
+}
+
+async function openCloudFileByPath(cleanFilePath, label = '') {
+  const ownerId = state.me?.owner || '';
+  const norm = String(cleanFilePath || '').replace(/\\/g, '/');
+  let rel = '';
+  if (/^\/(?:repo|files)\//.test(norm)) {
+    rel = norm.replace(/^\/(?:repo|files)\/+/, '');
+  } else if (ownerId) {
+    for (const mk of [`/users/${ownerId}/`, `/user-repos/${ownerId}/`]) {
+      const idx = norm.indexOf(mk);
+      if (idx >= 0) {
+        rel = norm.slice(idx + mk.length).replace(/^\/+/, '');
+        break;
+      }
+    }
+  }
+  rel = rel.replace(/\/+$/, '');
+  if (!rel) return;
+  const parts = rel.split('/');
+  const baseName = parts[parts.length - 1] || '';
+  const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
+  try {
+    const q = `root=cloud&path=${encodeURIComponent(dirRel)}`;
+    const data = await api(`/app/api/storage/list?${q}`);
+    const files = Array.isArray(data?.files) ? data.files : [];
+    const hit =
+      files.find((f) => f && f.relPath === rel) ||
+      files.find((f) => f && String(f.name || '').toLowerCase() === baseName.toLowerCase());
+    if (hit) {
+      const art = {
+        id: hit.token || hit.relPath,
+        source: 'cloud',
+        inStorage: true,
+        name: hit.name || label || baseName,
+        kind: hit.kind,
+        mime: hit.mime,
+        size: hit.size,
+        relPath: hit.relPath,
+        dirRel: hit.dirRel || dirRel,
+        url: hit.url,
+        downloadUrl: hit.downloadUrl,
+        createdAt: hit.mtime,
+      };
+      if (openAttachmentInViewer(art)) return;
+    }
+    const dirs = Array.isArray(data?.dirs) ? data.dirs : [];
+    if (dirs.some((d) => d && d.relPath === rel)) {
+      openStorageView(rel, '', 'cloud');
+      return;
+    }
+    showNotice(`файл «${label || baseName || rel}» не найден в хранилище`);
+  } catch (err) {
+    showNotice('не удалось открыть файл: ' + (err?.message || err));
+  }
+}
+
+function insertQuoteForAttachment(att) {
+  const ref = buildAttachmentQuoteRef(att, { workspace: activeSession()?.workspace || null });
+  if (!ref) return;
+  const el = frame.getNode('composer')?.el;
+  if (el && !el.disabled && !el.readOnly) {
+    const prevVal = el.value;
+    if (insertTextAtSelection(el, ref)) {
+      if (state.composerText !== el.value) {
+        state.composerText = el.value;
+        if (state.activeKey && !isLegacyActive()) {
+          scheduleDraftSave(state.activeKey, el.value, 350);
+        }
+        if (el.value !== prevVal) draw();
+      }
+      return;
+    }
+  }
+  const cur = String(state.composerText || '');
+  const sel = Array.isArray(state.selection) ? state.selection : null;
+  const start = sel && Number.isFinite(sel[0]) ? Math.max(0, Math.min(sel[0], cur.length)) : cur.length;
+  const end = sel && Number.isFinite(sel[1]) ? Math.max(start, Math.min(sel[1], cur.length)) : start;
+  const next = cur.slice(0, start) + ref + cur.slice(end);
+  const caret = start + ref.length;
+  state.composerText = next;
+  state.composerClearFlag = true;
+  state.selection = [caret, caret, 'forward', sel?.[3] || 0];
+  if (state.activeKey && !isLegacyActive()) {
+    scheduleDraftSave(state.activeKey, next, 350);
+  }
+  draw();
+  setTimeout(() => {
+    const nodeEl = frame.getNode('composer')?.el;
+    if (nodeEl) {
+      nodeEl.focus({ preventScroll: true });
+      nodeEl.setSelectionRange?.(caret, caret);
+    }
+  }, 0);
 }
 
 function openMediaViewer(file, opts = {}) {

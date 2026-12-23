@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { classifyTextareaEnterKey } from './public/framemono/index.js';
-import { moveComposerLines, resolveComposerSubmitAction } from './public/modules/composer-lines.js';
+import { insertTextAtSelection, moveComposerLines, resolveComposerSubmitAction } from './public/modules/composer-lines.js';
 
 function move(value, start, end, up) {
   const input = {
@@ -80,4 +80,63 @@ test('resolveComposerSubmitAction maps Ctrl+Enter to send-now while streaming an
   assert.equal(resolveComposerSubmitAction({ rightView: 'console', consoleReady: true, hasConsoleText: true, sendNow: true }), 'console');
   assert.equal(resolveComposerSubmitAction({ rightView: 'console', consoleReady: false, hasConsoleText: true, sendNow: true }), 'none');
   assert.equal(resolveComposerSubmitAction({ rightView: 'plugins', hasText: true, sendNow: true }), 'none');
+});
+
+test('insertTextAtSelection inserts at caret or replaces selection like Ctrl+V', () => {
+  const makeEl = (value, start, end, useExec = false) => {
+    const events = [];
+    const el = {
+      value,
+      selectionStart: start,
+      selectionEnd: end,
+      focused: false,
+      focus() {
+        this.focused = true;
+      },
+      setSelectionRange(a, b) {
+        this.selectionStart = a;
+        this.selectionEnd = b;
+      },
+      setRangeText(text, from, to, mode) {
+        this.value = this.value.slice(0, from) + text + this.value.slice(to);
+        if (mode === 'end') {
+          this.selectionStart = from + text.length;
+          this.selectionEnd = from + text.length;
+        }
+      },
+      dispatchEvent(ev) {
+        events.push(ev.type);
+      },
+      ownerDocument: useExec
+        ? {
+            execCommand(cmd, _, text) {
+              if (cmd !== 'insertText') return false;
+              const from = el.selectionStart;
+              const to = el.selectionEnd;
+              el.value = el.value.slice(0, from) + text + el.value.slice(to);
+              el.selectionStart = from + text.length;
+              el.selectionEnd = from + text.length;
+              return true;
+            },
+          }
+        : {},
+    };
+    return { el, events };
+  };
+
+  // Caret insertion (fallback setRangeText)
+  const a = makeEl('смотри  тут', 7, 7, false);
+  assert.equal(insertTextAtSelection(a.el, 'file:///repo/uploads/a.png'), true);
+  assert.equal(a.el.value, 'смотри file:///repo/uploads/a.png тут');
+  assert.equal(a.el.selectionStart, 33);
+  assert.equal(a.el.selectionEnd, 33);
+  assert.equal(a.el.focused, true);
+  assert.deepEqual(a.events, ['input']);
+
+  // Selection replacement (native execCommand)
+  const b = makeEl('сравни OLD и NEW', 7, 10, true);
+  assert.equal(insertTextAtSelection(b.el, 'file:///repo/uploads/image%20%285%29.png'), true);
+  assert.equal(b.el.value, 'сравни file:///repo/uploads/image%20%285%29.png и NEW');
+  assert.equal(b.el.selectionStart, 47);
+  assert.equal(b.el.selectionEnd, 47);
 });

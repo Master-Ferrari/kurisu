@@ -29,6 +29,38 @@ export function moveComposerLines(el, up) {
   el.setSelectionRange(start + offset, end + offset, selectionDirection);
 }
 
+export function insertTextAtSelection(el, text) {
+  const snippet = String(text ?? '');
+  if (!el || !snippet) return false;
+  if (el.disabled || el.readOnly) return false;
+  const val = String(el.value ?? '');
+  const start =
+    typeof el.selectionStart === 'number'
+      ? Math.max(0, Math.min(el.selectionStart, val.length))
+      : val.length;
+  const end =
+    typeof el.selectionEnd === 'number'
+      ? Math.max(start, Math.min(el.selectionEnd, val.length))
+      : start;
+  el.focus?.({ preventScroll: true });
+  el.setSelectionRange?.(start, end);
+  let inserted = false;
+  try {
+    inserted = Boolean(el.ownerDocument?.execCommand?.('insertText', false, snippet));
+  } catch {}
+  if (!inserted) {
+    if (typeof el.setRangeText === 'function') {
+      el.setRangeText(snippet, start, end, 'end');
+    } else {
+      el.value = val.slice(0, start) + snippet + val.slice(end);
+      const caret = start + snippet.length;
+      el.setSelectionRange?.(caret, caret);
+    }
+    el.dispatchEvent?.(new Event('input', { bubbles: true }));
+  }
+  return true;
+}
+
 export function resolveComposerSubmitAction({
   rightView = 'chat',
   consoleReady = false,

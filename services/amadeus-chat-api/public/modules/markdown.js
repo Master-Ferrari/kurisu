@@ -1,4 +1,12 @@
-import { hasCustomWebLinkOpener, openWebLink, openWebLinkExternal } from './web-links.js';
+import {
+  hasCustomWebLinkOpener,
+  isUnsafeUriScheme,
+  openExternalAppLink,
+  openWebLink,
+  openWebLinkExternal,
+  parseExternalAppUrl,
+} from './web-links.js';
+import { formatAttachmentName } from './composer-attachments.js';
 import { fitText, textWidth, wrapWords } from '../framemono/index.js';
 import { PALETTE } from './constants.js';
 import {
@@ -100,8 +108,11 @@ export function setMarkdownUiHandlers({ onRedraw = null, onPreviewImage = null, 
 
 const PARSE_BLOCKS_CACHE = new Map();
 const PARSE_BLOCKS_CACHE_MAX = 500;
-const PLAIN_INLINE_MD_RE = /[\\*_`~[$]|https?:\/\/|conversation:\/\/|amadeus:\/\/(?:chat|legacy)\//i;
+const PLAIN_INLINE_MD_RE =
+  /[\\*_`~[$]|:\/\/|\b(?:localhost(?:[:/]|$)|www\.|(?:mailto|tel|magnet|spotify|ms-settings):)|\b\d{1,3}(?:\.\d{1,3}){3}:\d+/i;
 const CHAT_REF_RE = /^amadeus:\/\/(chat|legacy)\/([a-z0-9_-]+)(?:\/([1-9]\d*))?$/i;
+const SPECIAL_SCHEME_RE =
+  /^(?:mailto:[^\s<>"'`@]+@[^\s<>"'`]+|tel:\+?[0-9][0-9().-]{2,}|magnet:\?[^\s<>"'`]+|spotify:[a-z]+:[a-z0-9]+|ms-settings:[a-z0-9_-]+)/i;
 
 export function parseChatRefUri(url) {
   const m = String(url || '').trim().match(CHAT_REF_RE);
@@ -122,6 +133,244 @@ export function chatRefLabel(url) {
   if (!parsed) return null;
   const title = mdUiHandlers.getChatTitle?.(parsed.chatRef)?.trim() || 'диалог';
   return parsed.msgNum ? `(${title} #${parsed.msgNum})` : `(${title})`;
+}
+
+export function fileRefLabel(url, maxWidth = 32) {
+  const raw = String(url || '').trim();
+  if (!/^file:\/\/\//i.test(raw)) return null;
+  let clean = raw
+    .replace(/^file:\/\/\/(?=[A-Za-z]:)/i, '')
+    .replace(/^file:\/\//i, '')
+    .replace(/[#?].*$/, '');
+  try {
+    clean = decodeURIComponent(clean);
+  } catch {}
+  const base = clean.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+  if (!base) return null;
+  return maxWidth > 0 ? formatAttachmentName(base, maxWidth) : base;
+}
+
+function countChar(str, ch) {
+  let n = 0;
+  for (let k = 0; k < str.length; k++) if (str[k] === ch) n++;
+  return n;
+}
+
+function trimBareLinkCandidate(raw) {
+  let s = String(raw || '');
+  while (s.length > 0) {
+    const last = s[s.length - 1];
+    if (/[.,;:!?»'"`]/.test(last)) {
+      s = s.slice(0, -1);
+      continue;
+    }
+    if (last === ')' && countChar(s, ')') > countChar(s, '(')) {
+      s = s.slice(0, -1);
+      continue;
+    }
+    if (last === ']' && countChar(s, ']') > countChar(s, '[')) {
+      s = s.slice(0, -1);
+      continue;
+    }
+    if (last === '}' && countChar(s, '}') > countChar(s, '{')) {
+      s = s.slice(0, -1);
+      continue;
+    }
+    break;
+  }
+  return s;
+}
+
+function isValidIpv4Port(s) {
+  const m = String(s || '').match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{1,5})(?:\/|$)/);
+  if (!m) return false;
+  for (let k = 1; k <= 4; k++) {
+    if (Number(m[k]) > 255) return false;
+  }
+  const port = Number(m[5]);
+  return port >= 1 && port <= 65535;
+}
+
+function findClosingLinkParen(s, openIdx) {
+  let depth = 0;
+  for (let k = openIdx; k < s.length; k++) {
+    const ch = s[k];
+    if (ch === '\n') return -1;
+    if (ch === '\\' && k + 1 < s.length) {
+      k++;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      if (depth === 0) return k;
+      depth--;
+    }
+  }
+  return -1;
+}
+
+export function normalizeMarkdownLinkUrl(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw || /[\x00-\x1f\x7f]/.test(raw)) return '';
+  if (CHAT_REF_RE.test(raw)) return raw;
+  if (/^(?:file:\/\/\/|explorer:\/\/|conversation:\/\/)/i.test(raw)) return raw;
+  if (/^https?:\/\/\S+$/i.test(raw)) {
+    try {
+      const u = new URL(raw);
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && u.hostname) return raw;
+    } catch {}
+    return '';
+  }
+  if (/^sandbox:(?:\/\/)?\/[^\n<>"'`]+$/i.test(raw)) {
+    return `file://${raw.replace(/^sandbox:(?:\/\/)?/i, '')}`;
+  }
+  if (/^\/[^\n<>"'`]+$/.test(raw)) {
+    return `file://${raw}`;
+  }
+  if (/^[A-Za-z]:[\\/][^\n<>"'`]+$/.test(raw)) {
+    return `explorer://${raw}`;
+  }
+  if (/^localhost(?::\d{1,5}(?:\/[^\s<>"'`]*)?|\/[^\s<>"'`]+)$/i.test(raw)) {
+    const portM = raw.match(/^localhost:(\d+)/i);
+    if (!portM || (Number(portM[1]) >= 1 && Number(portM[1]) <= 65535)) {
+      return `http://${raw}`;
+    }
+    return '';
+  }
+  if (isValidIpv4Port(raw)) return `http://${raw}`;
+  if (/^\[[0-9a-f:]+\]:\d{1,5}(?:\/[^\s<>"'`]*)?$/i.test(raw)) {
+    try {
+      const u = new URL(`http://${raw}`);
+      if (u.hostname && u.port) return `http://${raw}`;
+    } catch {}
+    return '';
+  }
+  if (/^www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?(?:\/[^\s<>"'`]*)?$/i.test(raw)) {
+    try {
+      const u = new URL(`https://${raw}`);
+      if (u.hostname && u.hostname.includes('.')) return `https://${raw}`;
+    } catch {}
+    return '';
+  }
+  const schemeM = raw.match(/^([a-z][a-z0-9+.-]{1,31}):\/\/\S+$/i);
+  if (schemeM) {
+    if (isUnsafeUriScheme(schemeM[1])) return '';
+    return parseExternalAppUrl(raw) ? raw : '';
+  }
+  if (SPECIAL_SCHEME_RE.test(raw)) {
+    return parseExternalAppUrl(raw) ? raw : '';
+  }
+  return '';
+}
+
+function matchBareLink(s, i) {
+  const ch = s[i];
+  if (!ch) return null;
+  if (i > 0 && !/[\s([{"'«,:;—–-]/.test(s[i - 1])) return null;
+  const rest = s.slice(i);
+
+  // IPv6 literal with port: [::1]:5173/path
+  if (ch === '[') {
+    const mIp6 = rest.match(/^\[[0-9a-f:]+\]:\d{1,5}(?:\/[^\s<>"'`]*)?/i);
+    if (!mIp6) return null;
+    const candidate = trimBareLinkCandidate(mIp6[0]);
+    try {
+      const u = new URL(`http://${candidate}`);
+      if (u.hostname && u.port) return { raw: candidate, url: `http://${candidate}`, label: candidate };
+    } catch {}
+    return null;
+  }
+
+  // IPv4 with port: 127.0.0.1:8080/api
+  if (ch >= '0' && ch <= '9') {
+    const mIp4 = rest.match(/^(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}(?:\/[^\s<>"'`]*)?/);
+    if (!mIp4) return null;
+    const candidate = trimBareLinkCandidate(mIp4[0]);
+    if (isValidIpv4Port(candidate)) {
+      return { raw: candidate, url: `http://${candidate}`, label: candidate };
+    }
+    return null;
+  }
+
+  if (!/[a-z]/i.test(ch)) return null;
+
+  // Fast check for scheme://
+  const protoEnd = rest.indexOf('://');
+  if (protoEnd >= 2 && protoEnd <= 32) {
+    const mChat = rest.match(/^amadeus:\/\/(?:chat|legacy)\/[a-z0-9_-]+(?:\/[1-9]\d*)?/i);
+    if (mChat) {
+      return { raw: mChat[0], url: mChat[0], label: mChat[0] };
+    }
+    const mScheme = rest.match(/^([a-z][a-z0-9+.-]{1,31}):\/\/[^\s<>"'`]+/i);
+    if (mScheme) {
+      const scheme = mScheme[1].toLowerCase();
+      if (isUnsafeUriScheme(scheme)) return null;
+      const candidate = trimBareLinkCandidate(mScheme[0]);
+      const afterProto = candidate.slice(scheme.length + 3);
+      if (!afterProto) return null;
+      if (scheme === 'http' || scheme === 'https') {
+        try {
+          const u = new URL(candidate);
+          if (!u.hostname) return null;
+        } catch {
+          return null;
+        }
+        return { raw: candidate, url: candidate, label: candidate };
+      }
+      if (scheme === 'file') {
+        if (!/^file:\/\/\/.+/i.test(candidate)) return null;
+        return { raw: candidate, url: candidate, label: candidate };
+      }
+      if (scheme === 'conversation' || scheme === 'explorer') {
+        return { raw: candidate, url: candidate, label: candidate };
+      }
+      if (parseExternalAppUrl(candidate)) {
+        return { raw: candidate, url: candidate, label: candidate };
+      }
+      return null;
+    }
+  }
+
+  // Special non-slash URI schemes (mailto:, tel:, magnet:, spotify:, ms-settings:)
+  if (/[mts]/i.test(ch)) {
+    const mSpecial = rest.match(SPECIAL_SCHEME_RE);
+    if (mSpecial) {
+      const candidate = trimBareLinkCandidate(mSpecial[0]);
+      if (candidate && parseExternalAppUrl(candidate)) {
+        return { raw: candidate, url: candidate, label: candidate };
+      }
+    }
+  }
+
+  // Bare localhost with port or path: localhost:3000, localhost/api
+  if (ch === 'l' || ch === 'L') {
+    const mLocal = rest.match(/^localhost(?::\d{1,5}(?:\/[^\s<>"'`]*)?|\/[^\s<>"'`]+)/i);
+    if (mLocal) {
+      const candidate = trimBareLinkCandidate(mLocal[0]);
+      if (/^localhost(?::\d{1,5}(?:\/.*)?|\/.+)$/i.test(candidate)) {
+        const portM = candidate.match(/^localhost:(\d+)/i);
+        if (!portM || (Number(portM[1]) >= 1 && Number(portM[1]) <= 65535)) {
+          return { raw: candidate, url: `http://${candidate}`, label: candidate };
+        }
+      }
+    }
+  }
+
+  // Bare www. domains: www.example.com/path
+  if (ch === 'w' || ch === 'W') {
+    const mWww = rest.match(/^www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?(?:\/[^\s<>"'`]*)?/i);
+    if (mWww) {
+      const candidate = trimBareLinkCandidate(mWww[0]);
+      try {
+        const u = new URL(`https://${candidate}`);
+        if (u.hostname && u.hostname.includes('.')) {
+          return { raw: candidate, url: `https://${candidate}`, label: candidate };
+        }
+      } catch {}
+    }
+  }
+
+  return null;
 }
 
 export function stripOuterLinkParens(rawLabel) {
@@ -185,7 +434,11 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
     flush();
     const chatLabel = chatRefLabel(url);
     const isWeb = /^https?:\/\//i.test(url);
-    const rawLabel = chatLabel !== null ? chatLabel : stripOuterLinkParens(label) || String(url || '').trim();
+    const bareFileLabel = chatLabel === null && label === url ? fileRefLabel(url) : null;
+    const rawLabel =
+      chatLabel !== null
+        ? chatLabel
+        : bareFileLabel || stripOuterLinkParens(label) || String(url || '').trim();
     const text = chatLabel ?? formatLinkButtonText(rawLabel);
     const linkStyle = chatLabel === null
       ? { color: resolveInlineLinkColor(style?.color), underline: false, buttonGroup: Symbol() }
@@ -232,7 +485,7 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
       if (end > i + 1) {
         const code = s.slice(i + 1, end);
         const style = { ...baseStyle, color: PALETTE.codeInk, italic: false };
-        if (CHAT_REF_RE.test(code)) {
+        if (CHAT_REF_RE.test(code) || /^file:\/\/\/(?:repo|files)\//i.test(code)) {
           pushLink(code, code, style);
         } else {
           flush();
@@ -259,20 +512,11 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
     if (s[i] === '[') {
       const closeBr = s.indexOf(']', i + 1);
       if (closeBr > i + 1 && s[closeBr + 1] === '(') {
-        const closePar = s.indexOf(')', closeBr + 2);
+        const closePar = findClosingLinkParen(s, closeBr + 2);
         if (closePar > closeBr + 2) {
           const label = s.slice(i + 1, closeBr);
           const rawUrl = s.slice(closeBr + 2, closePar).trim();
-          let url = '';
-          if (CHAT_REF_RE.test(rawUrl) || /^(?:https?:\/\/|file:\/\/\/|explorer:\/\/|conversation:\/\/)/i.test(rawUrl)) {
-            url = rawUrl;
-          } else if (/^sandbox:(?:\/\/)?\/[^\s<>)"'`]+$/i.test(rawUrl)) {
-            url = `file://${rawUrl.replace(/^sandbox:(?:\/\/)?/i, '')}`;
-          } else if (/^\/[^\s<>)"'`]+$/.test(rawUrl)) {
-            url = `file://${rawUrl}`;
-          } else if (/^[A-Za-z]:[\\/][^\n<>)"'`]+$/.test(rawUrl)) {
-            url = `explorer://${rawUrl}`;
-          }
+          const url = normalizeMarkdownLinkUrl(rawUrl);
           if (url) {
             pushLink(url, label);
             i = closePar + 1;
@@ -281,15 +525,12 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
         }
       }
     }
-    // Bare links in message text.
-    if (/[hca]/i.test(s[i])) {
-      const rest = s.slice(i);
-      const mUrl = rest.match(/^(?:amadeus:\/\/(?:chat|legacy)\/[a-z0-9_-]+(?:\/[1-9]\d*)?|(?:https?:\/\/|conversation:\/\/)[^\s<>)\]"'`]+)/i);
-      if (mUrl && mUrl[0].length > 10) {
-        let url = mUrl[0];
-        while (url.length > 10 && /[.,;:!?]$/.test(url)) url = url.slice(0, -1);
-        pushLink(url, url);
-        i += url.length;
+    // Bare links in message text (web URLs, localhost/IP, app schemes, chat refs, file/attachment refs).
+    if (s[i] === '[' || /[a-z0-9]/i.test(s[i])) {
+      const bare = matchBareLink(s, i);
+      if (bare) {
+        pushLink(bare.url, bare.label);
+        i += bare.raw.length;
         continue;
       }
     }
@@ -925,6 +1166,8 @@ export function renderMarkdownBlocksToItems(
       onOpenLink(url, label);
     } else if (/^https?:\/\//i.test(url)) {
       openWebLink(url);
+    } else if (parseExternalAppUrl(url)) {
+      openExternalAppLink(url);
     }
   };
   const emitInlineLinkHits = (rowY, startX, runs, maxW) => {

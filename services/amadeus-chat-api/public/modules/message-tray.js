@@ -2,6 +2,7 @@ import { fitText, textWidth } from '/app/framemono/index.js';
 import { PALETTE } from './constants.js';
 import { formatBytes } from './formatters.js';
 import { stripOuterLinkParens } from './markdown.js?v=3.0.12';
+import { openExternalAppLink, parseExternalAppUrl } from './web-links.js';
 
 export function buildMessageTrayPlan({
   idx,
@@ -28,6 +29,7 @@ export function buildMessageTrayPlan({
   openExplorerLink,
   openWebLink,
   openWebLinkExternal,
+  openFileLink = null,
 }) {
   const shownArtNames = new Set();
   const imagePreviews = [];
@@ -69,14 +71,15 @@ export function buildMessageTrayPlan({
     });
   }
 
-  // 2. Duplicated clickable buttons for markdown links (https://, file://, or conversation://)
+  // 2. Duplicated clickable buttons for markdown links (http(s)://, app URIs, file://, or conversation://)
   if (!isUser && !m.streaming && mdLinks.length) {
     const ownerId = state.me?.owner || '';
     mdLinks.slice(0, 8).forEach((lnk, li) => {
       const isWeb = /^https?:\/\//i.test(lnk.url);
       const isFile = !state.snapshotMode && /^file:\/\//i.test(lnk.url);
       const isConv = !state.snapshotMode && /^conversation:\/\//i.test(lnk.url);
-      if (!isWeb && !isFile && !isConv) return;
+      const isApp = !isWeb && !isFile && !isConv && Boolean(parseExternalAppUrl(lnk.url));
+      if (!isWeb && !isFile && !isConv && !isApp) return;
       const convId = isConv ? lnk.url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim() : '';
       const cleanFilePath = isFile ? cleanFileUrlToPath(lnk.url) : '';
       const baseName = cleanFilePath.split(/[\\/]/).pop() || '';
@@ -84,12 +87,13 @@ export function buildMessageTrayPlan({
       const isPreviewable = isFile && previewableFileExtRe.test(cleanFilePath);
       if (isMdFile && baseName && shownArtNames.has(baseName.toLowerCase())) return;
       const storageMarkers = ownerId ? [`/users/${ownerId}`, `/user-repos/${ownerId}`] : [];
-      const inPersonalStorage = isFile && storageMarkers.some((mk) => cleanFilePath.includes(mk));
+      const matchedStorageMarker = isFile ? storageMarkers.find((mk) => cleanFilePath.includes(mk)) || '' : '';
+      const inPersonalStorage = Boolean(matchedStorageMarker);
       const isSandboxPersonal = isFile && /^\/(?:repo|files)\//.test(cleanFilePath);
       const isSandboxPath = isSandboxPersonal || (isFile && /^\/project-\d+\//.test(cleanFilePath));
       const rawLabel =
         stripOuterLinkParens(lnk.label) ||
-        (isConv ? `разговор ${convId.slice(0, 8)}` : isWeb ? lnk.url : baseName || 'файл');
+        (isConv ? `разговор ${convId.slice(0, 8)}` : isWeb || isApp ? lnk.url : baseName || 'файл');
 
       if (isWeb && hasCustomWebOpener) {
         const arrowTxt = '[↗]';
@@ -127,7 +131,7 @@ export function buildMessageTrayPlan({
 
       const prefix = isConv
         ? '💬 '
-        : isWeb
+        : isWeb || isApp
           ? '↗ '
           : isMdFile
             ? '≡ '
@@ -151,8 +155,12 @@ export function buildMessageTrayPlan({
                   openConversationLink?.(convId, lnk.label || 'разговор');
                 } else if (isWeb) {
                   openWebLink(lnk.url);
+                } else if (isApp) {
+                  openExternalAppLink(lnk.url);
+                } else if (openFileLink) {
+                  openFileLink(lnk.url, lnk.label || baseName);
                 } else if (inPersonalStorage && !isMdFile) {
-                  const rel = cleanFilePath.slice(cleanFilePath.indexOf(storageMarker) + storageMarker.length).replace(/^\/+/, '');
+                  const rel = cleanFilePath.slice(cleanFilePath.indexOf(matchedStorageMarker) + matchedStorageMarker.length).replace(/^\/+/, '');
                   const parts = rel ? rel.split('/') : [];
                   const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
                   openStorageView?.(dirRel, rel);

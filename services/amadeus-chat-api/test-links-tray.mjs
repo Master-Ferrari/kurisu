@@ -346,3 +346,105 @@ test('inline links always have distinct color from body text across all 14 theme
     Object.assign(PALETTE, prevPalette);
   }
 });
+
+test('parses short http://, localhost, IPv4/IPv6, www, app URIs and attachment file:/// quotes while rejecting unsafe schemes', () => {
+  const openedDesktop = [];
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    runtime: { BrowserOpenURL: (u) => openedDesktop.push(u) },
+  };
+  try {
+    const runs = md.parseInlineMarkdown(
+      'проверь http://a.b, http://localhost:3000, localhost:5173/app, 127.0.0.1:8080/api, [::1]:8000/v1, www.example.com/docs, steam://run/570, tg://resolve?domain=durov, vscode://file/c:/repo/app.js:10, mailto:hi@example.com и file:///repo/uploads/2026-12-23/image%20%285%29.png. Не трогай javascript:alert(1), data:text/html,hi, app.js и localhost без порта.',
+      {}
+    );
+    const links = runs.filter((r) => r.href).map((r) => [r.text, r.href]);
+    assert.deepEqual(links, [
+      ['(http://a.b)', 'http://a.b'],
+      ['(http://localhost:3000)', 'http://localhost:3000'],
+      ['(localhost:5173/app)', 'http://localhost:5173/app'],
+      ['(127.0.0.1:8080/api)', 'http://127.0.0.1:8080/api'],
+      ['([::1]:8000/v1)', 'http://[::1]:8000/v1'],
+      ['(www.example.com/docs)', 'https://www.example.com/docs'],
+      ['(steam://run/570)', 'steam://run/570'],
+      ['(tg://resolve?domain=durov)', 'tg://resolve?domain=durov'],
+      ['(vscode://file/c:/repo/app.js:10)', 'vscode://file/c:/repo/app.js:10'],
+      ['(mailto:hi@example.com)', 'mailto:hi@example.com'],
+      ['(image (5).png)', 'file:///repo/uploads/2026-12-23/image%20%285%29.png'],
+    ]);
+
+    // External app URLs open via openExternalAppLink, while javascript:/data: are blocked
+    assert.equal(webLinks.openExternalAppLink('steam://run/570'), true);
+    assert.equal(webLinks.openExternalAppLink('mailto:hi@example.com'), true);
+    assert.equal(webLinks.openExternalAppLink('javascript:alert(1)'), false);
+    assert.equal(webLinks.openExternalAppLink('data:text/html,hi'), false);
+    assert.deepEqual(openedDesktop, ['steam://run/570', 'mailto:hi@example.com']);
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
+test('clicking a quoted attachment link in a message opens the matched attachment in the media viewer', () => {
+  const imgFile = {
+    kind: 'image',
+    name: 'image (5).png',
+    mime: 'image/png',
+    size: 2048000,
+    url: '/app/api/media/tok_img5',
+    downloadUrl: '/app/api/media/tok_img5?download=1',
+  };
+  const txtFile = {
+    kind: 'file',
+    name: 'notes.md',
+    mime: 'text/markdown',
+    size: 512,
+    url: '/app/api/media/tok_notes',
+    downloadUrl: '/app/api/media/tok_notes?download=1',
+  };
+  const msg = {
+    entryId: 'u1',
+    num: 1,
+    role: 'user',
+    kind: 'chat',
+    text: 'сравни file:///repo/uploads/2026-12-23/image%20%285%29.png и file:///repo/uploads/2026-12-23/notes.md',
+    files: [imgFile, txtFile],
+    timestamp: 3000,
+  };
+  const ctx = makeMsgCtx([msg]);
+  const built = buildMessageItems(ctx, 100, 40);
+
+  const imgQuoteBtn = built.items.find((it) => it.type === 'button' && it.text === '(image (5).png)');
+  const txtQuoteBtn = built.items.find((it) => it.type === 'button' && it.text === '(notes.md)');
+  assert.ok(imgQuoteBtn, 'quoted image renders as inline button');
+  assert.ok(txtQuoteBtn, 'quoted text attachment renders as inline button');
+
+  imgQuoteBtn.onActivate();
+  assert.equal(ctx.state.modal?.kind, 'media-preview');
+  assert.equal(ctx.state.modal?.file?.url, '/app/api/media/tok_img5');
+  assert.equal(ctx.state.modal?.file?.kind, 'image');
+
+  txtQuoteBtn.onActivate();
+  assert.equal(ctx.state.modal?.kind, 'media-preview');
+  assert.equal(ctx.state.modal?.file?.url, '/app/api/media/tok_notes');
+  assert.equal(ctx.state.modal?.file?.viewerKind, 'text');
+
+  // Fallback to openCloudFileByPath when attachment is not in message.files
+  const cloudOpened = [];
+  const msg2 = {
+    entryId: 'u2',
+    num: 2,
+    role: 'user',
+    kind: 'chat',
+    text: 'открой file:///repo/uploads/2026-12-20/old%20shot.png',
+    files: [],
+    timestamp: 4000,
+  };
+  const ctx2 = makeMsgCtx([msg2], {
+    openCloudFileByPath: (p, l) => cloudOpened.push([p, l]),
+  });
+  const built2 = buildMessageItems(ctx2, 100, 40);
+  const oldBtn = built2.items.find((it) => it.type === 'button' && it.text === '(old shot.png)');
+  assert.ok(oldBtn);
+  oldBtn.onActivate();
+  assert.deepEqual(cloudOpened, [['/repo/uploads/2026-12-20/old shot.png', 'old shot.png']]);
+});

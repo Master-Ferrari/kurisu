@@ -1,6 +1,102 @@
-import { fitText } from '../framemono/grid.js';
+import { fitText, glyphs, textWidth, widthOf } from '../framemono/grid.js';
 
 export const COMPOSER_ATTACH_ROWS = 6;
+
+function takePrefixGlyphs(gs, maxW) {
+  let out = '';
+  let used = 0;
+  let count = 0;
+  for (let i = 0; i < gs.length; i++) {
+    const w = widthOf(gs[i]);
+    if (used + w > maxW) break;
+    out += gs[i];
+    used += w;
+    count++;
+  }
+  return { text: out, width: used, count };
+}
+
+function takeSuffixGlyphs(gs, maxW) {
+  let used = 0;
+  let start = gs.length;
+  for (let i = gs.length - 1; i >= 0; i--) {
+    const w = widthOf(gs[i]);
+    if (used + w > maxW) break;
+    used += w;
+    start = i;
+  }
+  return { text: gs.slice(start).join(''), width: used, count: gs.length - start };
+}
+
+export function formatAttachmentName(name = '', maxWidth = 13) {
+  const clean = String(name || '').replace(/[\r\n\t]/g, ' ');
+  const limit = Math.floor(Number(maxWidth) || 0);
+  if (limit <= 0 || !clean) return '';
+  if (textWidth(clean) <= limit) return clean;
+  if (limit <= 3) return fitText(clean, limit, true);
+
+  const dot = clean.lastIndexOf('.');
+  const hasExt = dot > 0 && dot < clean.length - 1;
+  if (hasExt) {
+    const stem = clean.slice(0, dot);
+    const ext = clean.slice(dot);
+    const extW = textWidth(ext);
+    const stemBudget = limit - extW - 1;
+    if (stemBudget >= 2) {
+      const stemGlyphs = glyphs(stem);
+      const headBudget = Math.ceil(stemBudget / 2);
+      const head = takePrefixGlyphs(stemGlyphs, headBudget);
+      const tailBudget = Math.max(0, stemBudget - head.width);
+      const tail = takeSuffixGlyphs(stemGlyphs.slice(head.count), tailBudget);
+      const extraHead = stemBudget - head.width - tail.width;
+      const finalHead = extraHead > 0 ? takePrefixGlyphs(stemGlyphs, head.width + extraHead) : head;
+      return `${finalHead.text}…${tail.text}${ext}`;
+    }
+    if (stemBudget === 1) {
+      const stemGlyphs = glyphs(stem);
+      const head = takePrefixGlyphs(stemGlyphs, 1);
+      if (head.text) return `${head.text}…${ext}`;
+    }
+  }
+
+  const bodyBudget = limit - 1;
+  const allGlyphs = glyphs(clean);
+  const headBudget = Math.ceil(bodyBudget / 2);
+  const head = takePrefixGlyphs(allGlyphs, headBudget);
+  const tailBudget = Math.max(0, bodyBudget - head.width);
+  const tail = takeSuffixGlyphs(allGlyphs.slice(head.count), tailBudget);
+  return `${head.text}…${tail.text}`;
+}
+
+function encodeQuotePathSegment(seg) {
+  return String(seg || '').replace(
+    /[\s%#?()\[\]<>"'`\\{}|^]/g,
+    (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')
+  );
+}
+
+function hasExternalVmWorkspace(workspace) {
+  if (!workspace || typeof workspace !== 'object') return false;
+  const items = workspace.mode === 'multi' && Array.isArray(workspace.items) ? workspace.items : [workspace];
+  return items.some((it) => it && typeof it === 'object' && it.mode === 'vm');
+}
+
+export function buildAttachmentQuoteRef(att, { workspace = null } = {}) {
+  if (!att || typeof att !== 'object') return '';
+  const rel = String(att.relPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  const mountRoot = hasExternalVmWorkspace(workspace) ? 'files' : 'repo';
+  if (rel) {
+    const encoded = rel
+      .split('/')
+      .filter(Boolean)
+      .map(encodeQuotePathSegment)
+      .join('/');
+    if (encoded) return `file:///${mountRoot}/${encoded}`;
+  }
+  const name = String(att.name || '').trim().replace(/[\\/]+/g, '_');
+  if (name) return `file:///${mountRoot}/${encodeQuotePathSegment(name)}`;
+  return '';
+}
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|ico|heic|heif)$/i;
 const VIDEO_EXT_RE = /\.(?:mp4|mov|webm|mkv|avi|m4v|ogv|3gp)$/i;
@@ -321,6 +417,7 @@ export function buildComposerAttachmentItems({
   formatBytes = (b) => `${b || 0} B`,
   onRemove,
   onPreview,
+  onQuote,
 } = {}) {
   if (!Array.isArray(attachments) || !attachments.length || width < 1) return null;
 
@@ -415,17 +512,19 @@ export function buildComposerAttachmentItems({
         fit: 'cover',
         bg: palette.cardBg || palette.background,
         label: name,
+        ...(onPreview && mediaSrc ? { onActivate: () => onPreview(att, mediaSrc) } : {}),
       });
     }
 
-    // 3. Filename (truncates with ellipsis, smoothly marquees on hover if longer than infoW)
+    // 3. Filename with smart middle truncation preserving extension (назва…ние.png)
     cardItems.push({
       id: `patt-name-${key}`,
       type: 'text',
       x: infoX,
       y: 1,
       width: infoW,
-      text: name,
+      text: formatAttachmentName(name, infoW),
+      label: name,
       color: isError ? palette.negative : palette.foreground,
     });
 
@@ -447,7 +546,7 @@ export function buildComposerAttachmentItems({
       color: isUploading ? palette.amber || palette.muted : isError ? palette.negative : palette.muted,
     });
 
-    // 5. Progress bar while uploading, error text on failure, or file type summary when ready
+    // 5. Progress bar while uploading, error text on failure, or (цитировать) button when ready
     if (isUploading) {
       const filled = Math.max(0, Math.min(infoW, Math.round((pct / 100) * infoW)));
       const rest = Math.max(0, infoW - filled);
@@ -474,13 +573,15 @@ export function buildComposerAttachmentItems({
       });
     } else {
       cardItems.push({
-        id: `patt-sub-${key}`,
-        type: 'text',
+        id: `patt-quote-${key}`,
+        type: 'button',
         x: infoX,
         y: 3,
         width: infoW,
-        text: fitText(formatAttachmentSubtitle({ ...att, kind }), infoW, true),
-        color: palette.dim,
+        text: '[цитировать]',
+        color: palette.muted,
+        label: `цитировать файл ${name}`,
+        onActivate: () => onQuote?.(att),
       });
     }
 

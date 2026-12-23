@@ -1,5 +1,13 @@
 import { buildMessageTrayPlan, emitMessageTrayItems } from './message-tray.js';
-import { getWebLinkOpenersVersion, hasCustomWebLinkOpener, openWebLink, openWebLinkExternal } from './web-links.js';
+import {
+  getWebLinkOpenersVersion,
+  hasCustomWebLinkOpener,
+  openExternalAppLink,
+  openWebLink,
+  openWebLinkExternal,
+  parseExternalAppUrl,
+} from './web-links.js';
+import { resolveArtifactMediaFile, resolveArtifactTextFile } from './media-viewer.js';
 import { buildMessageSelectionRegion, fitButtonText, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
 import { buildStepsDividerItems, formatBytes, formatCountdownCompact, formatElapsed, formatShortTime, formatTokensShort, resolveMessageBubbleBodyWidth, resolveMessageTrackLayout } from './formatters.js';
@@ -292,6 +300,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     loadStorageDir,
     openMarkdownArtifactByPath,
     openMarkdownArtifactModal,
+    openCloudFileByPath,
     downloadMediaFile,
     copyCode,
     copyMessageRefLink,
@@ -527,14 +536,99 @@ export function buildMessageItems(ctx, innerW, viewH) {
     if (!native) return state.me?.devices?.some(d => d.online || d.mcpOnline);
     return native.ownerFile && /\.(?:png|gif|jpe?g|webp|bmp|avif|mp4|mov|webm|m4v)$/i.test(path);
   };
-  const openInlineOrCardLink = (rawUrl, label = '') => {
+  const extractCloudRelPath = (cleanFilePath, ownerId) => {
+    const norm = String(cleanFilePath || '').replace(/\\/g, '/');
+    if (/^\/(?:repo|files)\//.test(norm)) {
+      return norm.replace(/^\/(?:repo|files)\/+/, '');
+    }
+    const markers = ownerId ? [`/users/${ownerId}/`, `/user-repos/${ownerId}/`] : [];
+    for (const mk of markers) {
+      const idx = norm.indexOf(mk);
+      if (idx >= 0) return norm.slice(idx + mk.length).replace(/^\/+/, '');
+    }
+    return '';
+  };
+  const matchFileCandidate = (candidates, cleanFilePath, relPath, baseNameLower) => {
+    if (!Array.isArray(candidates) || !candidates.length) return null;
+    const normClean = String(cleanFilePath || '').replace(/\\/g, '/').toLowerCase();
+    const normRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+    if (normRel) {
+      for (const f of candidates) {
+        if (!f || f.missing || (!f.url && !f.previewUrl)) continue;
+        const fRel = String(f.relPath || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+        if (fRel && fRel === normRel) return f;
+        const fAbs = String(f.absPath || '').replace(/\\/g, '/').toLowerCase();
+        if (fAbs && (fAbs === normClean || fAbs.endsWith('/' + normRel))) return f;
+      }
+    }
+    if (baseNameLower) {
+      for (const f of candidates) {
+        if (!f || f.missing || (!f.url && !f.previewUrl)) continue;
+        if (String(f.name || '').trim().toLowerCase() === baseNameLower) return f;
+      }
+    }
+    return null;
+  };
+  const findAttachmentForPath = (cleanFilePath, msg, ownerId) => {
+    const relPath = extractCloudRelPath(cleanFilePath, ownerId);
+    const baseNameLower = (cleanFilePath.split(/[\\/]/).pop() || '').trim().toLowerCase();
+    if (!relPath && !baseNameLower) return null;
+    const direct = matchFileCandidate(msg?.files, cleanFilePath, relPath, baseNameLower);
+    if (direct) return direct;
+    const msgs = Array.isArray(state.messages) ? state.messages : [];
+    for (let mi = msgs.length - 1; mi >= 0; mi--) {
+      if (msgs[mi] === msg) continue;
+      const hit = matchFileCandidate(msgs[mi]?.files, cleanFilePath, relPath, baseNameLower);
+      if (hit) return hit;
+    }
+    const pendingHit = matchFileCandidate(state.pendingAttachments, cleanFilePath, relPath, baseNameLower);
+    if (pendingHit) return pendingHit;
+    const artHit = matchFileCandidate(state.artifacts, cleanFilePath, relPath, baseNameLower);
+    if (artHit) return artHit;
+    return null;
+  };
+  const openMatchedAttachment = (hit) => {
+    if (!hit) return false;
+    const normalized = {
+      source: hit.source || 'cloud',
+      ...hit,
+      url: hit.url || hit.previewUrl || '',
+    };
+    const mediaFile = resolveArtifactMediaFile(normalized);
+    if (mediaFile) {
+      state.modal = { kind: 'media-preview', file: mediaFile, artifact: normalized.id ? normalized : null };
+      draw();
+      return true;
+    }
+    const textFile = resolveArtifactTextFile(normalized);
+    if (textFile) {
+      state.modal = { kind: 'media-preview', file: textFile, artifact: normalized.id ? normalized : null };
+      draw();
+      return true;
+    }
+    if (normalized.url) {
+      state.modal = { kind: 'artifact-detail', artifact: normalized };
+      draw();
+      return true;
+    }
+    return false;
+  };
+  const openInlineOrCardLink = (rawUrl, label = '', msg = null) => {
     const url = String(rawUrl || '').trim();
     if (!url) return;
+    const ownerId = state.me?.owner || '';
     if (state.snapshotMode) {
-      if (/^https?:\/\//i.test(url)) openWebLink(url);
+      if (/^https?:\/\//i.test(url)) {
+        openWebLink(url);
+      } else if (/^file:\/\//i.test(url)) {
+        const cleanFilePath = cleanFileUrlToPath(url);
+        const hit = findAttachmentForPath(cleanFilePath, msg, ownerId);
+        if (hit) openMatchedAttachment(hit);
+      } else if (parseExternalAppUrl(url)) {
+        openExternalAppLink(url);
+      }
       return;
     }
-    const ownerId = state.me?.owner || '';
     if (/^amadeus:\/\/(?:chat|legacy)\//i.test(url)) {
       openChatRef(url);
     } else if (/^conversation:\/\//i.test(url)) {
@@ -555,12 +649,24 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const inPersonalStorage = Boolean(matchedStorageMarker);
       const isSandboxPersonal = /^\/(?:repo|files)\//.test(cleanFilePath);
       const isSandboxPath = isSandboxPersonal || /^\/project-\d+\//.test(cleanFilePath);
+      if (inPersonalStorage || isSandboxPersonal) {
+        const matched = findAttachmentForPath(cleanFilePath, msg, ownerId);
+        if (matched && openMatchedAttachment(matched)) return;
+      }
       if (inPersonalStorage && !/\.(?:md|markdown)$/i.test(cleanFilePath)) {
+        if (openCloudFileByPath) {
+          openCloudFileByPath(cleanFilePath, label || baseName);
+          return;
+        }
         const rel = cleanFilePath.slice(cleanFilePath.indexOf(matchedStorageMarker) + matchedStorageMarker.length).replace(/^\/+/, '');
         const parts = rel ? rel.split('/') : [];
         const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
         openStorageView?.(dirRel, rel);
       } else if (isSandboxPersonal && !isPreviewable) {
+        if (openCloudFileByPath) {
+          openCloudFileByPath(cleanFilePath, label || baseName);
+          return;
+        }
         const rel = cleanFilePath.replace(/^\/(?:repo|files)\/+/, '');
         const parts = rel ? rel.split('/') : [];
         const dirRel = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
@@ -573,6 +679,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
         navigator.clipboard?.writeText(cleanFilePath).catch(() => {});
         showNotice(`путь скопирован: ${cleanFilePath}`);
       }
+    } else if (parseExternalAppUrl(url)) {
+      openExternalAppLink(url);
     }
   };
 
@@ -1150,7 +1258,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
               seenCached.add(lnk.url);
               cachedLinks.push(lnk);
             },
-            onOpenLink: openInlineOrCardLink,
+            onOpenLink: (url, label) => openInlineOrCardLink(url, label, m),
             searchHighlight: null,
             isStreaming: false,
             messageFiles: m.files || null,
@@ -1198,7 +1306,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
           copiedCodeKey: state.copiedCodeKey,
           onCopyCode: copyCode,
           onCollectLink: collectLink,
-          onOpenLink: openInlineOrCardLink,
+          onOpenLink: (url, label) => openInlineOrCardLink(url, label, m),
           searchHighlight,
           isStreaming: Boolean(m.streaming),
           messageFiles: m.files || null,
@@ -1318,6 +1426,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       openExplorerLink,
       openWebLink,
       openWebLinkExternal,
+      openFileLink: (url, label) => openInlineOrCardLink(url, label, m),
     });
     const hasLowerDivider = !alignRight && (hasSteps || tray.hasTray);
 
