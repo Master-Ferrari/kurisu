@@ -304,7 +304,7 @@ export function buildChatSettingsCardItems(
 
   const maxTitleW = Math.max(8, w - (showClose ? 10 : 6));
   const nodeLabel = state.nodes?.find(n => n.id === s.nodeId)?.name || s.nodeId;
-  const route = nodeLabel ? nodeLabel + ' · ' + (isAgySess ? 'agy' : 'cdx') + ' · ' : '';
+  const route = nodeLabel ? nodeLabel + ' · ' + (sessEngine === 'agy' ? 'agy' : sessEngine === 'claude' ? 'cld' : 'cdx') + ' · ' : '';
   const boxTitle = fitText(route + String(title || ''), maxTitleW, true);
 
   const items = [

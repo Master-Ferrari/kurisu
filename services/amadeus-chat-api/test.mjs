@@ -5578,6 +5578,41 @@ test("chat settings card exposes separate ask-in-subchat and ask-in-new-chat but
     { session: { ...subSess, muted: false }, maxWidth: 72, isModal: true }
   );
   assert.equal(unmutedCard.items.find((i) => i.id === "cs-mute").text, "[замьютить]");
+
+  // Sessions with nodeId render node + engine route prefix for codex/agy/claude without crashing
+  for (const [engine, badge] of [
+    ["codex", "cdx"],
+    ["agy", "agy"],
+    ["claude", "cld"],
+  ]) {
+    const routedSess = {
+      key: `v3:${engine}:1:routed`,
+      title: "роутинг",
+      projectId: "p1",
+      nodeId: "nd1",
+      engine,
+      source: engine,
+      model: "openai/gpt-5",
+      workspace: { mode: "none" },
+      mcps: [],
+    };
+    const routedCtx = makeCtx(routedSess);
+    routedCtx.state.nodes = [{ id: "nd1", name: "nd1", online: true, engines: ["codex", "agy", "claude"] }];
+    const modalBuilt = buildChatSettingsCardItems(routedCtx, {
+      session: routedSess,
+      maxWidth: 72,
+      isModal: true,
+      title: "настройки диалога · роутинг",
+    });
+    assert.ok(modalBuilt.items.find((i) => i.id === "cs-box").title.startsWith(`nd1 · ${badge} · `));
+    const emptyBuilt = buildChatSettingsCardItems(routedCtx, {
+      session: routedSess,
+      maxWidth: 72,
+      isModal: false,
+      title: "новый диалог",
+    });
+    assert.ok(emptyBuilt.items.find((i) => i.id === "cs-box").title.startsWith(`nd1 · ${badge} · `));
+  }
 });
 
 test("FrameMono textBg fills internal spaces in messages without filling trailing width or breaking highlights", async (t) => {
