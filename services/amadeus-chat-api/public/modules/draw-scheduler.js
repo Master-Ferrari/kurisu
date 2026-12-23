@@ -340,6 +340,7 @@ export function applyIndicatorTick(ctx) {
     TYPING_DOTS,
     speechPlayer,
     isSessionWorking,
+    isSessionWaiting,
     sessionHasQuestion,
     sessionIndicator,
     branchDrag,
@@ -373,7 +374,11 @@ export function applyIndicatorTick(ctx) {
     if (sessView) {
       const sessPatches = [];
       for (const s of state.sessions) {
-        if (!isSessionWorking(s)) continue;
+        const isWorking = isSessionWorking(s);
+        const isWaiting = typeof isSessionWaiting === 'function'
+          ? isSessionWaiting(s)
+          : Number(s?.activeWaitsCount || 0) > 0;
+        if (!isWorking && !isWaiting) continue;
         const dotId = `sdot-${s.key}`;
         if (sessView._itemIndexById?.has(dotId)) {
           const isActive = state.rightView === 'chat' && s.key === state.activeKey;
@@ -381,7 +386,7 @@ export function applyIndicatorTick(ctx) {
           const isBranchTarget = branchDrag?.targetKey === s.key;
           const rawIndicator = isBranchTarget
             ? { text: '→', color: PALETTE.amber }
-            : sessionIndicator(s, { hasQuestion, isWorking: true, blinkOn: state.blinkOn });
+            : sessionIndicator(s, { hasQuestion, isWorking, isWaiting, blinkOn: state.blinkOn });
           const indicator =
             isActive && !isBranchTarget && (rawIndicator.color === PALETTE.dim || rawIndicator.color === PALETTE.muted)
               ? { ...rawIndicator, color: PALETTE.foreground }

@@ -2822,7 +2822,7 @@ function buildSessionItems(innerW) {
   const projectsList = orderedSidebarProjects();
   const sessionsByProject = new Map(projectsList.map(({ id }) => [id, []]));
   const ungrouped = sessionsByProject.get('__ungrouped__');
-  const branches = groupBranches(sortSidebarSessions([...state.sessions], isSessionWorking));
+  const branches = groupBranches(sortSidebarSessions([...state.sessions], (s) => isSessionWorking(s) || isSessionWaiting(s)));
   for (const branch of branches.values()) {
     (sessionsByProject.get(branch.root.projectId) ?? ungrouped).push(branch);
   }
@@ -2835,7 +2835,7 @@ function buildSessionItems(innerW) {
     openPaneKeys.has(child.key) ||
     (!child.parentKey && Boolean(child.pinned)) ||
     isSessionWorking(child) ||
-    Number(child.activeWaitsCount || 0) > 0 ||
+    isSessionWaiting(child) ||
     sessionHasQuestion(child);
 
   const renderListFooterRow = ({ idPrefix, x, connector = '', part, itemNoun, onMore, onHide }) => {
@@ -2906,6 +2906,7 @@ function buildSessionItems(innerW) {
     const isActive = state.rightView === 'chat' && s.key === state.activeKey;
     const hasQuestion = sessionHasQuestion(s);
     const isWorking = isSessionWorking(s);
+    const isWaiting = isSessionWaiting(s);
     const wsInfo = wsTags.get(s.key);
     const wsTag = wsInfo.text;
     const nodeTag = nodeLabel(s);
@@ -2938,7 +2939,7 @@ function buildSessionItems(innerW) {
     const isBranchTarget = branchDrag.targetKey === s.key;
     const rawIndicator = isBranchTarget
       ? { text: '→', color: PALETTE.amber }
-      : sessionIndicator(s, { hasQuestion, isWorking, blinkOn: state.blinkOn });
+      : sessionIndicator(s, { hasQuestion, isWorking, isWaiting, blinkOn: state.blinkOn });
     const indicator =
       isActive && !isBranchTarget && (rawIndicator.color === PALETTE.dim || rawIndicator.color === PALETTE.muted)
         ? { ...rawIndicator, color: PALETTE.foreground }
@@ -5476,7 +5477,7 @@ function isTargetWatchedInOpenPane(targetSessionKey) {
   return false;
 }
 function syncBlinkTimer() {
-  const anyWorking = speechPlayer.processing || hasAnyWorkingPane() || hasAnyWaitingPane() || state.sessions.some((s) => s.hasActiveRun);
+  const anyWorking = speechPlayer.processing || hasAnyWorkingPane() || hasAnyWaitingPane() || state.sessions.some((s) => s.hasActiveRun || Number(s.activeWaitsCount || 0) > 0);
   const eqActive = state.screen === 'main' && state.midiWanted && state.midiPlaying;
   const needsAnim = anyWorking || eqActive;
   if (needsAnim && !state.blinkTimer) {
@@ -5488,7 +5489,7 @@ function syncBlinkTimer() {
       const tickMs = state.midiWanted && state.midiPlaying ? 85 : 110;
       if (now - lastAnimTickAt < tickMs) return;
       lastAnimTickAt = now;
-      const workingNow = speechPlayer.processing || hasAnyWorkingPane() || hasAnyWaitingPane() || state.sessions.some((s) => s.hasActiveRun);
+      const workingNow = speechPlayer.processing || hasAnyWorkingPane() || hasAnyWaitingPane() || state.sessions.some((s) => s.hasActiveRun || Number(s.activeWaitsCount || 0) > 0);
       let needBlink = false;
       let needEq = false;
       if (workingNow) {
@@ -5563,6 +5564,17 @@ function isSessionWorking(session) {
   if (session.hasActiveRun) return true;
   for (const pane of panes.values()) {
     if (pane.activeKey === session.key && pane.streamingRunId) return true;
+  }
+  return false;
+}
+
+function isSessionWaiting(session) {
+  if (!session?.key) return false;
+  if (Number(session.activeWaitsCount || 0) > 0) return true;
+  for (const pane of panes.values()) {
+    if (pane.activeKey === session.key && Array.isArray(pane.pendingWaits) && pane.pendingWaits.length > 0) {
+      return true;
+    }
   }
   return false;
 }
@@ -5731,6 +5743,7 @@ function runIndicatorTick(scopes) {
       TYPING_DOTS,
       speechPlayer,
       isSessionWorking,
+      isSessionWaiting,
       sessionHasQuestion,
       sessionIndicator,
       branchDrag,

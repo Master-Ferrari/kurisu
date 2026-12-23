@@ -336,6 +336,59 @@ test('applyIndicatorTick patches indicators in-place and skips when nothing chan
   });
   assert.equal(res2.fallback, false);
   assert.equal(res2.changed, false);
+
+  // Waiting-only session (hasActiveRun: false, activeWaitsCount: 1) also blinks in-place
+  const waitView = makeMockView([
+    { id: 'sdot-w1', runs: [{ text: '● ', color: '#ffaa00' }] },
+  ]);
+  const waitRootFrame = {
+    nodes: new Map([['scroll-sessions', { view: waitView }]]),
+    items: [],
+    patchItems: () => ({ patched: true, changed: false }),
+  };
+  const waitState = {
+    screen: 'main',
+    rightView: 'chat',
+    activeKey: 'other',
+    midiWanted: false,
+    midiPlaying: false,
+    animFrame: 4,
+    blinkOn: false,
+    sessions: [{ key: 'w1', hasActiveRun: false, activeWaitsCount: 1, unread: true, lastTurnStatus: 'complete' }],
+  };
+  const resWait = applyIndicatorTick({
+    scopes: { blink: true, eq: false, header: false, content: false, geometry: false },
+    state: waitState,
+    panes: new Map(),
+    frame: waitRootFrame,
+    paneView: () => null,
+    PALETTE: { amber: '#ffaa00', amberDim: '#8a6f42', foreground: '#fff', dim: '#666', muted: '#999' },
+    BRAILLE_SPINNER: ['⠋', '⠙'],
+    TYPING_DOTS: ['', '.'],
+    speechPlayer: { processing: false, key: '' },
+    isSessionWorking: (s) => Boolean(s.hasActiveRun),
+    isSessionWaiting: (s) => Number(s.activeWaitsCount || 0) > 0,
+    sessionHasQuestion: () => false,
+    sessionIndicator: (_s, { isWorking, isWaiting, blinkOn }) =>
+      isWorking || isWaiting
+        ? (blinkOn ? { text: '●', color: '#ffaa00' } : { text: '○', color: '#8a6f42' })
+        : { text: '●', color: '#00ff00' },
+    branchDrag: { targetKey: '' },
+    sampleAudioEq: () => '',
+    formatElapsed: () => '',
+    formatElapsedCompact: () => '',
+    formatHeaderContext: () => null,
+    headerContext: { get: () => null },
+    activeSession: () => null,
+    isSelfChatActive: () => false,
+    editingLayout: false,
+    textWidth: (s) => [...String(s)].length,
+    wrapWords: (s) => [String(s)],
+  });
+  assert.equal(resWait.fallback, false);
+  assert.equal(resWait.changed, true);
+  assert.equal(waitView.items[0].runs[0].text, '○ ');
+  assert.equal(waitView.items[0].runs[0].color, '#8a6f42');
 });
 
 test('createPerfTracer records numeric stages and resets cleanly', () => {

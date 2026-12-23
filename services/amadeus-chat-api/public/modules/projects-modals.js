@@ -25,6 +25,7 @@ export function getUnreadProjectSessions(sessions, projectId, isWorking = null) 
   return sessions.filter((s) => {
     if (!s?.key || !s.unread) return false;
     if (typeof isWorking === 'function' && isWorking(s)) return false;
+    if (Number(s.activeWaitsCount || 0) > 0) return false;
     const root = (s.parentKey && byKey.get(s.parentKey)) || s;
     return root.projectId === projectId;
   });

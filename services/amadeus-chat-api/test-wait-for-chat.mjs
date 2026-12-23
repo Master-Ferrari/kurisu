@@ -775,7 +775,7 @@ test("nested subagents (parent -> child -> grandchild): parent waits until child
   }
 });
 
-test("UI wait helpers: countdown formatting and clean sidebar indicator without diamond", () => {
+test("UI wait helpers: countdown formatting and blinking amber sidebar indicator while waiting", () => {
   const idle = sessionIndicator({ pinned: false, unread: false }, { isWorking: false, blinkOn: true });
   assert.equal(idle.text, "○");
   assert.equal(idle.color, PALETTE.dim);
@@ -783,6 +783,42 @@ test("UI wait helpers: countdown formatting and clean sidebar indicator without 
   const working = sessionIndicator({ pinned: false, unread: false }, { isWorking: true, blinkOn: true });
   assert.equal(working.text, "●");
   assert.equal(working.color, PALETTE.amber);
+
+  // Waiting for subchats overrides green unread dot and blinks amber like working
+  const waitingOn = sessionIndicator(
+    { pinned: false, unread: true, lastTurnStatus: "complete", activeWaitsCount: 1 },
+    { isWorking: false, blinkOn: true }
+  );
+  assert.equal(waitingOn.text, "●");
+  assert.equal(waitingOn.color, PALETTE.amber);
+
+  const waitingOff = sessionIndicator(
+    { pinned: false, unread: true, lastTurnStatus: "complete", activeWaitsCount: 1 },
+    { isWorking: false, blinkOn: false }
+  );
+  assert.equal(waitingOff.text, "○");
+  assert.equal(waitingOff.color, PALETTE.amberDim);
+
+  const waitingPinnedOff = sessionIndicator(
+    { pinned: true, unread: true, lastTurnStatus: "complete", activeWaitsCount: 1 },
+    { isWorking: false, blinkOn: false }
+  );
+  assert.equal(waitingPinnedOff.text, "☆");
+  assert.equal(waitingPinnedOff.color, PALETTE.amberDim);
+
+  const waitingMutedOn = sessionIndicator(
+    { parentKey: "root1", muted: true, unread: true, lastTurnStatus: "complete", activeWaitsCount: 1 },
+    { isWorking: false, blinkOn: true }
+  );
+  assert.equal(waitingMutedOn.text, "∙");
+  assert.equal(waitingMutedOn.color, PALETTE.amber);
+
+  const waitingQuestion = sessionIndicator(
+    { pinned: false, unread: true, lastTurnStatus: "complete", activeWaitsCount: 1 },
+    { hasQuestion: true, isWorking: false, blinkOn: true }
+  );
+  assert.equal(waitingQuestion.text, "?");
+  assert.equal(waitingQuestion.color, PALETTE.amber);
 
   const now = 1_700_000_000_000;
   assert.equal(formatCountdownCompact(now - 500, now), "скоро");
