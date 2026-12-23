@@ -3,6 +3,14 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## /537 · 2026-12-23
+
+### Официальный клиент и API
+- Добавлена полноценная поддержка движка Claude Code CLI (`claude`, сокращение `cld`): адаптер `claude-engine.mjs` (потоковый `stream-json`, MCP с файловой изоляцией токенов, `AskUserQuestion`, `TodoWrite`, субагенты, диффы, bash-логи, `/compact`, `readOnly`, квоты через `get_usage` / `rate_limit_event`), миграция SQLite `CHECK(engine IN ('codex','agy','claude'))`, доступ по умолчанию выключен на `nd1` (выдаётся в админке/правах ноды), выбор движка и моделей в диалогах/проектах, раздел лимитов, графики и поддержка в нативной и Docker-ноде.
+
+### Что обновить в альтернативных клиентах
+- `GET /app/api/me` и `GET /app/api/models` теперь дополнительно возвращают `claudeEnabled` (`claudeInstalled` в `/me`), `GET /app/api/limits` поддерживает `source=claude` и поле `claude`, `POST /app/api/sessions` принимает `engine: "claude"`, ключи сессий поддерживают формат `v3:claude:<owner>:<id>`.
+
 ## /536 · 2026-12-23
 
 ### Официальный клиент

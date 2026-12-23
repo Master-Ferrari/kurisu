@@ -3,6 +3,7 @@ import tls from "node:tls";
 import { once } from "node:events";
 import { createAgyEngine } from "../amadeus-chat-api/agy-engine.mjs";
 import { createCodexEngine } from "../amadeus-chat-api/codex-engine.mjs";
+import { createClaudeEngine } from "../amadeus-chat-api/claude-engine.mjs";
 import { credentials } from "../amadeus-chat-api/node-wire.mjs";
 import { DEFAULT_BWRAP_BIN } from "../amadeus-chat-api/sandbox.mjs";
 import { serveNode } from "./worker.mjs";
@@ -18,7 +19,7 @@ if (config.trustedNative && (config.id !== "nd1" || config.shared !== true)) {
 const titles = new Map();
 const engines = {};
 for (const name of config.engines) {
-  const create = name === "agy" ? createAgyEngine : name === "codex" ? createCodexEngine : null;
+  const create = name === "agy" ? createAgyEngine : name === "codex" ? createCodexEngine : name === "claude" ? createClaudeEngine : null;
   if (!create) throw new Error("invalid engine");
   engines[name] = create({ userBase: config.userBase, onSessionTitle(owner, thread, title) {
     titles.get(JSON.stringify([name, String(owner), thread]))?.(title);

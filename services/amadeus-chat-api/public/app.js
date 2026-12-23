@@ -387,7 +387,7 @@ const sharedState = {
     loading: false,
     error: '',
     data: null,
-    sources: { codex: 'idle', agy: 'idle', whisper: 'idle', personal: 'idle' },
+    sources: { codex: 'idle', agy: 'idle', claude: 'idle', whisper: 'idle', personal: 'idle' },
     reqId: 0,
   },
   lastSseSeq: 0,
@@ -1901,17 +1901,12 @@ function openNewDialogModal(opts = {}) {
   const rawEngine =
     opts.engine ||
     baseDefs.engine ||
-    (rawModel.startsWith('agy/') ? 'agy' : 'codex');
+    (rawModel.startsWith('agy/') ? 'agy' : /^(?:claude|anthropic)\//.test(rawModel) ? 'claude' : 'codex');
   const canCodex = state.me?.codexEnabled !== false;
   const canAgy = Boolean(state.me?.agyEnabled);
-  const engine =
-    canCodex && canAgy
-      ? rawEngine === 'agy'
-        ? 'agy'
-        : 'codex'
-      : canAgy
-        ? 'agy'
-        : 'codex';
+  const canClaude = Boolean(state.me?.claudeEnabled);
+  const allowedEngs = [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
+  const engine = allowedEngs.includes(rawEngine) ? rawEngine : (allowedEngs[0] || 'codex');
 
   state.modal = {
     kind: 'new-project',
@@ -1982,7 +1977,7 @@ function openAskNeighborModal(session, { asSubchat = false } = {}) {
     title: `${s.title || 'диалог'} - вопрос`.slice(0, 72),
     projectId: effectiveProjectId,
     nodeId: s.nodeId || 'nd1',
-    engine: s.source === 'agy' || s.engine === 'agy' ? 'agy' : 'codex',
+    engine: s.source === 'agy' || s.engine === 'agy' ? 'agy' : s.source === 'claude' || s.engine === 'claude' ? 'claude' : 'codex',
     model: s.model || '',
     thinkingLevel: s.thinkingLevel || '',
     workspace: s.workspace ? { ...s.workspace } : { mode: 'none' },
@@ -3264,6 +3259,7 @@ function applyMe(me) {
   const ownerChanged = me.owner !== state.me?.owner;
   const agyAccessChanged = Boolean(me.agyEnabled) !== Boolean(state.me?.agyEnabled);
   const codexAccessChanged = (me.codexEnabled !== false) !== (state.me?.codexEnabled !== false);
+  const claudeAccessChanged = Boolean(me.claudeEnabled) !== Boolean(state.me?.claudeEnabled);
   const limitsChanged =
     Boolean(me.limitsRestricted) !== Boolean(state.me?.limitsRestricted) ||
     Boolean(me.allowExpensiveModels) !== Boolean(state.me?.allowExpensiveModels);
@@ -3288,7 +3284,7 @@ function applyMe(me) {
   if (ownerChanged) pluginRuntime.bootFromLocalDevice();
   state.clientConnected = true;
   if (!getNative()) state.pcMount = { ...me.folder };
-  if (ownerChanged || agyAccessChanged || codexAccessChanged || limitsChanged) {
+  if (ownerChanged || agyAccessChanged || codexAccessChanged || claudeAccessChanged || limitsChanged) {
     state.limits.reqId++;
     state.limits.data = null;
     if (state.modal?.kind === 'limits') {
@@ -3620,7 +3616,7 @@ async function openSubagentsModal(sess) {
     kind: 'subagents',
     sessionKey: sess.key,
     sessionTitle: sess.title || '',
-    engine: sess.source === 'agy' ? 'agy' : 'codex',
+    engine: sess.source === 'agy' ? 'agy' : sess.source === 'claude' || sess.engine === 'claude' ? 'claude' : 'codex',
     loading: !cached.loaded,
     error: '',
   };
@@ -3805,8 +3801,8 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
     const listW = textWidth(listTxt);
     const availW = Math.max(1, innerRightMax - innerRightX);
     const subEngine = s
-      ? (s.source === 'agy' || s.engine === 'agy' ? 'agy' : 'codex')
-      : (subSummary.items?.[0]?.engine === 'agy' || String(pane.activeKey || '').startsWith('v3:agy:') ? 'agy' : 'codex');
+      ? (s.source === 'agy' || s.engine === 'agy' ? 'agy' : s.source === 'claude' || s.engine === 'claude' ? 'claude' : 'codex')
+      : (subSummary.items?.[0]?.engine === 'agy' || String(pane.activeKey || '').startsWith('v3:agy:') ? 'agy' : subSummary.items?.[0]?.engine === 'claude' || String(pane.activeKey || '').startsWith('v3:claude:') ? 'claude' : 'codex');
     const runs = formatSubagentsBarRuns({
       engine: subEngine,
       active: activeCnt,
@@ -7620,6 +7616,10 @@ async function createProject(title, engine = 'codex', projectId = '', extraOpts 
         ? res.telegramCreated
           ? 'диалог antigravity создан и добавлен в Telegram'
           : 'диалог antigravity создан'
+        : engine === 'claude'
+          ? res.telegramCreated
+            ? 'диалог claude создан и добавлен в Telegram'
+            : 'диалог claude создан · только в Amadeus'
         : res.telegramCreated
           ? 'диалог codex создан и добавлен в Telegram'
           : 'диалог codex создан · только в Amadeus'

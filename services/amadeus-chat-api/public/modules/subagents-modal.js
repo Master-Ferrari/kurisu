@@ -40,7 +40,7 @@ export function formatSubagentsBarRuns({
   const activeCnt = Math.max(0, Number(active || 0));
   const totalCnt = Math.max(activeCnt, Number(total || 0));
   const inactiveCnt = Math.max(0, totalCnt - activeCnt);
-  const engineName = engine === 'agy' ? 'antigravity' : 'codex';
+  const engineName = engine === 'agy' ? 'antigravity' : engine === 'claude' ? 'claude' : 'codex';
   const activeColor = activeCnt > 0 ? PALETTE.amber : PALETTE.muted;
   const budget = Math.max(1, Number(availWidth || 0) - Number(listWidth || 0) - 1);
 

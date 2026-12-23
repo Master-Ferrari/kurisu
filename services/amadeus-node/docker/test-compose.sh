@@ -141,7 +141,7 @@ JS
 node test-core.mjs &
 core=$!
 for i in {1..50}; do [[ ! -s "$AMADEUS_PKI/invitation" ]] || break; sleep 0.2; done
-printf '3\n%s\n0\n' "$(cat "$AMADEUS_PKI/invitation")" | bash amadeus > "$AMADEUS_PKI/menu"
+printf '4\n%s\n0\n' "$(cat "$AMADEUS_PKI/invitation")" | bash amadeus > "$AMADEUS_PKI/menu"
 if grep -q 'node_' "$AMADEUS_PKI/menu"; then echo "invitation was echoed"; exit 1; fi
 cat "$AMADEUS_PKI/menu"
 grep -q 'nd2 в сети' "$AMADEUS_PKI/menu"

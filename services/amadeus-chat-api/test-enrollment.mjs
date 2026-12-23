@@ -91,8 +91,8 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   for (const personal of [-1, 0, 1.5, "2", 100, null]) await access(admin, { ...limit, personal }, 400);
   for (const total of [0, -1, 1.5, "8", 100]) await access(admin, { ...limit, total }, 400);
   assert.deepEqual((await access(admin, { ...limit, shared: 4, total: 8 })).node.limits,
-    { agy: { personal: 1, shared: 3 }, codex: { personal: 2, shared: 4, total: 8 } });
-  assert.deepEqual((await access(admin, limit)).node.limits, { agy: { personal: 1, shared: 3 }, codex: { personal: 2, shared: 0 } });
+    { agy: { personal: 1, shared: 3 }, codex: { personal: 2, shared: 4, total: 8 }, claude: null });
+  assert.deepEqual((await access(admin, limit)).node.limits, { agy: { personal: 1, shared: 3 }, codex: { personal: 2, shared: 0 }, claude: null });
   assert.deepEqual((await access(admin, { ...limit, shared: 4, total: 8 })).node.limits.codex, { personal: 2, shared: 4, total: 8 });
   await access(admin, baseGrant);
   assert.deepEqual(app.nodes.lookup(guest, "nd1").engines, ["codex"]);
@@ -773,7 +773,7 @@ test("CORE and per-node user defaults apply only to newly granted users and pers
   assert.deepEqual(savedDef.userDefaults, {
     exec: true,
     quotaMb: 4096,
-    limits: { enabled: true, restrictModels: true, allowExpensive: false, codexMax: 900, agyMax: 750 },
+    limits: { enabled: true, restrictModels: true, allowExpensive: false, codexMax: 900, agyMax: 750, claudeMax: 1900 },
   });
 
   // Configure node default engine grants: nd1 -> codex, nd2 -> agy

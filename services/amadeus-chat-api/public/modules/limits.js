@@ -71,25 +71,27 @@ export async function loadNodeLimits({ state, api, draw }, force = false) {
     if (isGroq) {
       data.codex = { enabled: false };
       data.agy = { enabled: false };
+      data.claude = { enabled: false };
       sources.codex = 'disabled';
       sources.agy = 'disabled';
+      sources.claude = 'disabled';
       active.push('groq');
     } else {
-      for (const engine of ['codex', 'agy']) {
+      for (const engine of ['codex', 'agy', 'claude']) {
         const enabled = node?.engines.includes(engine) ?? false;
         data[engine] = { enabled };
         if (enabled && node.online) active.push(engine);
         else sources[engine] = 'disabled';
       }
       if (node && !node.online) lim.error = 'нода ' + (node.name || node.id) + ' недоступна';
-      else if (active.includes('codex') || active.includes('agy')) active.push('history');
+      else if (active.includes('codex') || active.includes('agy') || active.includes('claude')) active.push('history');
     }
   }
   for (const source of active) sources[source] = 'loading';
   draw();
 
   await Promise.all(active.map(async source => {
-    const perNode = source === 'codex' || source === 'agy' || source === 'history';
+    const perNode = source === 'codex' || source === 'agy' || source === 'claude' || source === 'history';
     const query = new URLSearchParams({ source });
     if (perNode) query.set('nodeId', node.id);
     if (force) query.set('refresh', '1');
@@ -109,7 +111,7 @@ export async function loadNodeLimits({ state, api, draw }, force = false) {
         }
       } else {
         data[source] = result[source] ?? null;
-        if ((source === 'codex' || source === 'agy') && !result.restricted && result.history) {
+        if ((source === 'codex' || source === 'agy' || source === 'claude') && !result.restricted && result.history) {
           data.history = result.history;
         }
       }
@@ -170,6 +172,12 @@ function extractLiveResetAt(d, now = Date.now()) {
     const weekly = wins.find(isWeekly) || (wins.length >= 2 ? wins[1] : wins[0]);
     const r = Number(weekly?.resetAt || 0);
     if (Number.isFinite(r) && r > now) out.codex = r;
+  }
+  if (d?.claude?.ok) {
+    const wins = Array.isArray(d.claude.providers?.[0]?.windows) ? d.claude.providers[0].windows : [];
+    const weekly = wins.find(isWeekly) || (wins.length >= 2 ? wins[1] : wins[0]);
+    const r = Number(weekly?.resetAt || 0);
+    if (Number.isFinite(r) && r > now) out.claude = r;
   }
   if (d?.agy?.ok) {
     const items = Array.isArray(d.agy.items) ? d.agy.items : [];
@@ -292,6 +300,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
 
   const codexEnabled = !isGroqNode && node?.online !== false && state.me?.codexEnabled !== false && d?.codex?.enabled !== false;
   const agyEnabled = !isGroqNode && node?.online !== false && Boolean(state.me?.agyEnabled) && d?.agy?.enabled !== false;
+  const claudeEnabled = !isGroqNode && node?.online !== false && Boolean(state.me?.claudeEnabled) && d?.claude?.enabled !== false;
 
   if (lim.error) pushTopText('lm-error', lim.error, PALETTE.muted);
   pushColsHeader();
@@ -418,6 +427,24 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
       hasSection = true;
     }
 
+    // 3. Claude Code
+    if (claudeEnabled) {
+      if (hasSection) topSy++;
+      const claudeProv = d?.claude?.providers?.[0];
+      const planSuffix = claudeProv?.plan ? ` · ${String(claudeProv.plan).toLowerCase()}` : '';
+      pushTopRich('lm-h-claude', [{ text: `claude${planSuffix}`, color: PALETTE.foreground }]);
+      if (srcState.claude === 'loading') {
+        pushTopText('lm-cl-load', '  подключение к claude…', PALETTE.muted);
+      } else if (d?.claude?.ok && claudeProv?.windows?.length) {
+        claudeProv.windows.forEach((win, wi) => {
+          pushQuotaRow(`lm-cl-${wi}`, win.label, win.remainingPercent, win.resetAt);
+        });
+      } else {
+        pushTopText('lm-cl-err', '  ' + (d?.claude?.error || 'нет данных о лимитах claude'), PALETTE.dim);
+      }
+      hasSection = true;
+    }
+
     if (!hasSection && !lim.error) {
       pushTopText('lm-node-empty', '  нет подключённых движков на этой ноде', PALETTE.dim);
     }
@@ -472,20 +499,37 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
     const totalMessages = Number(p.messagesCount || 0);
     const agySessions = Number(p.agySessionsCount || 0);
     const agyMessages = Number(p.agyMessagesCount || 0);
-    const codexSessions = Math.max(0, totalSessions - agySessions);
-    const codexMessages = Math.max(0, totalMessages - agyMessages);
+    const claudeSessions = Number(p.claudeSessionsCount || 0);
+    const claudeMessages = Number(p.claudeMessagesCount || 0);
+    const codexSessions = Math.max(0, totalSessions - agySessions - claudeSessions);
+    const codexMessages = Math.max(0, totalMessages - agyMessages - claudeMessages);
 
     pushPersonalRow('lm-me-cnt', 'диалоги', `${totalSessions} чат.`, `${totalMessages} сообщ.`);
-    if ((state.me?.agyEnabled || agySessions > 0) && (state.me?.codexEnabled !== false || codexSessions > 0)) {
+    const activeKinds = [
+      (state.me?.codexEnabled !== false || codexSessions > 0) && 'codex',
+      (state.me?.agyEnabled || agySessions > 0) && 'agy',
+      (state.me?.claudeEnabled || claudeSessions > 0) && 'claude',
+    ].filter(Boolean);
+    if (activeKinds.length >= 2) {
       const subIndent = compact ? ' ' : '  ';
-      pushPersonalRow('lm-me-cx', `${subIndent}codex`, `${codexSessions} чат.`, `${codexMessages} сообщ.`, {
-        labelColor: PALETTE.dim,
-        valueColor: PALETTE.muted,
-      });
-      pushPersonalRow('lm-me-ag', `${subIndent}agy`, `${agySessions} чат.`, `${agyMessages} сообщ.`, {
-        labelColor: PALETTE.dim,
-        valueColor: PALETTE.muted,
-      });
+      if (activeKinds.includes('codex')) {
+        pushPersonalRow('lm-me-cx', `${subIndent}codex`, `${codexSessions} чат.`, `${codexMessages} сообщ.`, {
+          labelColor: PALETTE.dim,
+          valueColor: PALETTE.muted,
+        });
+      }
+      if (activeKinds.includes('agy')) {
+        pushPersonalRow('lm-me-ag', `${subIndent}agy`, `${agySessions} чат.`, `${agyMessages} сообщ.`, {
+          labelColor: PALETTE.dim,
+          valueColor: PALETTE.muted,
+        });
+      }
+      if (activeKinds.includes('claude')) {
+        pushPersonalRow('lm-me-cl', `${subIndent}claude`, `${claudeSessions} чат.`, `${claudeMessages} сообщ.`, {
+          labelColor: PALETTE.dim,
+          valueColor: PALETTE.muted,
+        });
+      }
     }
 
     const usedBytes = Number(p.storageUsedBytes || 0);
@@ -540,7 +584,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
   }
 
   const allChartEngines = !restricted && !isGroqNode && !lim.discovering && node?.online !== false
-    ? ['codex', 'agy'].filter(e => (e === 'codex' ? codexEnabled : agyEnabled))
+    ? ['codex', 'agy', 'claude'].filter(e => (e === 'codex' ? codexEnabled : e === 'claude' ? claudeEnabled : agyEnabled))
     : [];
   if (m._chartEnginesNodeId !== activeNodeId || !allChartEngines.includes(m.chartEngine)) {
     m._chartEnginesNodeId = activeNodeId;

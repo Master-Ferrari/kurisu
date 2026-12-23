@@ -9,7 +9,24 @@ import { isValidOwner } from "./user-scope.mjs";
 
 export { normalizeSessionMcps, normalizeWorkspaceSpec };
 
+export function normalizeEngine(engine) {
+  if (engine === "agy") return "agy";
+  if (engine === "claude") return "claude";
+  return "codex";
+}
+
 export const ENGINE_CAPABILITIES = Object.freeze({
+  claude: Object.freeze({
+    fork: false,
+    rewind: false,
+    compact: true,
+    thinking: true,
+    modelSwitch: true,
+    workspace: true,
+    autoApprove: true,
+    readOnly: true,
+    telegramSync: true,
+  }),
   codex: Object.freeze({
     fork: true,
     rewind: true,
@@ -35,7 +52,7 @@ export const ENGINE_CAPABILITIES = Object.freeze({
 });
 
 export function capabilitiesForEngine(engine) {
-  return ENGINE_CAPABILITIES[engine === "agy" ? "agy" : "codex"];
+  return ENGINE_CAPABILITIES[normalizeEngine(engine)];
 }
 
 function safeJsonParse(raw, fallback) {
@@ -48,7 +65,7 @@ function safeJsonParse(raw, fallback) {
 }
 
 export function isV3SessionKey(key) {
-  return typeof key === "string" && /^v3:(?:codex|agy):[1-9]\d{0,18}:[a-z0-9_-]+$/i.test(key);
+  return typeof key === "string" && /^v3:(?:codex|agy|claude):[1-9]\d{0,18}:[a-z0-9_-]+$/i.test(key);
 }
 
 export function createAmadeusDb({ dbPath }) {
@@ -65,7 +82,7 @@ export function createAmadeusDb({ dbPath }) {
     CREATE TABLE IF NOT EXISTS sessions (
       session_key TEXT PRIMARY KEY,
       owner TEXT NOT NULL,
-      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy')),
+      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy', 'claude')),
       title TEXT NOT NULL,
       model TEXT NOT NULL DEFAULT '',
       thinking_level TEXT NOT NULL DEFAULT 'medium',
@@ -263,7 +280,7 @@ export function createAmadeusDb({ dbPath }) {
       owner TEXT NOT NULL,
       session_key TEXT NOT NULL DEFAULT '',
       run_id TEXT NOT NULL UNIQUE,
-      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy')),
+      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy', 'claude')),
       model TEXT NOT NULL DEFAULT '',
       thinking_level TEXT NOT NULL DEFAULT '',
       source TEXT NOT NULL DEFAULT 'web',
@@ -285,7 +302,7 @@ export function createAmadeusDb({ dbPath }) {
       id TEXT NOT NULL,
       external_id TEXT NOT NULL DEFAULT '',
       parent_id TEXT NOT NULL DEFAULT '',
-      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy')),
+      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy', 'claude')),
       role TEXT NOT NULL DEFAULT '',
       type_name TEXT NOT NULL DEFAULT '',
       model TEXT NOT NULL DEFAULT '',
@@ -603,7 +620,7 @@ export function createAmadeusDb({ dbPath }) {
 
   function hydrateSession(row) {
     if (!row) return null;
-    const engine = row.engine === "agy" ? "agy" : "codex";
+    const engine = normalizeEngine(row.engine);
     const workspace = normalizeWorkspaceSpec(safeJsonParse(row.workspace_json, { mode: "none" }));
     const mcps = normalizeSessionMcps(safeJsonParse(row.mcps_json, []));
     const tgTid = normalizeTgThreadId(row.tg_thread_id);
@@ -616,7 +633,7 @@ export function createAmadeusDb({ dbPath }) {
       engine,
       nodeId: row.node_id,
       // Match UI engine/source identifier ('agy' vs 'codex')
-      source: engine === "agy" ? "agy" : "codex",
+      source: engine,
       // Empty storage distinguishes auto naming from a literal "новый диалог".
       title: row.title || "новый диалог",
       autoTitle: !row.title,
@@ -734,6 +751,58 @@ export function createAmadeusDb({ dbPath }) {
     db.exec("ALTER TABLE session_branches ADD COLUMN muted INTEGER NOT NULL DEFAULT 0");
   }
 
+  function migrateEngineCheckConstraint(tableName) {
+    const row = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(tableName);
+    if (!row?.sql || row.sql.includes("'claude'")) return;
+    const nextSql = row.sql.replace(
+      /CHECK\s*\(\s*engine\s+IN\s*\(\s*'codex'\s*,\s*'agy'\s*\)\s*\)/i,
+      "CHECK (engine IN ('codex', 'agy', 'claude'))"
+    );
+    if (nextSql === row.sql) return;
+    const tmpName = `${tableName}_v3_engine_mig`;
+    const createTmpSql = nextSql.replace(
+      new RegExp(`^\\s*CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?["'\`\\[]?${tableName}["'\`\\]]?`, "i"),
+      `CREATE TABLE "${tmpName}"`
+    );
+    if (createTmpSql === nextSql) return;
+    const cols = db
+      .prepare(`PRAGMA table_info("${tableName}")`)
+      .all()
+      .map((c) => `"${c.name}"`)
+      .join(", ");
+    const extras = db
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL"
+      )
+      .all(tableName)
+      .map((r) => r.sql);
+    db.exec("PRAGMA foreign_keys = OFF;");
+    try {
+      db.exec("BEGIN IMMEDIATE;");
+      db.exec(`DROP TABLE IF EXISTS "${tmpName}";`);
+      db.exec(createTmpSql);
+      db.exec(`INSERT INTO "${tmpName}" (${cols}) SELECT ${cols} FROM "${tableName}";`);
+      db.exec(`DROP TABLE "${tableName}";`);
+      db.exec(`ALTER TABLE "${tmpName}" RENAME TO "${tableName}";`);
+      for (const extraSql of extras) {
+        db.exec(extraSql);
+      }
+      db.exec("COMMIT;");
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK;");
+      } catch {}
+      throw err;
+    } finally {
+      db.exec("PRAGMA foreign_keys = ON;");
+    }
+  }
+  for (const tbl of ["sessions", "usage_ledger", "session_subagents"]) {
+    migrateEngineCheckConstraint(tbl);
+  }
+
   function sessionBranches(owner) {
     return new Map(
       db
@@ -813,7 +882,7 @@ export function createAmadeusDb({ dbPath }) {
   ) {
     const ownerStr = String(owner || "");
     if (!isValidOwner(ownerStr)) throw Object.assign(new Error("Invalid owner"), { status: 400 });
-    const normEngine = engine === "agy" ? "agy" : "codex";
+    const normEngine = normalizeEngine(engine);
     const id = crypto.randomBytes(8).toString("hex");
     const sessionKey = `v3:${normEngine}:${ownerStr}:${id}`;
     const now = Date.now();
@@ -1683,6 +1752,7 @@ export function createAmadeusDb({ dbPath }) {
         `SELECT
            COUNT(*) AS sessionsCount,
            SUM(CASE WHEN engine = 'agy' THEN 1 ELSE 0 END) AS agySessionsCount,
+           SUM(CASE WHEN engine = 'claude' THEN 1 ELSE 0 END) AS claudeSessionsCount,
            COALESCE(SUM(input_tokens), 0) AS inputTokens,
            COALESCE(SUM(output_tokens), 0) AS outputTokens,
            COALESCE(MAX(updated_at), 0) AS lastActiveAt
@@ -1695,7 +1765,8 @@ export function createAmadeusDb({ dbPath }) {
       .prepare(
         `SELECT
            COUNT(*) AS messagesCount,
-           SUM(CASE WHEN s.engine = 'agy' THEN 1 ELSE 0 END) AS agyMessagesCount
+           SUM(CASE WHEN s.engine = 'agy' THEN 1 ELSE 0 END) AS agyMessagesCount,
+           SUM(CASE WHEN s.engine = 'claude' THEN 1 ELSE 0 END) AS claudeMessagesCount
          FROM messages m
          JOIN sessions s ON s.session_key = m.session_key
          WHERE m.owner = ?`
@@ -1712,6 +1783,8 @@ export function createAmadeusDb({ dbPath }) {
       messagesCount: Number(msgStats?.messagesCount || 0),
       agySessionsCount: Number(sessStats?.agySessionsCount || 0),
       agyMessagesCount: Number(msgStats?.agyMessagesCount || 0),
+      claudeSessionsCount: Number(sessStats?.claudeSessionsCount || 0),
+      claudeMessagesCount: Number(msgStats?.claudeMessagesCount || 0),
       lastActiveAt: Number(sessStats?.lastActiveAt || 0),
     };
   }
@@ -2000,7 +2073,7 @@ export function createAmadeusDb({ dbPath }) {
     if (!s) return "";
     const uriMatch = s.match(/amadeus:\/\/chat\/([a-f0-9]{8,32})/i);
     if (uriMatch) return uriMatch[1].toLowerCase();
-    const keyMatch = s.match(/^v3:(?:codex|agy):\d+:([a-f0-9]{8,32})$/i);
+    const keyMatch = s.match(/^v3:(?:codex|agy|claude):\d+:([a-f0-9]{8,32})$/i);
     if (keyMatch) return keyMatch[1].toLowerCase();
     const bareMatch = s.match(/\b([a-f0-9]{16})\b/i);
     if (bareMatch) return bareMatch[1].toLowerCase();
@@ -2303,7 +2376,7 @@ export function createAmadeusDb({ dbPath }) {
       String(sessionKey || ""),
       cleanNodeId,
       String(runId),
-      engine === "agy" ? "agy" : "codex",
+      normalizeEngine(engine),
       String(model || ""),
       String(thinkingLevel || ""),
       String(source || "web"),
@@ -2406,7 +2479,7 @@ export function createAmadeusDb({ dbPath }) {
       .all(id, from, to);
     return rows.map((r) => ({
       owner: String(r.owner || ""),
-      engine: r.engine === "agy" ? "agy" : "codex",
+      engine: normalizeEngine(r.engine),
       model: String(r.model || ""),
       units: Number(r.units || 0),
       createdAt: Number(r.created_at || 0),
@@ -2457,7 +2530,7 @@ export function createAmadeusDb({ dbPath }) {
 
     const now = Number.isFinite(Number(patch.now)) ? Math.floor(Number(patch.now)) : Date.now();
     const id = existing ? existing.id : rawId;
-    const engine = patch.engine === "agy" ? "agy" : existing?.engine || (patch.engine === "codex" ? "codex" : "codex");
+    const engine = patch.engine ? normalizeEngine(patch.engine) : existing?.engine ? normalizeEngine(existing.engine) : "codex";
     const externalId = rawExt || existing?.external_id || "";
     const parentId = String(patch.parentId || "").trim().slice(0, 160) || existing?.parent_id || "";
     const role = cleanOneLine(patch.role, 80) || existing?.role || "";
@@ -2471,7 +2544,7 @@ export function createAmadeusDb({ dbPath }) {
         ? (patch.statusExact ? 1 : 0)
         : existing
           ? Number(existing.status_exact)
-          : engine === "codex"
+          : engine === "codex" || engine === "claude"
             ? 1
             : 0;
     const taskPreview = cleanOneLine(patch.taskPreview, 180) || existing?.task_preview || "";
@@ -2610,7 +2683,7 @@ export function createAmadeusDb({ dbPath }) {
       ? finalStatus
       : "stopped";
     const ts = Math.floor(Number(now) || Date.now());
-    if (engine === "codex" || engine === "agy") {
+    if (engine === "codex" || engine === "agy" || engine === "claude") {
       return db
         .prepare(
           `UPDATE session_subagents

@@ -1652,7 +1652,7 @@ function buildPcTools() {
   return base;
 }
 
-const engineParameter = { type: "string", enum: ["codex", "agy"] };
+const engineParameter = { type: "string", enum: ["codex", "agy", "claude"] };
 const INTER_CHAT_TOOLS = [
   CHAT_REF_TOOL,
   SEARCH_MESSAGES_TOOL,

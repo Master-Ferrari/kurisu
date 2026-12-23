@@ -57,6 +57,7 @@ export async function handleSessionRoutes({
   nodes,
   codexEngine,
   agyEngine,
+  claudeEngine = null,
   adminService,
   userLimits = null,
   selfChat,
@@ -298,7 +299,7 @@ export async function handleSessionRoutes({
   if (req.method === "POST" && pathname === "/app/api/sessions") {
     const body = await readJsonBody(req);
     const created = await createDialog({
-      nodes, owner, body, db, projectsStore, adminService, userLimits, agyEngine, codexEngine,
+      nodes, owner, body, db, projectsStore, adminService, userLimits, agyEngine, codexEngine, claudeEngine,
       telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys,
     });
     sendJson(res, 200, { ok: true, ...created, session: await enrichSessionWithModels(created.session) });

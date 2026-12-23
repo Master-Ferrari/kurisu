@@ -6,10 +6,10 @@ export const LIMIT_HISTORY_BUCKET_MS = 30 * MIN_MS;
 export const LIMIT_HISTORY_RETENTION_MS = 180 * DAY_MS;
 
 const WEEKLY_MIN_DURATION_MS = 6 * DAY_MS;
-const POLL_ENGINES = ["codex", "agy"];
-export const TRACKED_POOLS = ["codex", "agy", "agy_claude"];
-const MAX_PCT_PER_UNIT = Object.freeze({ codex: 0.25, agy: 0.6, agy_claude: 0.6 });
-const POOL_LABELS = Object.freeze({ codex: "codex", agy: "gemini", agy_claude: "opus" });
+const POLL_ENGINES = ["codex", "agy", "claude"];
+export const TRACKED_POOLS = ["codex", "agy", "agy_claude", "claude"];
+const MAX_PCT_PER_UNIT = Object.freeze({ codex: 0.25, agy: 0.6, agy_claude: 0.6, claude: 0.35 });
+const POOL_LABELS = Object.freeze({ codex: "codex", agy: "gemini", agy_claude: "opus", claude: "claude" });
 
 const CLAUDE_GROUP_RE = /(?:claude|opus|sonnet|haiku|gpt|openai)/i;
 
@@ -28,6 +28,7 @@ function round2(val) {
 }
 
 export function classifyLedgerPool(engine, model = "") {
+  if (engine === "claude") return "claude";
   if (engine !== "agy") return "codex";
   return CLAUDE_GROUP_RE.test(String(model || "")) ? "agy_claude" : "agy";
 }
@@ -79,7 +80,7 @@ function pickLowestRemaining(items) {
 
 export function extractWeeklyRemaining(engine, payload, now = Date.now()) {
   if (!payload || payload.ok !== true) return null;
-  if (engine === "codex") {
+  if (engine === "codex" || engine === "claude") {
     const windows = Array.isArray(payload.providers?.[0]?.windows) ? payload.providers[0].windows : [];
     if (!windows.length) return null;
     const weekly =
@@ -109,9 +110,9 @@ export function extractWeeklyRemaining(engine, payload, now = Date.now()) {
  */
 export function extractWeeklyPools(engine, payload, now = Date.now()) {
   if (!payload || payload.ok !== true) return [];
-  if (engine === "codex") {
-    const res = extractWeeklyRemaining("codex", payload, now);
-    return res ? [{ pool: "codex", ...res }] : [];
+  if (engine === "codex" || engine === "claude") {
+    const res = extractWeeklyRemaining(engine, payload, now);
+    return res ? [{ pool: engine, ...res }] : [];
   }
   if (engine === "agy") {
     const items = Array.isArray(payload.items) ? payload.items : [];
@@ -216,7 +217,7 @@ export function computeNodeUserWeeklyUsage({
   const currentCycleByPool = {};
   const ownerCycleStats = {}; // `${owner}:${pool}` -> { units, turnsCount }
   const seriesMap = new Map(); // `${owner}:${pool}` -> { owner, engine: pool, currentPct, maxPct, segments }
-  const currentEngineActive = { codex: false, agy: false, agy_claude: false };
+  const currentEngineActive = { codex: false, agy: false, agy_claude: false, claude: false };
 
   for (const pool of TRACKED_POOLS) {
     const pts = Array.isArray(engines?.[pool]) ? engines[pool] : [];
@@ -360,7 +361,7 @@ export function createNodeLimitHistory({
   db.exec(`
     CREATE TABLE IF NOT EXISTS node_limit_history (
       node_id TEXT NOT NULL,
-      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy', 'agy_claude')),
+      engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy', 'agy_claude', 'claude')),
       bucket_ts INTEGER NOT NULL,
       remaining_percent REAL NOT NULL,
       reset_at INTEGER NOT NULL DEFAULT 0,
@@ -370,16 +371,16 @@ export function createNodeLimitHistory({
       ON node_limit_history (node_id, bucket_ts);
   `);
 
-  // Migrate older CHECK(engine IN ('codex', 'agy')) constraint to include 'agy_claude'
+  // Migrate older CHECK(engine IN (...)) constraint to include 'agy_claude' and 'claude'
   const schemaRow = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'node_limit_history'")
     .get();
-  if (schemaRow?.sql && !schemaRow.sql.includes("agy_claude")) {
+  if (schemaRow?.sql && (!schemaRow.sql.includes("agy_claude") || !schemaRow.sql.includes("'claude'"))) {
     db.exec(`
       BEGIN IMMEDIATE;
       CREATE TABLE node_limit_history_v2 (
         node_id TEXT NOT NULL,
-        engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy', 'agy_claude')),
+        engine TEXT NOT NULL CHECK (engine IN ('codex', 'agy', 'agy_claude', 'claude')),
         bucket_ts INTEGER NOT NULL,
         remaining_percent REAL NOT NULL,
         reset_at INTEGER NOT NULL DEFAULT 0,
@@ -519,7 +520,7 @@ export function createNodeLimitHistory({
           : [];
       return rows.map((r) => ({
         owner: String(r.owner || ""),
-        engine: r.engine === "agy" ? "agy" : "codex",
+        engine: r.engine === "agy" ? "agy" : r.engine === "claude" ? "claude" : "codex",
         model: String(r.model || ""),
         units: Number(r.units || 0),
         createdAt: Number(r.created_at || 0),
@@ -534,7 +535,7 @@ export function createNodeLimitHistory({
     const now = Number(until) || clock();
     const from = Math.max(0, Number(since) || 0);
     const rows = id ? listStmt.all(id, from, now + bucketMs) : [];
-    const engines = { codex: [], agy: [], agy_claude: [] };
+    const engines = { codex: [], agy: [], agy_claude: [], claude: [] };
     let oldestTs = 0;
     for (const row of rows) {
       if (!engines[row.engine]) continue;
@@ -657,7 +658,7 @@ export function createNodeLimitHistory({
     const allowSet = Array.isArray(allowedEngines) ? new Set(allowedEngines) : null;
     const pools = {};
     for (const pool of TRACKED_POOLS) {
-      const parentEngine = pool === "codex" ? "codex" : "agy";
+      const parentEngine = pool === "codex" ? "codex" : pool === "claude" ? "claude" : "agy";
       if (allowSet && !allowSet.has(parentEngine)) continue;
       const cycle = full.currentCycleByPool[pool];
       if (!cycle) continue;

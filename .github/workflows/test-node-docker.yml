@@ -6,6 +6,7 @@ on:
     paths:
       - "services/amadeus-node/**"
       - "services/amadeus-chat-api/agy-*.mjs"
+      - "services/amadeus-chat-api/claude-engine.mjs"
       - "services/amadeus-chat-api/codex-engine.mjs"
       - "services/amadeus-chat-api/amadeus-*.mjs"
       - "services/amadeus-chat-api/node-updates.mjs"

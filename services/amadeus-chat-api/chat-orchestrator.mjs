@@ -63,6 +63,7 @@ export function createChatOrchestrator(opts) {
     db,
     codexEngine,
     agyEngine,
+    claudeEngine = null,
     eventBus,
     telegramBridge,
     mediaStore,
@@ -114,7 +115,7 @@ export function createChatOrchestrator(opts) {
   }
 
   function getEngine(session) {
-    return opts.nodes?.resolve(session) ?? (session.engine === "agy" ? agyEngine : codexEngine);
+    return opts.nodes?.resolve(session) ?? (session.engine === "agy" ? agyEngine : session.engine === "claude" ? claudeEngine : codexEngine);
   }
 
   function getActiveRun(sessionKey) {
@@ -280,7 +281,8 @@ export function createChatOrchestrator(opts) {
     const ownerStr = String(evt.owner);
     let sessionKey = "";
     if (evt.parentThreadId) {
-      const sess = db.findSessionByEngineThreadId(ownerStr, evt.parentThreadId, "codex");
+      const subEngine = evt.subagent?.engine || evt.engine || "codex";
+      const sess = db.findSessionByEngineThreadId(ownerStr, evt.parentThreadId, subEngine);
       if (sess) sessionKey = sess.key;
     }
     if (!sessionKey && evt.threadId) {
@@ -1364,7 +1366,7 @@ export function createChatOrchestrator(opts) {
             broadcastSubagents(ownerStr, session.key);
           }
         } else if (result.status !== "complete") {
-          if (db.settleRunningSubagents(session.key, "stopped", { engine: "codex" }) > 0) {
+          if (db.settleRunningSubagents(session.key, "stopped", { engine: session.engine }) > 0) {
             broadcastSubagents(ownerStr, session.key);
           }
         }
@@ -2259,7 +2261,7 @@ export function createChatOrchestrator(opts) {
     const sampleAttachments = includeSamples
       ? [{ name: "screenshot.png", absPath: "/repo/uploads/screenshot.png", mime: "image/png" }]
       : [];
-    const showSteps = (sess.engine || "codex") !== "agy" && Boolean(workspaceEnv.mcpAmadeus || !liveSession);
+    const showSteps = (sess.engine || "codex") === "codex" && Boolean(workspaceEnv.mcpAmadeus || !liveSession);
 
     const prevContext = isStep
       ? buildPromptTagValues({ session: sess, workspaceEnv, showSteps, isStep: false }).nextContext

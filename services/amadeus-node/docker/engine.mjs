@@ -5,6 +5,7 @@ import { buildSandboxSpawn, DEFAULT_BWRAP_BIN } from "../../amadeus-chat-api/san
 import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
 import { createAgyEngine } from "../../amadeus-chat-api/agy-engine.mjs";
+import { createClaudeEngine } from "../../amadeus-chat-api/claude-engine.mjs";
 import { createCodexEngine } from "../../amadeus-chat-api/codex-engine.mjs";
 import { isValidOwner } from "../../amadeus-chat-api/user-scope.mjs";
 import { serveNode } from "../worker.mjs";
@@ -14,7 +15,7 @@ export async function start(version, request) {
   // The node key and all Core connection settings live with the link user.
   process.umask(0o077);
   if (process.getuid() === 0 || process.cwd() !== fs.realpathSync("/repo")) throw new Error("use the non-root Docker Compose engine service");
-  const selected = () => ["agy", "codex"].filter(name => fs.existsSync("/home/node/.enabled-" + name));
+  const selected = () => ["agy", "codex", "claude"].filter(name => fs.existsSync("/home/node/.enabled-" + name));
   while (!fs.existsSync("/channel/binding.json") || !selected().length) await delay(500);
   const { id, owner } = JSON.parse(fs.readFileSync("/channel/binding.json", "utf8"));
   if (!isValidOwner(owner)) throw new Error("invalid account");
@@ -50,7 +51,7 @@ export async function start(version, request) {
   const engines = {};
   const titles = new Map();
   for (const name of selected()) {
-    const create = name === "agy" ? createAgyEngine : name === "codex" ? createCodexEngine : null;
+    const create = name === "agy" ? createAgyEngine : name === "codex" ? createCodexEngine : name === "claude" ? createClaudeEngine : null;
 
     engines[name] = create({ userBase, bwrapBin: shared ? DEFAULT_BWRAP_BIN : "", onSessionTitle(owner, thread, title) {
       titles.get(JSON.stringify([name, String(owner), thread]))?.(title);

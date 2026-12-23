@@ -25,6 +25,18 @@ case "$1" in
     codex login --device-auth
     codex login status
     ;;
+  claude)
+    if [[ ! -x "$AMADEUS_CLAUDE_BIN" ]]; then
+      installer=$(mktemp)
+      trap 'rm -f "$installer"' EXIT
+      curl --retry 3 -fsSL https://claude.ai/install.sh -o "$installer"
+      bash "$installer"
+    fi
+    claude --version
+    [[ ${2:-} != install ]] || exit 0
+    claude auth login
+    claude auth status
+    ;;
   *) exit 2 ;;
 esac
 touch "$HOME/.enabled-$1"

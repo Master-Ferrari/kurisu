@@ -293,6 +293,7 @@ export async function handleInternalToolsRoutes({
   nodes,
   codexEngine,
   agyEngine,
+  claudeEngine = null,
   adminService,
   userLimits = null,
   projectsStore,
@@ -315,7 +316,8 @@ export async function handleInternalToolsRoutes({
       ok: true,
       activeRuns: active,
       agyRuns: active.filter((r) => r.sessionKey.startsWith("v3:agy:")),
-      codexRuns: active.filter((r) => !r.sessionKey.startsWith("v3:agy:")),
+      claudeRuns: active.filter((r) => r.sessionKey.startsWith("v3:claude:")),
+      codexRuns: active.filter((r) => !r.sessionKey.startsWith("v3:agy:") && !r.sessionKey.startsWith("v3:claude:")),
       totalActive: active.length,
       draining: chatOrchestrator.isDraining?.() || false,
       restartState: restartStatus?.state || "idle",
@@ -416,8 +418,8 @@ export async function handleInternalToolsRoutes({
   function buildChatStateSummary(sess, { isLegacy = false } = {}) {
     if (!sess) return null;
     const archived = isLegacy || sess.legacy;
-    const defaultModel = archived ? "archived" : (sess.engine === "agy" ? "gemini-4-neon" : "openai/gpt-6.3-astra");
-    const activeModel = (sess.model || defaultModel).replace(/^(?:agy|codex|openai-codex|antigravity)\//i, "");
+    const defaultModel = archived ? "archived" : (sess.engine === "agy" ? "gemini-4-neon" : sess.engine === "claude" ? "claude/claude-opus-5-6" : "openai/gpt-6.3-astra");
+    const activeModel = (sess.model || defaultModel).replace(/^(?:agy|codex|openai-codex|antigravity|claude|anthropic)\//i, "");
     if (archived) {
       return {
         ref: sess.legacyRef || sess.chatRef || "",
@@ -444,7 +446,7 @@ export async function handleInternalToolsRoutes({
       state,
       ...(liveRun
         ? {
-            activeStatus: (liveRun.status || "выполняется…").replace(/^(запуск среды|ожидание очереди) (?:agy|codex)…$/, "$1…"),
+            activeStatus: (liveRun.status || "выполняется…").replace(/^(запуск среды|ожидание очереди) (?:agy|codex|claude)…$/, "$1…"),
             elapsedSeconds: Math.max(0, Math.round((Date.now() - liveRun.startedAt) / 1000)),
             ...(liveRun.text
               ? { streamingPreview: String(liveRun.text).slice(-600) }
@@ -1637,10 +1639,12 @@ export async function handleInternalToolsRoutes({
       const { engines } = nodes.lookup(scope.owner, callerSession.nodeId);
       const codexAllowed = engines.includes("codex");
       const agyAllowed = engines.includes("agy");
+      const claudeAllowed = engines.includes("claude");
       const engine = body.engine ?? callerSession.engine;
       if (
-        !["codex", "agy"].includes(engine) ||
+        !["codex", "agy", "claude"].includes(engine) ||
         (engine === "agy" && !agyAllowed) ||
+        (engine === "claude" && !claudeAllowed) ||
         (engine === "codex" && !codexAllowed)
       ) {
         sendJson(res, 200, { ok: false, error: "Движок недоступен" });
@@ -1665,7 +1669,7 @@ export async function handleInternalToolsRoutes({
       try {
         ({ session: created } = await createDialog({
           owner: scope.owner, body: { title, projectId, engine, model }, caller: callerSession,
-          nodes, db, projectsStore, adminService, userLimits, agyEngine, codexEngine, telegramBridge, eventBus,
+          nodes, db, projectsStore, adminService, userLimits, agyEngine, codexEngine, claudeEngine, telegramBridge, eventBus,
         }));
       } catch (err) {
         sendJson(res, 200, { ok: false, error: err.message });
@@ -2375,9 +2379,11 @@ export async function handleInternalToolsRoutes({
     }
     const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
     const agyEnabled = adminService.hasAgyAccess(owner);
-    const [codexRes, agyRes] = await Promise.all([
+    const claudeEnabled = Boolean(adminService.hasClaudeAccess?.(owner));
+    const [codexRes, agyRes, claudeRes] = await Promise.all([
       codexEnabled ? codexEngine.getRateLimits({ force: false }) : Promise.resolve({ ok: false, disabled: true }),
       agyEnabled ? agyEngine.getRateLimits({ force: false }) : Promise.resolve({ ok: false, items: [] }),
+      claudeEnabled && claudeEngine?.getRateLimits ? claudeEngine.getRateLimits({ force: false }) : Promise.resolve({ ok: false, disabled: true }),
     ]);
 
     const lines = ["📊 лимиты"];
@@ -2412,6 +2418,23 @@ export async function handleInternalToolsRoutes({
       }
     }
 
+    if (claudeEnabled) {
+      if (claudeRes?.ok && Array.isArray(claudeRes.providers) && claudeRes.providers.length) {
+        for (const p of claudeRes.providers) {
+          const plan = p.plan ? ` (${p.plan})` : "";
+          lines.push(`\n${p.displayName || "Claude"}${plan}:`);
+          for (const w of p.windows || []) {
+            const rst = formatResetShort(w.resetAt);
+            lines.push(
+              `• ${w.label || "квота"}: осталось ${w.remainingPercent ?? 100 - (w.usedPercent || 0)}%${rst ? ` (${rst})` : ""}`
+            );
+          }
+        }
+      } else if (claudeRes?.error) {
+        lines.push(`\nclaude: ${claudeRes.error}`);
+      }
+    }
+
     lines.push(
       `\namadeus v3: ${formatTokensShort(v3Usage.totalTokens)} ток. · ${v3Usage.messagesCount} сообщ.`
     );
@@ -2443,7 +2466,7 @@ export async function handleInternalToolsRoutes({
         : rawThinkOpts;
       sendJson(res, 200, {
         ok: true,
-        engine: linked.engine === "agy" ? "agy" : "codex",
+        engine: linked.engine === "agy" ? "agy" : linked.engine === "claude" ? "claude" : "codex",
         sessionKey: linked.key,
         model: linked.model,
         defaultModel,
@@ -2509,7 +2532,7 @@ export async function handleInternalToolsRoutes({
     eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: linked.key });
     sendJson(res, 200, {
       ok: true,
-      engine: updated.engine === "agy" ? "agy" : "codex",
+      engine: updated.engine === "agy" ? "agy" : updated.engine === "claude" ? "claude" : "codex",
       sessionKey: updated.key,
       model: updated.model,
       thinkingLevel: updated.thinkingLevel,

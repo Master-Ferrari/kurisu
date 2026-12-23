@@ -347,6 +347,7 @@ export async function handleDeviceAndMetaRoutes({
   nodes,
   codexEngine,
   agyEngine,
+  claudeEngine = null,
   adminService,
   userLimits = null,
   storageArtifacts,
@@ -444,6 +445,8 @@ export async function handleDeviceAndMetaRoutes({
       codexEnabled,
       agyEnabled: accessible.some(n => n.engines.includes("agy")),
       agyInstalled: agyEngine.isAvailable(),
+      claudeEnabled: accessible.some(n => n.engines.includes("claude")),
+      claudeInstalled: Boolean(claudeEngine?.isAvailable?.()),
       limitsRestricted: Boolean(limCfg?.enabled),
       allowExpensiveModels: !limCfg?.restrictModels,
       desktopLatestVersion: getDesktopLatestVersion(),
@@ -571,6 +574,15 @@ export async function handleDeviceAndMetaRoutes({
       return { enabled: true, ...r };
     };
 
+    const fetchClaude = async () => {
+      if (!node.engines.includes("claude")) {
+        return { enabled: false, ok: false, updatedAt: Date.now(), providers: [] };
+      }
+      const r = await nodes.resolve({ owner, nodeId, engine: "claude" }).getRateLimits({ force: refresh });
+      nodeLimitHistory?.record(nodeId, "claude", r);
+      return { enabled: true, ...r };
+    };
+
     const fetchWhisper = () => readGroqWhisperLimits({ force: refresh });
     const fetchGroq = async () => {
       const [llm, whisper] = await Promise.all([
@@ -635,6 +647,10 @@ export async function handleDeviceAndMetaRoutes({
       sendJson(res, 200, { nodeId, source: "agy", updatedAt: Date.now(), agy: await fetchAgy(), ...(nodeLimitHistory?.getClientHistory ? { history: nodeLimitHistory.getClientHistory(nodeId, owner, { allowedEngines: node.engines }) } : {}) });
       return true;
     }
+    if (source === "claude") {
+      sendJson(res, 200, { nodeId, source: "claude", updatedAt: Date.now(), claude: await fetchClaude(), ...(nodeLimitHistory?.getClientHistory ? { history: nodeLimitHistory.getClientHistory(nodeId, owner, { allowedEngines: node.engines }) } : {}) });
+      return true;
+    }
     if (source === "whisper") {
       sendJson(res, 200, { source: "whisper", updatedAt: Date.now(), whisper: await fetchWhisper() });
       return true;
@@ -649,13 +665,14 @@ export async function handleDeviceAndMetaRoutes({
       return true;
     }
 
-    const [codex, agy, groq, personal] = await Promise.all([
+    const [codex, agy, claude, groq, personal] = await Promise.all([
       fetchCodex(),
       fetchAgy(),
+      fetchClaude(),
       fetchGroq(),
       fetchPersonal(),
     ]);
-    sendJson(res, 200, { nodeId, updatedAt: Date.now(), codex, agy, whisper: groq.whisper, groq, personal, ...(nodeLimitHistory?.getClientHistory ? { history: nodeLimitHistory.getClientHistory(nodeId, owner, { allowedEngines: node.engines }) } : {}), tts: getTtsQuotaNotice() });
+    sendJson(res, 200, { nodeId, updatedAt: Date.now(), codex, agy, claude, whisper: groq.whisper, groq, personal, ...(nodeLimitHistory?.getClientHistory ? { history: nodeLimitHistory.getClientHistory(nodeId, owner, { allowedEngines: node.engines }) } : {}), tts: getTtsQuotaNotice() });
     return true;
   }
 
@@ -747,14 +764,23 @@ export async function handleDeviceAndMetaRoutes({
       agyModels = userLimits ? userLimits.filterModels(owner, "agy", rawAgyModels) : rawAgyModels;
       allModels = [...allModels, ...agyModels];
     }
+    let claudeModels = [];
+    if (node.engines.includes("claude")) {
+      const rawClaudeModels = await nodes.models({ owner, nodeId, engine: "claude" });
+      claudeModels = userLimits ? userLimits.filterModels(owner, "claude", rawClaudeModels) : rawClaudeModels;
+      allModels = [...allModels, ...claudeModels];
+    }
     const defaultModel = node.engines.includes("codex")
       ? preferredModelId("codex", codexModels)
-      : preferredModelId("agy", agyModels);
+      : node.engines.includes("agy")
+        ? preferredModelId("agy", agyModels)
+        : preferredModelId("claude", claudeModels);
     sendJson(res, 200, {
       defaultModel,
       nodeId,
       codexEnabled: node.engines.includes("codex"),
       agyAuthenticated,
+      claudeEnabled: node.engines.includes("claude"),
       models: allModels,
     });
     return true;

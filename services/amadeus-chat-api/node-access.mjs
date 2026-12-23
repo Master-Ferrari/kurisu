@@ -57,7 +57,8 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
   const delegated = db.prepare("SELECT 1 FROM node_delegates WHERE node=? AND owner=?");
   const granted = db.prepare("SELECT 1 FROM node_grants WHERE node=? AND account=? AND engine=?");
   const readDefaultGrant = db.prepare("SELECT 1 FROM node_default_grants WHERE node=? AND engine=?");
-  const defaultEngines = id => ["codex", "agy"].filter(e => !!readDefaultGrant.get(id, e));
+  const ALL_ENGINES = ["codex", "agy", "claude"];
+  const defaultEngines = id => ALL_ENGINES.filter(e => !!readDefaultGrant.get(id, e));
   const active = account => adminService.getAllowList().includes(account);
   const holder = id => id === "nd1" ? baseOwner : routes.get(id)?.holder;
   function owns(actor) {
@@ -72,7 +73,11 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
     const owner = holder(id);
     if (!owner) return false;
     if (account === owner) return true;
-    if (id === "nd1") return engine === "agy" ? adminService.hasAgyAccess(account) : adminService.hasCodexAccess(account);
+    if (id === "nd1") {
+      if (engine === "agy") return adminService.hasAgyAccess(account);
+      if (engine === "claude") return Boolean(adminService.hasClaudeAccess?.(account));
+      return adminService.hasCodexAccess(account);
+    }
     return !!granted.get(id, account, engine);
   }
   const readLimit = db.prepare("SELECT personal, shared, total FROM node_concurrency WHERE node=? AND engine=?");
@@ -107,7 +112,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
       autoUpdate: autoUpdateEnabled(id),
       updateStatus: updates ? updates.status(id) : null };
   }
-  function applyDefaultsForUser(account, { explicitCodex = false, explicitAgy = false } = {}) {
+  function applyDefaultsForUser(account, { explicitCodex = false, explicitAgy = false, explicitClaude = false } = {}) {
     if (!active(account)) return;
     const rows = db.prepare("SELECT node, engine FROM node_default_grants").all();
     for (const { node: nodeId, engine } of rows) {
@@ -116,7 +121,11 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
       const owner = holder(nodeId);
       if (!owner || !active(owner) || account === owner) continue;
       if (nodeId === "nd1") {
-        if ((engine === "codex" && explicitCodex) || (engine === "agy" && explicitAgy)) continue;
+        if (
+          (engine === "codex" && explicitCodex) ||
+          (engine === "agy" && explicitAgy) ||
+          (engine === "claude" && explicitClaude)
+        ) continue;
         adminService.applyBaseEngineDefault?.(account, engine);
       } else {
         db.prepare("INSERT OR IGNORE INTO node_grants VALUES (?,?,?)").run(nodeId, account, engine);
@@ -139,11 +148,11 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
       if (enabled) db.prepare("INSERT OR REPLACE INTO node_delegates VALUES (?,?)").run(id, owner);
       else db.prepare("DELETE FROM node_delegates WHERE node=?").run(id);
     } else if (action === "limit") {
-      if (!["agy", "codex"].includes(engine) || !routes.get(id).engines.includes(engine)) {
+      if (!ALL_ENGINES.includes(engine) || !routes.get(id).engines.includes(engine)) {
         fail(400, "движок недоступен");
       }
       const cap = total === undefined ? null : total;
-      if (engine === "codex" && personal === null && shared === null && cap === null) {
+      if (engine !== "agy" && personal === null && shared === null && cap === null) {
         db.prepare("DELETE FROM node_concurrency WHERE node=? AND engine=?").run(id, engine);
       } else {
         if (![personal, shared].every(n => Number.isInteger(n) && n >= 0 && n <= 99) || personal + shared === 0) {
@@ -157,7 +166,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
       }
       for (const listener of listeners) listener();
     } else if (action === "default-grant") {
-      if (typeof enabled !== "boolean" || !["codex", "agy"].includes(engine)) fail(400, "неверный доступ");
+      if (typeof enabled !== "boolean" || !ALL_ENGINES.includes(engine)) fail(400, "неверный доступ");
       if (enabled && !routes.get(id).engines.includes(engine)) fail(400, "движок недоступен");
       if (enabled) db.prepare("INSERT OR IGNORE INTO node_default_grants VALUES (?,?)").run(id, engine);
       else db.prepare("DELETE FROM node_default_grants WHERE node=? AND engine=?").run(id, engine);
@@ -171,7 +180,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
       }
     } else if (action === "grant") {
       if (typeof target !== "string" || !active(target) || target === owner ||
-          typeof enabled !== "boolean" || !["codex","agy"].includes(engine)) fail(400, "неверный доступ");
+          typeof enabled !== "boolean" || !ALL_ENGINES.includes(engine)) fail(400, "неверный доступ");
       if (enabled && !routes.get(id).engines.includes(engine)) fail(400, "движок недоступен");
       if (id === "nd1") adminService.setBaseEngine(actor, target, engine, enabled);
       else if (enabled) db.prepare("INSERT OR IGNORE INTO node_grants VALUES (?,?,?)").run(id, target, engine);
@@ -180,7 +189,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
     const node = describe(actor, id);
     const users = adminService.nodeContacts().map(({ id: account, username }) => ({
       id: account, username,
-      engines: ["codex","agy"].filter(e => (node.engines.includes(e) || account !== owner) && permits(account, id, e)),
+      engines: ALL_ENGINES.filter(e => (node.engines.includes(e) || account !== owner) && permits(account, id, e)),
     }));
     return { node, users };
   }

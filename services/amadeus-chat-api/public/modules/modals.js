@@ -104,8 +104,8 @@ export function buildChatSettingsCardItems(
   const col2X = compact ? col1X : offsetX + Math.floor(w / 2) + 1;
   const col1MaxW = compact ? Math.max(12, w - 6) : Math.max(12, col2X - col1X - 1);
 
-  const isAgySess = s.source === 'agy' || s.engine === 'agy';
-  const eligibleModels = modelsForEngine(s.nodeId && s.nodeId !== 'nd1' ? state.nodeModels?.[s.nodeId] : state.models, isAgySess ? 'agy' : 'codex');
+  const sessEngine = s.source === 'agy' || s.engine === 'agy' ? 'agy' : s.source === 'claude' || s.engine === 'claude' ? 'claude' : 'codex';
+  const eligibleModels = modelsForEngine(s.nodeId && s.nodeId !== 'nd1' ? state.nodeModels?.[s.nodeId] : state.models, sessEngine);
   const curModelId = sessionModelId(s, state);
   const curModelShort = curModelId.includes('/') ? curModelId.split('/').pop() : curModelId;
   const modelLbl = `[модель:${fitText(curModelShort, 15, true)}]`;
@@ -1806,15 +1806,12 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const models = nodeId === 'nd1' ? state.models : state.nodeModels?.[nodeId] || [];
     const canCodex = node?.engines.includes('codex') ?? (state.me?.codexEnabled !== false);
     const canAgy = node?.engines.includes('agy') ?? Boolean(state.me?.agyEnabled);
-    const canSwitchEngine = canCodex && canAgy;
+    const canClaude = node?.engines.includes('claude') ?? Boolean(state.me?.claudeEnabled);
+    const allowedEngines = node?.engines?.length
+      ? node.engines.filter((e) => e === 'codex' || e === 'agy' || e === 'claude')
+      : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
     const unavailable = !node?.online || (nodeId !== 'nd1' && !state.nodeModels?.[nodeId]);
-    const engine = canSwitchEngine
-      ? m.engine === 'agy'
-        ? 'agy'
-        : 'codex'
-      : canAgy
-        ? 'agy'
-        : 'codex';
+    const engine = allowedEngines.includes(m.engine) ? m.engine : (allowedEngines[0] || 'codex');
     const w = Math.min(state.cols - 4, 66);
 
     // Keep the same grid when the selected workspace, model or node changes.
@@ -1882,9 +1879,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       m.thinkingLevel = '';
       draw();
     });
-    const engineLabel = engine === 'agy' ? '[движок:agy]' : '[движок:cdx]';
+    const engineLabel = engine === 'agy' ? '[движок:agy]' : engine === 'claude' ? '[движок:cld]' : '[движок:cdx]';
     const hint = unavailable ? (!state.nodes ? 'загрузка нод…' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
-      : engine === 'agy' ? 'agy не поддерживает откат сообщений' : '';
+      : engine === 'agy' ? 'agy не поддерживает откат сообщений'
+      : engine === 'claude' ? 'claude не поддерживает откат сообщений' : '';
     const readIntroWords = m.readIntroWords !== false;
     const introState = readIntroWords ? 'вкл' : 'выкл';
     const introText = `[читать вступительное слово проекта: ${introState}]`;
@@ -1974,10 +1972,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     modalItems.push({
       id: 'np-engine', type: 'menu', compact: true, x: engineX, y: engineY,
       width: textWidth(engineLabel), text: engineLabel, label: 'движок диалога',
-      options: (node?.engines || []).map(e => ({
-        text: (engine === (e === 'agy' ? 'agy' : 'codex') ? '● ' : '  ') + (e === 'agy' ? 'agy' : 'cdx'),
+      options: allowedEngines.map(e => ({
+        text: (engine === e ? '● ' : '  ') + (e === 'agy' ? 'agy' : e === 'claude' ? 'cld' : 'cdx'),
         onActivate: () => {
-          m.engine = e === 'agy' ? 'agy' : 'codex';
+          m.engine = e;
           m.model = '';
           m.thinkingLevel = '';
           draw();

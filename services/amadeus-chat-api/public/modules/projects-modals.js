@@ -151,18 +151,11 @@ function buildDialogDefaultsSection({
   const models = nodeId === 'nd1' ? state.models : state.nodeModels?.[nodeId] || [];
   const canCodex = node?.engines ? node.engines.includes('codex') : state.me?.codexEnabled !== false;
   const canAgy = node?.engines ? node.engines.includes('agy') : Boolean(state.me?.agyEnabled);
-  const canSwitchEngine = canCodex && canAgy;
-  const engine = canSwitchEngine
-    ? m.engine === 'agy'
-      ? 'agy'
-      : 'codex'
-    : canAgy
-      ? 'agy'
-      : 'codex';
-
+  const canClaude = node?.engines ? node.engines.includes('claude') : Boolean(state.me?.claudeEnabled);
   const availableEngines = node?.engines?.length
-    ? node.engines
-    : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : [])];
+    ? node.engines.filter((e) => e === 'codex' || e === 'agy' || e === 'claude')
+    : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
+  const engine = availableEngines.includes(m.engine) ? m.engine : (availableEngines[0] || 'codex');
 
   const picker = typeof nodeMenu === 'function'
     ? nodeMenu(nodes, nodeId, (id) => {
@@ -172,7 +165,7 @@ function buildDialogDefaultsSection({
         draw();
       })
     : null;
-  const engineLabel = engine === 'agy' ? '[движок:agy]' : '[движок:cdx]';
+  const engineLabel = engine === 'agy' ? '[движок:agy]' : engine === 'claude' ? '[движок:cld]' : '[движок:cdx]';
 
   const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
     modelPicker(models, engine, m, draw);
@@ -216,7 +209,9 @@ function buildDialogDefaultsSection({
       ? 'загрузка моделей…'
       : engine === 'agy'
         ? 'agy не поддерживает откат сообщений'
-        : '';
+        : engine === 'claude'
+          ? 'claude не поддерживает откат сообщений'
+          : '';
 
   const splitNode = picker && !paired;
   const engineX = picker ? secondX : 3;
@@ -250,9 +245,9 @@ function buildDialogDefaultsSection({
       text: engineLabel,
       label: 'движок диалога',
       options: availableEngines.map((e) => ({
-        text: (engine === (e === 'agy' ? 'agy' : 'codex') ? '● ' : '  ') + (e === 'agy' ? 'agy' : 'cdx'),
+        text: (engine === e ? '● ' : '  ') + (e === 'agy' ? 'agy' : e === 'claude' ? 'cld' : 'cdx'),
         onActivate: () => {
-          m.engine = e === 'agy' ? 'agy' : 'codex';
+          m.engine = e;
           m.model = '';
           m.thinkingLevel = '';
           draw();
@@ -433,7 +428,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
               nodeId: defs.nodeId || 'nd1',
               workspace: defs.workspace ? { ...defs.workspace } : { mode: 'none' },
               mcps: cloneMcpList(defs.mcps),
-              engine: defs.engine === 'agy' || (!defs.engine && defs.model?.startsWith('agy/')) ? 'agy' : 'codex',
+              engine: defs.engine === 'agy' || (!defs.engine && defs.model?.startsWith('agy/')) ? 'agy' : defs.engine === 'claude' || (!defs.engine && /^(?:claude|anthropic)\//.test(defs.model || '')) ? 'claude' : 'codex',
               model: defs.model || '',
               thinkingLevel: defs.thinkingLevel || '',
               mirrorTelegram: defs.mirrorTelegram !== undefined ? Boolean(defs.mirrorTelegram) : true,
@@ -540,7 +535,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
               nodeId: proj.defaults?.nodeId || 'nd1',
               workspace: proj.defaults?.workspace ? { ...proj.defaults.workspace } : { mode: 'none' },
               mcps: cloneMcpList(proj.defaults?.mcps),
-              engine: proj.defaults?.engine === 'agy' || (!proj.defaults?.engine && proj.defaults?.model?.startsWith('agy/')) ? 'agy' : 'codex',
+              engine: proj.defaults?.engine === 'agy' || (!proj.defaults?.engine && proj.defaults?.model?.startsWith('agy/')) ? 'agy' : proj.defaults?.engine === 'claude' || (!proj.defaults?.engine && /^(?:claude|anthropic)\//.test(proj.defaults?.model || '')) ? 'claude' : 'codex',
               model: proj.defaults?.model || '',
               thinkingLevel: proj.defaults?.thinkingLevel || '',
               mirrorTelegram: proj.defaults?.mirrorTelegram !== undefined ? Boolean(proj.defaults.mirrorTelegram) : true,
@@ -1315,7 +1310,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
       (init.nodeId || 'nd1') === nodeId &&
       sameWorkspace(init.workspace, ws) &&
       sameMcpSelection(init.mcps, mcps, state.me?.devices) &&
-      (init.engine === 'agy' ? 'agy' : 'codex') === engine &&
+      (init.engine === 'agy' ? 'agy' : init.engine === 'claude' ? 'claude' : 'codex') === engine &&
       (init.model || '') === effectiveModel &&
       init.thinkingLevel === curThink &&
       Boolean(init.mirrorTelegram !== undefined ? init.mirrorTelegram : true) === curMirrorTg &&

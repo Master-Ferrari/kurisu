@@ -7,6 +7,7 @@ export const DEFAULT_USER_LIMITS = Object.freeze({
   enabled: false,
   codexMax: 1900,
   agyMax: 1900,
+  claudeMax: 1900,
   restrictModels: false,
   allowExpensive: true,
 });
@@ -51,6 +52,7 @@ export function normalizeUserLimits(raw) {
     enabled,
     codexMax: raw.codexMax !== undefined ? clampMax(raw.codexMax, DEFAULT_USER_LIMITS.codexMax) : DEFAULT_USER_LIMITS.codexMax,
     agyMax: raw.agyMax !== undefined ? clampMax(raw.agyMax, DEFAULT_USER_LIMITS.agyMax) : DEFAULT_USER_LIMITS.agyMax,
+    claudeMax: raw.claudeMax !== undefined ? clampMax(raw.claudeMax, DEFAULT_USER_LIMITS.claudeMax) : DEFAULT_USER_LIMITS.claudeMax,
     restrictModels,
     allowExpensive: !restrictModels,
   };
@@ -141,7 +143,7 @@ export function filterModelsForLimits(limits, engine, models) {
 
 export function assertModelAndThinkingAllowed(limits, { engine, model, modelMeta = null, thinkingLevel = "" }) {
   if (!isModelsRestricted(limits)) return;
-  const eng = engine === "agy" ? "agy" : "codex";
+  const eng = engine === "agy" ? "agy" : engine === "claude" ? "claude" : "codex";
   if (model && isExpensiveModel(eng, model, modelMeta)) {
     throw Object.assign(
       new Error("дорогие модели carbon недоступны по твоему лимиту — выбери другую модель"),
@@ -233,7 +235,7 @@ export function workCostMultiplier({
     Math.max(0, Number(imageCalls) || 0) * 2.5 +
     Math.max(0, Number(subagentCalls) || 0) * 1.5;
 
-  if (engine === "codex" && (inTok > 0 || outTok > 0)) {
+  if ((engine === "codex" || engine === "claude") && (inTok > 0 || outTok > 0)) {
     // Codex input_tokens includes cached prompt re-reads across tool steps; discount heavily for prompt cache
     const tokenLoad = (inTok * 0.02 + estOutTok * 1.0) / 20_000;
     const toolLoad = tools * 0.2;
@@ -291,22 +293,26 @@ export function formatDurationShort(ms) {
   return `${remMins}м`;
 }
 
-function evaluateWindow(rows, { now, windowMs, codexMax, agyMax }) {
+function evaluateWindow(rows, { now, windowMs, codexMax, agyMax, claudeMax = 1900 }) {
   const cutoff = now - windowMs;
   const active = [];
   let codexUsed = 0;
   let agyUsed = 0;
+  let claudeUsed = 0;
   let totalFraction = 0;
 
   for (const r of rows) {
     const ts = Number(r.createdAt || 0);
     const units = Number(r.units || 0);
     if (ts < cutoff || units <= 0) continue;
-    const eng = r.engine === "agy" ? "agy" : "codex";
+    const eng = r.engine === "agy" ? "agy" : r.engine === "claude" ? "claude" : "codex";
     let frac = 0;
     if (eng === "codex") {
       codexUsed += units;
       frac = codexMax > 0 ? units / codexMax : 1;
+    } else if (eng === "claude") {
+      claudeUsed += units;
+      frac = claudeMax > 0 ? units / claudeMax : 1;
     } else {
       agyUsed += units;
       frac = agyMax > 0 ? units / agyMax : 1;
@@ -342,6 +348,8 @@ function evaluateWindow(rows, { now, windowMs, codexMax, agyMax }) {
     codexMax: round2(codexMax),
     agyUsed: round2(agyUsed),
     agyMax: round2(agyMax),
+    claudeUsed: round2(claudeUsed),
+    claudeMax: round2(claudeMax),
     usedFraction: round2(totalFraction),
     usedPercent,
     remainingPercent,
@@ -373,12 +381,14 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
       windowMs: WINDOW_5H_MS,
       codexMax: fiveHourMaxFromWeekly(cfg.codexMax),
       agyMax: fiveHourMaxFromWeekly(cfg.agyMax),
+      claudeMax: fiveHourMaxFromWeekly(cfg.claudeMax),
     });
     const weekly = evaluateWindow(rows, {
       now,
       windowMs: WINDOW_7D_MS,
       codexMax: cfg.codexMax,
       agyMax: cfg.agyMax,
+      claudeMax: cfg.claudeMax,
     });
 
     return {
@@ -387,8 +397,10 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
       allowExpensive: cfg.allowExpensive,
       codexMax: cfg.codexMax,
       agyMax: cfg.agyMax,
+      claudeMax: cfg.claudeMax,
       codexMax5h: fiveHour.codexMax,
       agyMax5h: fiveHour.agyMax,
+      claudeMax5h: fiveHour.claudeMax,
       updatedAt: now,
       windows: [
         {
@@ -437,7 +449,7 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
     assertModelAndThinkingAllowed(cfg, { engine, model, modelMeta, thinkingLevel });
     if (!cfg.enabled) return { ok: true };
 
-    const eng = engine === "agy" ? "agy" : "codex";
+    const eng = engine === "agy" ? "agy" : engine === "claude" ? "claude" : "codex";
     if (eng === "codex" && cfg.codexMax <= 0) {
       throw Object.assign(new Error("доступ к codex ограничен · лимит 0"), {
         status: 429,
@@ -446,6 +458,12 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
     }
     if (eng === "agy" && cfg.agyMax <= 0) {
       throw Object.assign(new Error("доступ к antigravity ограничен · лимит 0"), {
+        status: 429,
+        code: "USER_LIMIT_EXCEEDED",
+      });
+    }
+    if (eng === "claude" && cfg.claudeMax <= 0) {
+      throw Object.assign(new Error("доступ к claude ограничен · лимит 0"), {
         status: 429,
         code: "USER_LIMIT_EXCEEDED",
       });
@@ -494,7 +512,7 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
       sessionKey: String(sessionKey || ""),
       nodeId: String(nodeId || ""),
       runId: String(runId),
-      engine: engine === "agy" ? "agy" : "codex",
+      engine: engine === "agy" ? "agy" : engine === "claude" ? "claude" : "codex",
       model: String(model || ""),
       thinkingLevel: String(thinkingLevel || "medium"),
       source: String(source || "web"),
@@ -601,6 +619,7 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
       let codexUnits = 0;
       let agyUnits = 0;
       let agyClaudeUnits = 0;
+      let claudeUnits = 0;
       let inputTokens = 0;
       let outputTokens = 0;
       let toolCalls = 0;
@@ -615,6 +634,8 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
         if (r.engine === "agy") {
           if (isAgyClaudeModel(r.model)) agyClaudeUnits += u;
           else agyUnits += u;
+        } else if (r.engine === "claude") {
+          claudeUnits += u;
         } else {
           codexUnits += u;
         }
@@ -629,6 +650,7 @@ export function createUserLimitsService({ db, adminService, clock = Date.now }) 
         codexUnits: round2(codexUnits),
         agyUnits: round2(agyUnits),
         agyClaudeUnits: round2(agyClaudeUnits),
+        claudeUnits: round2(claudeUnits),
         inputTokens,
         outputTokens,
         totalTokens: inputTokens + outputTokens,

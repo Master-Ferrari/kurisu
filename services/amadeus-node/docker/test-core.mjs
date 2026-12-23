@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { createNodeRegistry } from "../../amadeus-chat-api/node-registry.mjs";
+import { NODE_VERSION } from "../node-version.mjs";
 
 const { CORE_HOST: host, AMADEUS_PKI: dir } = process.env;
 const owner = "11111";
@@ -47,26 +48,26 @@ try {
   assert.ok(fs.existsSync(dir + "/paired"));
   const updates = registry.updates;
   const status = () => updates.status("nd2");
-  assert.equal(status().version, 100);
+  assert.equal(status().version, NODE_VERSION);
   let activeFixture = null;
   updates.configure({
     getHubRelease: async () => activeFixture,
     getUpdateMode: () => "fast",
     isNodeAutoUpdateEnabled: () => true,
   });
-  for (const [n, mode] of [[101, "fast"], [102, "fast"], [103, "hard"]]) {
+  for (const [n, mode] of [[NODE_VERSION + 1, "fast"], [NODE_VERSION + 2, "fast"], [NODE_VERSION + 3, "hard"]]) {
     activeFixture = { version: n, bytes: fs.readFileSync(dir + "/fixtures/" + n) };
     updates.request("nd2", mode);
     for (let i = 0; i < 300 && !["updated", "rolled-back", "failed"].includes(status().phase); i++) await delay(200);
     console.log("update result", status());
-    assert.equal(status().phase, n === 102 ? "rolled-back" : "updated");
-    assert.equal(status().version, n === 102 ? 101 : n);
+    assert.equal(status().phase, n === NODE_VERSION + 2 ? "rolled-back" : "updated");
+    assert.equal(status().version, n === NODE_VERSION + 2 ? NODE_VERSION + 1 : n);
   }
   fs.writeFileSync(dir + "/ready", "1");
   for (let i = 0; i < 150 && !fs.existsSync(dir + "/crashed"); i++) await delay(200);
   await delay(500);
   for (let i = 0; i < 300 && !registry.lookup(owner, "nd2").online; i++) await delay(200);
-  assert.equal(status().version, 103);
+  assert.equal(status().version, NODE_VERSION + 3);
   console.log("engine crash recovery passed");
 } finally {
   registry.close();

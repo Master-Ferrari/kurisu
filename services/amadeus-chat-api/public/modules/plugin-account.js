@@ -83,7 +83,7 @@ export function pluginAccount(id, owner, host, check, signal, { enforcedPermissi
   });
 
   function validKey(key) {
-    return typeof key === 'string' && /^v3:(agy|codex):[1-9]\d{0,18}:[a-z0-9_-]+$/.test(key)
+    return typeof key === 'string' && /^v3:(agy|codex|claude):[1-9]\d{0,18}:[a-z0-9_-]+$/.test(key)
       && key.split(':')[2] === owner;
   }
   function required(value, max) {
@@ -115,7 +115,7 @@ export function pluginAccount(id, owner, host, check, signal, { enforcedPermissi
       return messages.map(({ entryId, role, text, timestamp, status }) => ({ entryId, role, text, timestamp, status }));
     },
     async create({ title = '', engine } = {}) {
-      if (engine !== undefined && engine !== 'agy' && engine !== 'codex') throw new TypeError('неизвестный движок');
+      if (engine !== undefined && engine !== 'agy' && engine !== 'codex' && engine !== 'claude') throw new TypeError('неизвестный движок');
       if (title !== '') required(title, 120);
       await allow('dialogs.create');
       const { session } = await request('sessions', {
@@ -137,7 +137,7 @@ export function pluginAccount(id, owner, host, check, signal, { enforcedPermissi
 
   const limits = Object.freeze({
     async get(source = 'all', options = null) {
-      if (!['all', 'personal', 'codex', 'agy', 'whisper', 'groq'].includes(source)) throw new TypeError('неизвестный источник');
+      if (!['all', 'personal', 'codex', 'agy', 'claude', 'whisper', 'groq'].includes(source)) throw new TypeError('неизвестный источник');
       let nodeQuery = '';
       if (options && typeof options === 'object' && options.nodeId !== undefined && options.nodeId !== null && options.nodeId !== '') {
         const nid = String(options.nodeId);

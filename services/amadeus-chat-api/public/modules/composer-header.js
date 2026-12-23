@@ -34,7 +34,7 @@ export function paneComposer(pane, session, self, legacy, editing, levels) {
 
 export function composerMenus(header, session, models, box, patch, devices, openWorkspace) {
   const { model, effort, levels } = header;
-  const engine = session.engine === 'agy' || session.source === 'agy' ? 'agy' : 'codex';
+  const engine = session.engine === 'agy' || session.source === 'agy' ? 'agy' : session.engine === 'claude' || session.source === 'claude' ? 'claude' : 'codex';
   const catalog = modelsForEngine(models, engine);
   const key = session.key;
   const modelOptions = catalog.map(m => ({

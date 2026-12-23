@@ -93,12 +93,14 @@ function modalFooterPair(w, h, cancel, ok, dotId = 'sp-act-dot') {
 }
 
 function buildLocalPreviewFallback(slot, template, simulateChanges, engine = 'codex') {
-  const isAgy = String(engine || 'codex').trim().toLowerCase() === 'agy';
+  const normEng = String(engine || 'codex').trim().toLowerCase();
+  const isAgy = normEng === 'agy';
+  const isCodex = normEng === 'codex';
   const sampleValues = {};
   for (const t of PROMPT_TAGS) {
     if (t.id === 'сообщение') continue;
     if (t.id === 'шаги' || t.id === 'codex-special') {
-      sampleValues[t.id] = isAgy ? '' : t.sample;
+      sampleValues[t.id] = isCodex ? t.sample : '';
     } else if (t.id === 'antigravity-special') {
       sampleValues[t.id] = isAgy ? t.sample : '';
     } else if (slot === 'step') {

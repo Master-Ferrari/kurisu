@@ -13,8 +13,15 @@ export const VALID_THINKING = new Set([
   "persistent",
 ]);
 
-export function listDialogModels(engine, { agyEngine, codexEngine }) {
-  return (engine === "agy" ? agyEngine : codexEngine).listModels();
+export function listDialogModels(engine, { agyEngine, codexEngine, claudeEngine }) {
+  const adapter = engine === "agy" ? agyEngine : engine === "claude" ? claudeEngine : codexEngine;
+  return adapter ? adapter.listModels() : Promise.resolve([]);
+}
+
+function modelMatchesEnginePrefix(requested, engine) {
+  if (engine === "agy") return requested.startsWith("agy/");
+  if (engine === "claude") return requested.startsWith("claude/") || requested.startsWith("anthropic/");
+  return !requested.startsWith("agy/") && !requested.startsWith("claude/") && !requested.startsWith("anthropic/");
 }
 
 async function resolveDialogModel(engine, model, caller, projectModel, engines, { owner = "", userLimits = null } = {}) {
@@ -37,7 +44,7 @@ async function resolveDialogModel(engine, model, caller, projectModel, engines, 
   if (caller && model !== undefined) {
     throw new Error(models.length ? "Модель недоступна для выбранного движка. Проверь list_models." : "Не удалось проверить каталог моделей движка.");
   }
-  if (requested && !models.length && requested.startsWith("agy/") === (engine === "agy")) {
+  if (requested && !models.length && modelMatchesEnginePrefix(requested, engine)) {
     if (userLimits) userLimits.assertModelAndThinking(owner, { engine, model: requested });
     return requested;
   }
@@ -45,7 +52,7 @@ async function resolveDialogModel(engine, model, caller, projectModel, engines, 
 }
 
 export async function createDialog({
-  nodes, owner, body, caller = null, db, projectsStore, adminService, userLimits = null, agyEngine, codexEngine,
+  nodes, owner, body, caller = null, db, projectsStore, adminService, userLimits = null, agyEngine, codexEngine, claudeEngine = null,
   telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys,
 }) {
   const projectId = String((body.projectId === undefined ? caller?.projectId : body.projectId) || "").trim();
@@ -56,21 +63,29 @@ export async function createDialog({
   const node = nodes?.lookup(owner, nodeId);
   const codexAllowed = node ? node.engines.includes("codex") : (adminService.hasCodexAccess?.(owner) ?? true);
   const agyAllowed = node ? node.engines.includes("agy") : adminService.hasAgyAccess(owner);
+  const claudeAllowed = node ? node.engines.includes("claude") : Boolean(adminService.hasClaudeAccess?.(owner));
+  const allowedOrder = [
+    ...(codexAllowed ? ["codex"] : []),
+    ...(agyAllowed ? ["agy"] : []),
+    ...(claudeAllowed ? ["claude"] : []),
+  ];
   const explicitEngineRaw = body.engine !== undefined && body.engine !== null ? String(body.engine).trim().toLowerCase() : "";
-  if (explicitEngineRaw && !["codex", "agy", "openclaw"].includes(explicitEngineRaw)) {
+  if (explicitEngineRaw && !["codex", "agy", "claude", "openclaw"].includes(explicitEngineRaw)) {
     throw new Error("Неизвестный движок");
   }
   let requested = String(body.engine || caller?.engine || baseDefs?.engine || "").trim().toLowerCase();
   if (requested === "openclaw") requested = "codex";
   if (!requested) {
-    requested = codexAllowed ? "codex" : agyAllowed ? "agy" : "codex";
-  } else if (!explicitEngineRaw && !caller?.engine) {
-    if (requested === "codex" && !codexAllowed && agyAllowed) requested = "agy";
-    else if (requested === "agy" && !agyAllowed && codexAllowed) requested = "codex";
+    requested = allowedOrder[0] || "codex";
+  } else if (!explicitEngineRaw && !caller?.engine && !allowedOrder.includes(requested) && allowedOrder.length) {
+    requested = allowedOrder[0];
   }
-  const engine = requested === "agy" ? "agy" : "codex";
+  const engine = requested === "agy" ? "agy" : requested === "claude" ? "claude" : "codex";
   if (engine === "agy" && !agyAllowed) {
     throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
+  }
+  if (engine === "claude" && !claudeAllowed) {
+    throw Object.assign(new Error("нет доступа к движку claude"), { status: 403 });
   }
   if (engine === "codex" && !codexAllowed) {
     throw Object.assign(new Error("нет доступа к движку codex"), { status: 403 });
@@ -79,9 +94,10 @@ export async function createDialog({
   if (nodes) {
     const adapter = nodes.resolve({ owner, nodeId, engine });
     if (engine === "agy") agyEngine = adapter;
+    else if (engine === "claude") claudeEngine = adapter;
     else codexEngine = adapter;
   }
-  const defaultModel = await resolveDialogModel(engine, body.model, caller, baseDefs?.model, { agyEngine, codexEngine }, { owner, userLimits });
+  const defaultModel = await resolveDialogModel(engine, body.model, caller, baseDefs?.model, { agyEngine, codexEngine, claudeEngine }, { owner, userLimits });
   const isAdmin = adminService.isAdmin(owner);
   const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
 

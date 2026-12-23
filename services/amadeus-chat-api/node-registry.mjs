@@ -8,9 +8,13 @@ import { remoteEngine, forwardTool, forwardMcpOpen, forwardMcpData, forwardMcpCl
 
 function fail(status, message) { throw Object.assign(new Error(message), { status }); }
 
-export function createNodeRegistry({ codexEngine, agyEngine, adminService, config, onTitle, db, baseOwner }) {
+const KNOWN_ENGINES = ["agy", "codex", "claude"];
+
+export function createNodeRegistry({ codexEngine, agyEngine, claudeEngine = null, adminService, config, onTitle, db, baseOwner }) {
   const coreOnly = process.env.AMADEUS_CORE_ONLY === "1";
-  const routes = new Map(coreOnly ? [] : [["nd1", { engines: ["codex", "agy"], local: { codex: codexEngine, agy: agyEngine } }]]);
+  const localEngines = claudeEngine ? ["codex", "agy", "claude"] : ["codex", "agy"];
+  const localMap = claudeEngine ? { codex: codexEngine, agy: agyEngine, claude: claudeEngine } : { codex: codexEngine, agy: agyEngine };
+  const routes = new Map(coreOnly ? [] : [["nd1", { engines: localEngines, local: localMap }]]);
   const updates = createNodeUpdates(routes);
   const peers = new Map();
   const sockets = new Set();
@@ -34,7 +38,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
           (trustedNative && !isTrustedNd1) ||
           !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(fingerprint) ||
           !ownersValid ||
-          !Array.isArray(engines) || !engines.length || engines.some(e => !["agy","codex"].includes(e))) {
+          !Array.isArray(engines) || !engines.length || engines.some(e => !KNOWN_ENGINES.includes(e))) {
         throw new Error("invalid Amadeus node config: " + id);
       }
       const route = {
@@ -64,7 +68,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
         if (route.trustedNative ? args.trustedNative !== true : (args.trustedNative || args.sharedStorage)) {
           return socket.destroy();
         }
-        const available = (route.onHello ? ["agy", "codex"] : route.engines).filter(e => args.engines.includes(e));
+        const available = (route.onHello ? KNOWN_ENGINES : route.engines).filter(e => args.engines.includes(e));
         if (!available.length || args.id !== route.id) return socket.destroy();
         route.onHello?.(available);
         route.link = { ...link, available, grants, onTitle, models: new Map(),
@@ -111,7 +115,11 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
     }
     if (route.owners && !route.owners.includes(owner)) return null;
     const engines = available.filter(engine =>
-      engine === "agy" ? adminService.hasAgyAccess(owner) : (adminService.hasCodexAccess?.(owner) ?? true));
+      engine === "agy"
+        ? adminService.hasAgyAccess(owner)
+        : engine === "claude"
+          ? Boolean(adminService.hasClaudeAccess?.(owner))
+          : (adminService.hasCodexAccess?.(owner) ?? true));
     return { id, online: Boolean(route.local || route.link), engines };
   }
   function lookup(owner, id) {

@@ -215,7 +215,7 @@ async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false, al
   if (typeof raw.nodeId === "string") out.nodeId = raw.nodeId.trim().slice(0, 60);
   if (typeof raw.engine === "string") {
     const eng = raw.engine.trim().toLowerCase();
-    if (eng === "" || eng === "openclaw" || eng === "codex" || eng === "agy") {
+    if (eng === "" || eng === "openclaw" || eng === "codex" || eng === "agy" || eng === "claude") {
       out.engine = eng === "openclaw" ? "codex" : eng;
     }
   }

@@ -90,11 +90,11 @@ const state = {
   coreDefaults: {
     exec: false,
     quotaMb: 2048,
-    limits: { enabled: false, codexMax: 1900, agyMax: 1900, restrictModels: false, allowExpensive: true },
+    limits: { enabled: false, codexMax: 1900, agyMax: 1900, claudeMax: 1900, restrictModels: false, allowExpensive: true },
   },
   tab: null,
   panel: null,
-  summary: { totalAllowed: 0, totalAdmins: 0, totalExec: 0, totalTokens: 0, totalMessages: 0, totalSessions: 0, activeDialogs: 0, activeByEngine: { codex: 0, agy: 0 }, activeByNode: {} },
+  summary: { totalAllowed: 0, totalAdmins: 0, totalExec: 0, totalTokens: 0, totalMessages: 0, totalSessions: 0, activeDialogs: 0, activeByEngine: { codex: 0, agy: 0, claude: 0 }, activeByNode: {} },
   sortBy: 'active', // 'active' | 'tokens' | 'rights'
   filterBy: 'all',
   nodeSortBy: 'access', // 'access' | 'name' (used for non-admin node owners)
@@ -574,7 +574,7 @@ function getFilteredSortedNodeUsers(panel) {
   const weeklyByUser = panel?.limitHistory?.weeklyByUser || {};
   const userWeeklySum = (id) => {
     const w = weeklyByUser[id];
-    return w ? Number(w.codex || 0) + Number(w.agy || 0) + Number(w.agy_claude || 0) : 0;
+    return w ? Number(w.codex || 0) + Number(w.agy || 0) + Number(w.agy_claude || 0) + Number(w.claude || 0) : 0;
   };
   const query = state.search.trim().toLowerCase();
   let list = raw.filter(u => !query || [u.id, u.username]
@@ -1006,8 +1006,8 @@ function collectNodeStatsUsers(history, engines, panelUsers) {
 }
 
 function nodeLimitPools(node, history) {
-  const base = (node?.engines?.length ? node.engines : ['codex', 'agy'])
-    .filter((e) => e === 'codex' || e === 'agy');
+  const base = (node?.engines?.length ? node.engines : ['codex', 'agy', 'claude'])
+    .filter((e) => e === 'codex' || e === 'agy' || e === 'claude');
   const hasClaudePts = Array.isArray(history?.engines?.agy_claude) && history.engines.agy_claude.length > 0;
   const hasClaudeWeekly = Object.values(history?.weeklyByUser || {}).some((w) => Number(w?.agy_claude || 0) > 0);
   const hasClaudeSeries = Array.isArray(history?.userSeries) && history.userSeries.some((s) => s?.engine === 'agy_claude');
@@ -1066,6 +1066,7 @@ async function selectTab(id, { refresh = false } = {}) {
       0,
       ...(hist?.engines?.codex || []).map(p => Number(p.ts || 0)),
       ...(hist?.engines?.agy || []).map(p => Number(p.ts || 0)),
+      ...(hist?.engines?.claude || []).map(p => Number(p.ts || 0)),
     );
     if (refresh || !latest || Date.now() - latest > 5 * 60 * 1000) {
       accessApi({ action: 'limits-history', id, refresh: true })
@@ -1166,7 +1167,7 @@ function limitModal(m) {
     caption('limit-error', 2, 9, w - 4, fitText(infoText, Math.max(4, w - 4), true), m.error ? PALETTE.amber : PALETTE.dim),
     action('limit-save', w - 13, 11, '[сохранить]', () => save(false), { disabled: m.panel.busy, color: PALETTE.positive }),
   ];
-  if (m.engine === 'codex') items.push(action('limit-off', 2, 11, '[без лимита]', () => save(true), { disabled: m.panel.busy }));
+  if (m.engine !== 'agy') items.push(action('limit-off', 2, 11, '[без лимита]', () => save(true), { disabled: m.panel.busy }));
   [
     { key: 'personal', label: 'каждому' },
     { key: 'shared', label: 'общий пул' },
@@ -1283,7 +1284,7 @@ async function changeAccess(m, change) {
 function coreDefaultsModal(m) {
   const w = Math.min(state.cols - 2, 58);
   const inner = w - 6;
-  const h = Math.min(state.rows - 2, m.limitsEnabled ? 19 : 14);
+  const h = Math.min(state.rows - 2, m.limitsEnabled ? 21 : 14);
   const x = Math.floor((state.cols - w) / 2);
   const y = Math.floor((state.rows - h) / 2);
   const close = () => { state.modal = null; draw(); };
@@ -1297,7 +1298,8 @@ function coreDefaultsModal(m) {
     }
     const cx = Number(m.codexMax);
     const ag = Number(m.agyMax);
-    if (m.limitsEnabled && (!Number.isFinite(cx) || cx < 0 || cx > 1000000 || !Number.isFinite(ag) || ag < 0 || ag > 1000000)) {
+    const cl = Number(m.claudeMax ?? 1900);
+    if (m.limitsEnabled && (!Number.isFinite(cx) || cx < 0 || cx > 1000000 || !Number.isFinite(ag) || ag < 0 || ag > 1000000 || !Number.isFinite(cl) || cl < 0 || cl > 1000000)) {
       m.error = 'максимум должен быть числом от 0 до 1000000';
       draw();
       return;
@@ -1315,6 +1317,7 @@ function coreDefaultsModal(m) {
           allowExpensive: !m.restrictModels,
           codexMax: Math.round(Number.isFinite(cx) ? cx : 1900),
           agyMax: Math.round(Number.isFinite(ag) ? ag : 1900),
+          claudeMax: Math.round(Number.isFinite(cl) ? cl : 1900),
         },
       });
       if (state.modal === m) close();
@@ -1384,6 +1387,21 @@ function coreDefaultsModal(m) {
         onInput: v => { m.agyMax = v; m.error = ''; },
         onSubmit: save,
       },
+      ...(h >= 20 ? [
+        caption('cd-cl-lbl', 3, 17, inner - 9, 'claude', PALETTE.foreground),
+        {
+          id: 'cd-lim-cl',
+          type: 'input',
+          x: w - 11,
+          y: 17,
+          width: 8,
+          value: m.claudeMax ?? '1900',
+          label: 'недельный максимум claude',
+          disabled: m.busy,
+          onInput: v => { m.claudeMax = v; m.error = ''; },
+          onSubmit: save,
+        },
+      ] : []),
     );
   }
   if (m.error) {
@@ -1936,6 +1954,7 @@ function buildModalOverlay() {
       enabled: Boolean(u.limits?.enabled),
       codexMax: u.limits?.codexMax ?? 1900,
       agyMax: u.limits?.agyMax ?? 1900,
+      claudeMax: u.limits?.claudeMax ?? 1900,
       restrictModels:
         u.limits?.restrictModels !== undefined
           ? Boolean(u.limits.restrictModels)
@@ -1988,12 +2007,14 @@ function buildModalOverlay() {
       if (!u.allowed) return;
       const cx = Number(m.limCodex !== undefined ? m.limCodex : lim.codexMax);
       const ag = Number(m.limAgy !== undefined ? m.limAgy : lim.agyMax);
-      if (!Number.isFinite(cx) || cx < 0 || cx > 1000000 || !Number.isFinite(ag) || ag < 0 || ag > 1000000) {
+      const cl = Number(m.limClaude !== undefined ? m.limClaude : lim.claudeMax);
+      if (!Number.isFinite(cx) || cx < 0 || cx > 1000000 || !Number.isFinite(ag) || ag < 0 || ag > 1000000 || !Number.isFinite(cl) || cl < 0 || cl > 1000000) {
         showNotice('максимум должен быть числом от 0 до 1000000');
         return;
       }
       delete m.limCodex;
       delete m.limAgy;
+      delete m.limClaude;
       await upsertUser(
         {
           id: u.id,
@@ -2002,10 +2023,11 @@ function buildModalOverlay() {
             enabled: true,
             codexMax: Math.round(cx),
             agyMax: Math.round(ag),
+            claudeMax: Math.round(cl),
             allowExpensive: !lim.restrictModels,
           },
         },
-        `лимиты обновлены: codex ${Math.round(cx)} · agy ${Math.round(ag)}`
+        `лимиты обновлены: codex ${Math.round(cx)} · agy ${Math.round(ag)} · claude ${Math.round(cl)}`
       );
     };
 
@@ -2076,15 +2098,15 @@ function buildModalOverlay() {
       toggle('ud-lim-mod', 8, 'дорогие модели', !lim.restrictModels, toggleRestrictModels);
       if (lim.enabled) {
         line('max', 10, 'максимум за неделю');
-        for (const [engine, field, row, id] of [['codex', 'limCodex', 11, 'cx'], ['agy', 'limAgy', 13, 'ag']]) {
+        for (const [engine, field, row, id] of [['codex', 'limCodex', 11, 'cx'], ['agy', 'limAgy', 13, 'ag'], ['claude', 'limClaude', 15, 'cl']]) {
           const used = lu?.weekly?.[engine + 'Used'];
           items.push(caption('ud-lim-' + id + 'l', 3, row, inner - 9,
             engine + (used == null ? '' : ' · ' + used), PALETTE.foreground));
           input('ud-lim-' + id, field, row, 'недельный максимум ' + engine, String(lim[engine + 'Max']), 8, saveLimits);
         }
         if (lu) {
-          pair('5h', 15, 'за 5 часов', (lu.fiveHour?.usedPercent ?? 0) + '%');
-          pair('week', 16, 'за неделю', (lu.weekly?.usedPercent ?? 0) + '%');
+          pair('5h', 17, 'за 5 часов', (lu.fiveHour?.usedPercent ?? 0) + '%');
+          pair('week', 18, 'за неделю', (lu.weekly?.usedPercent ?? 0) + '%');
         }
         footer(save('ud-lim-save', saveLimits));
       }
@@ -2101,7 +2123,7 @@ function buildModalOverlay() {
 
   if (m.kind === 'node-stats') {
     const panel = state.panels[m.nodeId] || (state.panel?.node?.id === m.nodeId ? state.panel : null);
-    const node = panel?.node || state.managed.find((n) => n.id === m.nodeId) || { id: m.nodeId, engines: ['codex', 'agy'] };
+    const node = panel?.node || state.managed.find((n) => n.id === m.nodeId) || { id: m.nodeId, engines: ['codex', 'agy', 'claude'] };
     const history = panel?.limitHistory || null;
     const allEngines = nodeChartEngines(node);
     const activeEngines = allEngines.filter((e) => m.engines?.[e] !== false);
@@ -2310,6 +2332,7 @@ function openCoreDefaults() {
         : Boolean(lim.enabled && !lim.allowExpensive),
     codexMax: String(lim.codexMax ?? 1900),
     agyMax: String(lim.agyMax ?? 1900),
+    claudeMax: String(lim.claudeMax ?? 1900),
     busy: false,
     error: '',
   };
@@ -2416,7 +2439,7 @@ function nodeTableColumns(cols, engines, pctPools = engines) {
   const tight = cols < 44;
   const engGap = tight ? 1 : 2;
   const engSpecs = engines.map(engine => {
-    const title = tight && engine === 'codex' ? 'cdx' : engine;
+    const title = tight ? (engine === 'codex' ? 'cdx' : engine === 'claude' ? 'cld' : engine) : engine;
     const width = Math.max(3, textWidth(title));
     return { key: 'eng:' + engine, engine, title, width, align: 'center' };
   });
@@ -2470,7 +2493,7 @@ function buildUserTable(items, headerY, bottom, { isCore = true, panel = null } 
   const panelUserMap = new Map(panelUsers.map(u => [u.id, u]));
   const weeklyByUser = !isCore ? (panel?.limitHistory?.weeklyByUser || {}) : null;
   const engines = node
-    ? ['codex', 'agy'].filter(e => node.engines.includes(e) || panelUsers.some(u => u.engines.includes(e)))
+    ? ['codex', 'agy', 'claude'].filter(e => node.engines.includes(e) || panelUsers.some(u => u.engines.includes(e)))
     : [];
   const pctPools = node ? nodeLimitPools({ ...node, engines }, panel?.limitHistory) : [];
   const cols = isCore ? tableColumns(state.cols) : nodeTableColumns(state.cols, engines, pctPools);
@@ -4010,8 +4033,12 @@ function buildSummaryIsland(items, x, y, w, h, refresh, divRel = 2) {
     if (divRel >= 5) {
       const aCodex = Math.max(0, Number(sm.activeByEngine?.codex || 0));
       const aAgy = Math.max(0, Number(sm.activeByEngine?.agy || 0));
+      const aClaude = Math.max(0, Number(sm.activeByEngine?.claude || 0));
       pairRow('sm-active-cdx', col1X, y + 3, col1W, '  codex', aCodex, aCodex > 0 ? PALETTE.green : PALETTE.muted);
       pairRow('sm-active-agy', col2X, y + 3, col2W, 'agy', aAgy, aAgy > 0 ? (PALETTE.light || PALETTE.amber) : PALETTE.muted);
+      if (aClaude > 0 && divRel >= 6) {
+        pairRow('sm-active-cld', col1X, y + 4, col1W, '  claude', aClaude, '#fb923c');
+      }
     }
   }
 
@@ -4070,7 +4097,7 @@ function measureNodeRightValues(node, { spacedLimits, engGap, shortEng, shortInf
   let defW = 0;
   for (let i = 0; i < engines.length; i++) {
     const engine = engines[i];
-    const engLabel = shortEng && engine === 'codex' ? 'cdx' : engine;
+    const engLabel = shortEng ? (engine === 'codex' ? 'cdx' : engine === 'claude' ? 'cld' : engine) : engine;
     const limit = node.limits[engine];
     const limBtn = formatLimitBtn(limit, { spacedLimits, shortInf });
     const defBtn = '[● ' + engLabel + ']';
@@ -4310,7 +4337,7 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
     }
     for (const engine of node.engines) {
       const limit = node.limits[engine];
-      const engLabel = layout.shortEng && engine === 'codex' ? 'cdx' : engine;
+      const engLabel = layout.shortEng ? (engine === 'codex' ? 'cdx' : engine === 'claude' ? 'cld' : engine) : engine;
       const btnText = formatLimitBtn(limit, layout);
       const engW = textWidth(engLabel);
       const btnW = textWidth(btnText);
@@ -4358,7 +4385,7 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
     const defs = Array.isArray(node.defaultEngines) ? node.defaultEngines : [];
     for (const engine of node.engines) {
       const on = defs.includes(engine);
-      const engLabel = layout.shortEng && engine === 'codex' ? 'cdx' : engine;
+      const engLabel = layout.shortEng ? (engine === 'codex' ? 'cdx' : engine === 'claude' ? 'cld' : engine) : engine;
       const btnText = (on ? '[● ' : '[○ ') + engLabel + ']';
       const btnW = textWidth(btnText);
       if (dx + btnW > rightEdge) break;

@@ -6,6 +6,7 @@ import path from "node:path";
 import { generateKeyPairSync } from "node:crypto";
 import { pack } from "./pack.mjs";
 import { key, decode } from "./release.mjs";
+import { NODE_VERSION } from "../node-version.mjs";
 
 async function probeMcpScript(scriptPath, env, expectTools) {
   const proc = spawn(process.execPath, [scriptPath], {
@@ -44,11 +45,12 @@ const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
 fs.writeFileSync(dir + "/release.mjs", fs.readFileSync("release.mjs", "utf8").replace(key, pub));
 let samplePkg;
-for (let version = 101; version <= 104; version++) {
-  const bytes = pack(version, "a".repeat(40), privateKey, version === 102
+for (let offset = 1; offset <= 4; offset++) {
+  const version = NODE_VERSION + offset;
+  const bytes = pack(version, "a".repeat(40), privateKey, offset === 2
     ? { "amadeus-node/docker/link.mjs": 'throw Error("failed trial")' } : {});
   const decoded = decode(bytes, pub);
-  if (version === 101) samplePkg = decoded;
+  if (offset === 1) samplePkg = decoded;
   fs.writeFileSync(dir + "/" + version, bytes);
 }
 

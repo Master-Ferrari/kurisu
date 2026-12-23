@@ -16,6 +16,7 @@ import { createAccessRequestStore } from "./access-requests.mjs";
 import { createAdminService, extractLegacyAcl } from "./admin-service.mjs";
 import { createAgyEngine } from "./agy-engine.mjs";
 import { createChatOrchestrator } from "./chat-orchestrator.mjs";
+import { createClaudeEngine } from "./claude-engine.mjs";
 import { createCodexEngine } from "./codex-engine.mjs";
 import { createAmadeusDb } from "./db.mjs";
 import { createEventBus } from "./event-bus.mjs";
@@ -141,6 +142,7 @@ export function createChatApiServer({
   baseOwner = null,
   codexEngine: customCodexEngine = null,
   agyEngine: customAgyEngine = null,
+  claudeEngine: customClaudeEngine = null,
   mountsRoot = undefined,
   fetchImpl = globalThis.fetch,
   distRoot = "/opt/kurisu-connect/dist",
@@ -313,8 +315,16 @@ export function createChatApiServer({
       onBackgroundTurn: (bg) => orchestratorRef?.handleBackgroundTurn(bg),
       onBackgroundUsage: (...args) => orchestratorRef?.handleBackgroundUsage(...args),
     });
+  const claudeEngine =
+    customClaudeEngine ||
+    (process.env.AMADEUS_CORE_ONLY === "1" && { isAvailable: () => false }) ||
+    createClaudeEngine({
+      userBase,
+      onSessionTitle: (...args) => orchestratorRef?.handleEngineTitle("claude", ...args),
+      onSubagentEvent: (evt) => orchestratorRef?.handleEngineSubagentEvent?.(evt),
+    });
 
-  const nodes = createNodeRegistry({ codexEngine, agyEngine, adminService, db: db.rawDb, config: nodeConfig, baseOwner,
+  const nodes = createNodeRegistry({ codexEngine, agyEngine, claudeEngine, adminService, db: db.rawDb, config: nodeConfig, baseOwner,
     onTitle: (session, title) => orchestratorRef?.handleSuggestedTitle(session.owner, session.key, title),
   });
   const nodeLimitHistory = createNodeLimitHistory({
@@ -323,7 +333,7 @@ export function createChatApiServer({
     listNodeUsageLedger: (nodeId, sinceMs, untilMs) => db.listNodeUsageLedgerSince(nodeId, sinceMs, untilMs),
     clock,
   });
-  if (!customCodexEngine && !customAgyEngine) {
+  if (!customCodexEngine && !customAgyEngine && !customClaudeEngine) {
     nodeLimitHistory.startScheduler();
   }
   let serverRef = null;
@@ -339,6 +349,7 @@ export function createChatApiServer({
     nodes,
     codexEngine,
     agyEngine,
+    claudeEngine,
     eventBus,
     telegramBridge,
     mediaStore,
@@ -366,6 +377,7 @@ export function createChatApiServer({
     nodes,
     codexEngine,
     agyEngine,
+    claudeEngine,
     adminService,
     userLimits,
     projectsStore,
@@ -474,6 +486,7 @@ export function createChatApiServer({
           version: "4.0.0",
           codexAvailable: codexEngine.isAvailable(),
           agyAvailable: agyEngine.isAvailable(),
+          claudeAvailable: claudeEngine.isAvailable(),
         });
       }
 
@@ -605,6 +618,7 @@ export function createChatApiServer({
           nodes,
           codexEngine,
           agyEngine,
+          claudeEngine,
           adminService,
           userLimits,
           projectsStore,
@@ -728,6 +742,7 @@ export function createChatApiServer({
           nodes,
           codexEngine,
           agyEngine,
+          claudeEngine,
           adminService,
           userLimits,
           storageArtifacts,
@@ -816,6 +831,7 @@ export function createChatApiServer({
           nodes,
           codexEngine,
           agyEngine,
+          claudeEngine,
           adminService,
           userLimits,
           selfChat,
@@ -939,6 +955,7 @@ export function createChatApiServer({
     nodes.close();
     codexEngine.shutdownAll?.();
     agyEngine.shutdownAll?.();
+    claudeEngine.shutdownAll?.();
     legacyReader.close();
     db.close();
   };

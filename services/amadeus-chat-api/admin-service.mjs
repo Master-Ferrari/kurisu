@@ -278,7 +278,7 @@ export function createAdminService({
     }
     let nextLimits = cur.limits;
     if (patch?.limits && typeof patch.limits === "object") {
-      for (const field of ["codexMax", "agyMax"]) {
+      for (const field of ["codexMax", "agyMax", "claudeMax"]) {
         if (patch.limits[field] !== undefined) {
           const v = Number(patch.limits[field]);
           if (!Number.isFinite(v) || v < 0 || v > 1_000_000) {
@@ -306,7 +306,7 @@ export function createAdminService({
   }
 
   function applyBaseEngineDefault(account, engine) {
-    if (account === baseOwner || !getAllowList().includes(account) || !["agy", "codex"].includes(engine)) return;
+    if (account === baseOwner || !getAllowList().includes(account) || !["agy", "codex", "claude"].includes(engine)) return;
     const meta = loadMeta();
     meta._aclVersion = 1;
     meta[account] = { ...meta[account], [engine]: true, updatedAt: Date.now() };
@@ -326,7 +326,7 @@ export function createAdminService({
       !canManageBase(actor) ||
       account === baseOwner ||
       !getAllowList().includes(account) ||
-      !["agy", "codex"].includes(engine) ||
+      !["agy", "codex", "claude"].includes(engine) ||
       typeof enabled !== "boolean"
     ) {
       throw Object.assign(new Error("нет доступа к настройкам ноды"), { status: 403 });
@@ -341,6 +341,12 @@ export function createAdminService({
     if (baseOwner && owner === baseOwner) return true;
     const meta = loadMeta();
     return Boolean(meta[String(owner)]?.agy);
+  }
+
+  function hasClaudeAccess(owner) {
+    if (baseOwner && owner === baseOwner) return true;
+    const meta = loadMeta();
+    return Boolean(meta[String(owner)]?.claude);
   }
 
   function hasCodexAccess(owner) {
@@ -479,6 +485,7 @@ export function createAdminService({
         exec: rights.exec,
         codex: id === baseOwner || meta[id]?.codex !== false,
         agy: id === baseOwner || Boolean(meta[id]?.agy),
+        claude: id === baseOwner || Boolean(meta[id]?.claude),
         limits,
         limitsUsage,
         usage,
@@ -500,6 +507,7 @@ export function createAdminService({
       totalExec: users.filter((u) => u.allowed && u.exec).length,
       totalCodex: users.filter((u) => u.allowed && u.codex).length,
       totalAgy: users.filter((u) => u.allowed && u.agy).length,
+      totalClaude: users.filter((u) => u.allowed && u.claude).length,
       totalLimited: users.filter((u) => u.allowed && (u.limits?.enabled || u.limits?.restrictModels)).length,
       totalTokens: users.reduce((s, u) => s + (u.usage.totalTokens || 0), 0),
       totalMessages: users.reduce((s, u) => s + (u.usage.messagesCount || 0), 0),
@@ -525,7 +533,7 @@ export function createAdminService({
 
     const allow = getAllowList();
     if (
-      (payload?.codex !== undefined || payload?.agy !== undefined) &&
+      (payload?.codex !== undefined || payload?.agy !== undefined || payload?.claude !== undefined) &&
       (!canManageBase(String(actorOwner)) || id === baseOwner)
     ) {
       throw Object.assign(new Error("нет доступа к настройкам nd1"), { status: 403 });
@@ -585,6 +593,10 @@ export function createAdminService({
       payload?.agy !== undefined
         ? Boolean(payload.agy)
         : Boolean((wasAllowed || !baseOwner) && meta[id]?.agy);
+    const nextClaude =
+      payload?.claude !== undefined
+        ? Boolean(payload.claude)
+        : Boolean((wasAllowed || !baseOwner) && meta[id]?.claude);
     let nextLimits = meta[id]?.limits ? normalizeUserLimits(meta[id].limits) : null;
     if (payload?.limits && typeof payload.limits === "object") {
       const merged = {
@@ -610,6 +622,7 @@ export function createAdminService({
       note,
       codex: nextAllowed ? nextCodex : curCodex,
       agy: nextAllowed ? nextAgy : false,
+      claude: nextAllowed ? nextClaude : false,
       ...(username ? { username } : {}),
       ...(nextQuotaBytes ? { quotaBytes: nextQuotaBytes } : {}),
       ...(nextLimits ? { limits: nextLimits } : {}),
@@ -621,6 +634,7 @@ export function createAdminService({
       onUserGranted(id, {
         explicitCodex: payload?.codex !== undefined,
         explicitAgy: payload?.agy !== undefined,
+        explicitClaude: payload?.claude !== undefined,
       });
     }
     return listUsers();
@@ -828,6 +842,7 @@ export function createAdminService({
     updateUserDefaults,
     hasCodexAccess,
     hasAgyAccess,
+    hasClaudeAccess,
     getAdminOwners,
     getAllowList,
     getRights,

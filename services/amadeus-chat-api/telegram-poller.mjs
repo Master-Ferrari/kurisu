@@ -161,6 +161,7 @@ export function createTelegramPoller({
   nodes,
   codexEngine,
   agyEngine,
+  claudeEngine = null,
   adminService,
   userLimits = null,
   projectsStore,
@@ -286,18 +287,26 @@ export function createTelegramPoller({
   async function createSessionForThread(owner, threadId, { title = "" } = {}) {
     const codexAllowed = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
     const agyAllowed = adminService.hasAgyAccess(owner);
-    if (!codexAllowed && !agyAllowed) {
+    const claudeAllowed = Boolean(adminService.hasClaudeAccess?.(owner));
+    if (!codexAllowed && !agyAllowed && !claudeAllowed) {
       throw Object.assign(new Error("нет доступа ни к одному движку"), { status: 403 });
     }
     const isAdmin = adminService.isAdmin(owner);
     const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
     const defs = projectsStore.getUngroupedDefaults(owner) || {};
-    const prefAgy = String(defs.engine || "").toLowerCase() === "agy";
-    const engine = (!codexAllowed || prefAgy) && agyAllowed ? "agy" : "codex";
+    const pref = String(defs.engine || "").toLowerCase();
+    const allowedOrder = [
+      ...(codexAllowed ? ["codex"] : []),
+      ...(agyAllowed ? ["agy"] : []),
+      ...(claudeAllowed ? ["claude"] : []),
+    ];
+    const engine = allowedOrder.includes(pref) ? pref : allowedOrder[0];
     const rawEngineModels =
       engine === "agy"
         ? await agyEngine.listModels().catch(() => [])
-        : await codexEngine.listModels().catch(() => []);
+        : engine === "claude"
+          ? await claudeEngine?.listModels?.().catch(() => []) ?? []
+          : await codexEngine.listModels().catch(() => []);
     const engineModels = userLimits ? userLimits.filterModels(owner, engine, rawEngineModels) : rawEngineModels;
     const reqModel = String(defs.model || "").trim();
     const matched = reqModel
@@ -366,7 +375,9 @@ export function createTelegramPoller({
       const rawModels = nodes ? await nodes.models(linked).catch(() => []) :
         linked.engine === "agy"
           ? await agyEngine.listModels().catch(() => [])
-          : await codexEngine.listModels().catch(() => []);
+          : linked.engine === "claude"
+            ? await claudeEngine?.listModels?.().catch(() => []) ?? []
+            : await codexEngine.listModels().catch(() => []);
       const models = userLimits ? userLimits.filterModels(owner, linked.engine, rawModels) : rawModels;
       const defaultModel = preferredModelId(linked.engine, models);
       const current = linked.model || defaultModel;
@@ -376,7 +387,7 @@ export function createTelegramPoller({
         ? userLimits.filterThinkingOptions(owner, linked.engine, rawThinkOpts)
         : rawThinkOpts;
       return {
-        engine: linked.engine === "agy" ? "agy" : "codex",
+        engine: linked.engine === "agy" ? "agy" : linked.engine === "claude" ? "claude" : "codex",
         sessionKey: linked.key,
         model: linked.model,
         defaultModel,
@@ -428,9 +439,11 @@ export function createTelegramPoller({
     }
     const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
     const agyEnabled = adminService.hasAgyAccess(owner);
-    const [codexRes, agyRes] = await Promise.all([
+    const claudeEnabled = Boolean(adminService.hasClaudeAccess?.(owner));
+    const [codexRes, agyRes, claudeRes] = await Promise.all([
       codexEnabled ? codexEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false, disabled: true }),
       agyEnabled ? agyEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false, items: [] }),
+      claudeEnabled && claudeEngine?.getRateLimits ? claudeEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false, disabled: true }),
     ]);
     const lines = ["📊 лимиты"];
     if (codexEnabled) {
@@ -458,6 +471,22 @@ export function createTelegramPoller({
         }
       } else if (agyRes?.error) {
         lines.push(`\nAGY: ${agyRes.error}`);
+      }
+    }
+    if (claudeEnabled) {
+      if (claudeRes?.ok && Array.isArray(claudeRes.providers) && claudeRes.providers.length) {
+        for (const p of claudeRes.providers) {
+          const plan = p.plan ? ` (${p.plan})` : "";
+          lines.push(`\n${p.displayName || "Claude"}${plan}:`);
+          for (const w of p.windows || []) {
+            const rst = formatResetShort(w.resetAt);
+            lines.push(
+              `• ${w.label || "квота"}: осталось ${w.remainingPercent ?? 100 - (w.usedPercent || 0)}%${rst ? ` (${rst})` : ""}`
+            );
+          }
+        }
+      } else if (claudeRes?.error) {
+        lines.push(`\nclaude: ${claudeRes.error}`);
       }
     }
     lines.push(`\namadeus v3: ${formatTokensShort(v3Usage.totalTokens)} ток. · ${v3Usage.messagesCount} сообщ.`);

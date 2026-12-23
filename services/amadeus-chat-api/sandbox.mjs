@@ -839,6 +839,7 @@ export function buildSandboxSpawn({
   bwrapBin = DEFAULT_BWRAP_BIN,
   extraBindDirs = [],
   extraRoBinds = [],
+  chdir = "/repo",
   sandboxEnabled = process.env.AMADEUS_SANDBOX !== "0",
 }) {
   const ownerStr = String(owner);
@@ -950,7 +951,8 @@ export function buildSandboxSpawn({
   for (const mount of repoMounts(ownerRoot, extraBindDirs)) {
     args.push("--bind", mount.host, mount.guest);
   }
-  args.push("--chdir", "/repo", "--setenv", "PWD", "/repo");
+  const safeChdir = typeof chdir === "string" && chdir.startsWith("/") ? chdir : "/repo";
+  args.push("--chdir", safeChdir, "--setenv", "PWD", safeChdir);
 
   for (const bind of extraRoBinds) {
     if (bind?.host && bind?.guest && fs.existsSync(bind.host)) {
@@ -1008,8 +1010,9 @@ export function buildPromptTagValues({
 
   const activeEngine = String(engine || session?.engine || "codex").trim().toLowerCase();
   const isAgy = activeEngine === "agy" || activeEngine === "antigravity";
+  const isCodex = activeEngine === "codex";
   const tagValues = {
-    "codex-special": !isAgy ? CODEX_SPECIAL_HINT : "",
+    "codex-special": isCodex ? CODEX_SPECIAL_HINT : "",
     "antigravity-special": isAgy ? ANTIGRAVITY_SPECIAL_HINT : "",
     шаги: showSteps ? STEPS_HINT : "",
     автоназвание: !isStep && session.autoTitle && workspaceEnv.mcpAmadeus ? AUTO_TITLE_HINT : "",

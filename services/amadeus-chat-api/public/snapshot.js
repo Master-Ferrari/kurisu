@@ -101,7 +101,7 @@ function formatSnapshotDate(ts) {
 function shortModelName(model) {
   return String(model || '')
     .trim()
-    .replace(/^(?:agy|codex|openai-codex|antigravity|openai)\//i, '');
+    .replace(/^(?:agy|codex|openai-codex|antigravity|openai|claude|anthropic)\//i, '');
 }
 
 async function copyText(text) {

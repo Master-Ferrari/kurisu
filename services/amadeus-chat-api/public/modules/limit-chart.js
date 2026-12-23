@@ -1,7 +1,7 @@
 import { textWidth } from '../framemono/grid.js';
 import { PALETTE as DEFAULT_PALETTE } from './constants.js';
 
-export const CHART_ENGINES = Object.freeze(['codex', 'agy']);
+export const CHART_ENGINES = Object.freeze(['codex', 'agy', 'claude']);
 
 export const NODE_STATS_USER_COLORS = Object.freeze([
   '#7dd3fc',
@@ -17,12 +17,13 @@ export const NODE_STATS_USER_COLORS = Object.freeze([
 export function poolDisplayLabel(pool, short = false) {
   if (pool === 'agy_claude') return 'opus';
   if (pool === 'codex') return short ? 'cdx' : 'codex';
+  if (pool === 'claude') return short ? 'cld' : 'claude';
   return 'agy';
 }
 
 export function nodeChartEngines(node) {
   const base = node?.engines?.length ? node.engines : CHART_ENGINES;
-  return base.filter((e) => e === 'codex' || e === 'agy');
+  return base.filter((e) => e === 'codex' || e === 'agy' || e === 'claude');
 }
 
 export function formatShortDate(ts) {
@@ -82,15 +83,16 @@ export function buildLimitChartPlot(
   const divY = y + divRel;
 
   const activeEngines = (Array.isArray(engines) ? engines : []).filter(
-    (e) => e === 'codex' || e === 'agy'
+    (e) => e === 'codex' || e === 'agy' || e === 'claude'
   );
   const trackedEngines = (Array.isArray(allEngines) ? allEngines : activeEngines).filter(
-    (e) => e === 'codex' || e === 'agy'
+    (e) => e === 'codex' || e === 'agy' || e === 'claude'
   );
 
   const engineColors = {
     codex: remainingColor || palette.green,
     agy: remainingColor || palette.light || palette.amber,
+    claude: remainingColor || '#fb923c',
   };
   const legendEngines = showLegend && showRemaining ? activeEngines : [];
 

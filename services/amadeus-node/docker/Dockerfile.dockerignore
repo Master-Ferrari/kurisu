@@ -1,6 +1,7 @@
 **
 !amadeus-chat-api/agy-engine.mjs
 !amadeus-chat-api/agy-process-queue.mjs
+!amadeus-chat-api/claude-engine.mjs
 !amadeus-chat-api/codex-engine.mjs
 !amadeus-chat-api/context-usage.mjs
 !amadeus-chat-api/diff-utils.mjs

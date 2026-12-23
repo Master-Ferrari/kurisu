@@ -597,7 +597,7 @@ export function createChatSnapshots({
     if (!snap) return null;
     const ref = `${currentOrigin()}/snapshots/${snap.id}`;
     const activeModel =
-      String(snap.model || "snapshot").replace(/^(?:agy|codex|openai-codex|antigravity)\//i, "") || "snapshot";
+      String(snap.model || "snapshot").replace(/^(?:agy|codex|openai-codex|antigravity|claude|anthropic)\//i, "") || "snapshot";
     const chatSummary = {
       ref,
       snapshotId: snap.id,

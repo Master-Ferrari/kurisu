@@ -6,7 +6,7 @@ import { normalizeSessionMcps, normalizeWorkspaceSpec } from "./sandbox.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
 const VALID_THINKING = new Set(["", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
-const VALID_ENGINE = new Set(["", "codex", "agy"]);
+const VALID_ENGINE = new Set(["", "codex", "agy", "claude"]);
 const VALID_INTRO_CHAT_MODE = new Set(["on", "off"]);
 const VALID_INTRO_SUBCHAT_MODE = new Set(["on", "off", "copy"]);
 

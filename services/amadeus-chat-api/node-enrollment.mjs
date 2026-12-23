@@ -24,7 +24,7 @@ export function createEnrollment({ db, routes, attach, adminService, access }) {
   function register(row) {
     const id = "nd" + row.num;
     if (row.num === 1 || routes.has(id)) throw new Error("duplicate node " + id);
-    const route = { id, holder: row.owner, engines: row.engines?.split(",") || ["agy", "codex"],
+    const route = { id, holder: row.owner, engines: row.engines?.split(",") || ["agy", "codex", "claude"],
       onHello(engines) {
         db.prepare("UPDATE node_enrollments SET engines=? WHERE num=?").run(engines.join(","), row.num);
         route.engines = engines;

@@ -733,10 +733,10 @@ export async function handleAdminRoutes({
     if (req.method === "GET" && pathname === "/admin/api/users") {
       const [data, username] = await Promise.all([adminService.listUsers(), resolveOwnerUsername(owner)]);
       const activeRuns = typeof chatOrchestrator?.listActiveRuns === "function" ? chatOrchestrator.listActiveRuns() : [];
-      const activeByEngine = { codex: 0, agy: 0 };
+      const activeByEngine = { codex: 0, agy: 0, claude: 0 };
       const activeByNode = {};
       for (const run of activeRuns) {
-        const eng = run?.engine === "agy" ? "agy" : "codex";
+        const eng = run?.engine === "agy" ? "agy" : run?.engine === "claude" ? "claude" : "codex";
         activeByEngine[eng] = (activeByEngine[eng] || 0) + 1;
         const nid = String(run?.nodeId || "nd1");
         activeByNode[nid] = (activeByNode[nid] || 0) + 1;
@@ -796,7 +796,7 @@ export async function handleAdminRoutes({
     }
     if (req.method === "POST" && pathname === "/admin/api/users/upsert") {
       const body = await readJsonBody(req);
-      if (adminService.baseOwner && (body?.agy !== undefined || body?.codex !== undefined)) {
+      if (adminService.baseOwner && (body?.agy !== undefined || body?.codex !== undefined || body?.claude !== undefined)) {
         sendJson(res, 403, { error: "доступ к движкам меняется на вкладке ноды" });
         return true;
       }
