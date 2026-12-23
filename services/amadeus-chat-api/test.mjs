@@ -4664,6 +4664,31 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
             ],
           },
           tts: { observedAt: nowLive, limits: [], retryAt: 0 },
+          history: {
+            nodeId: "nd1",
+            bucketMs: 30 * 60_000,
+            now: nowLive,
+            oldestTs: nowLive - 5 * DAY,
+            engines: {
+              codex: [
+                { ts: nowLive - 2 * HOUR, pct: 62, resetAt: nowLive + 5 * DAY },
+                { ts: nowLive, pct: 58, resetAt: nowLive + 5 * DAY },
+              ],
+              agy: [
+                { ts: nowLive - 2 * HOUR, pct: 91, resetAt: nowLive + 6 * DAY },
+                { ts: nowLive, pct: 89, resetAt: nowLive + 6 * DAY },
+              ],
+              agy_claude: [
+                { ts: nowLive - 2 * HOUR, pct: 50, resetAt: nowLive + 4 * DAY },
+                { ts: nowLive, pct: 45, resetAt: nowLive + 4 * DAY },
+              ],
+            },
+            userSeries: [
+              { self: true, seriesId: "self", engine: "codex", currentPct: 22, maxPct: 22, segments: [[{ ts: nowLive - 2 * DAY, pct: 0 }, { ts: nowLive, pct: 22 }]] },
+              { self: false, seriesId: "u1", engine: "codex", currentPct: 14, maxPct: 14, segments: [[{ ts: nowLive - 2 * DAY, pct: 0 }, { ts: nowLive, pct: 14 }]] },
+              { self: true, seriesId: "self", engine: "agy_claude", currentPct: 30, maxPct: 30, segments: [[{ ts: nowLive - 2 * DAY, pct: 0 }, { ts: nowLive, pct: 30 }]] },
+            ],
+          },
           personal: {
             totalTokens: 919_460_000,
             inputTokens: 916_630_000,
@@ -4682,9 +4707,45 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     const overlay = buildModalOverlay({ state, getNative: () => null, draw() {}, loadLimits() {} });
     const box = overlay.items.find((it) => it.id === "lm-box");
     const scroll = overlay.items.find((it) => it.id === "lm-scroll");
+    const chartScroll = overlay.items.find((it) => it.id === "lm-chart-scroll");
     const meScroll = overlay.items.find((it) => it.id === "lm-me-scroll");
-    assert.ok(box && Array.isArray(box.dividers) && box.dividers.length === 1);
-    assert.ok(meScroll && meScroll.y > box.dividers[0]);
+    assert.ok(box && Array.isArray(box.dividers) && box.dividers.length === 2);
+    assert.ok(chartScroll && chartScroll.axis === "x");
+    assert.ok(scroll.y < chartScroll.y && chartScroll.y < meScroll.y);
+    assert.equal(chartScroll.y + chartScroll.height - 1, box.dividers[1]);
+    assert.ok(meScroll && meScroll.y > box.dividers[1]);
+    const chartButtons = overlay.items.filter((it) => it.type === "button" && it.y === box.dividers[0]);
+    assert.deepEqual(chartButtons.map((b) => b.id), ["lm-eng-codex", "lm-eng-agy"]);
+    const svgSrc = chartScroll.items.find((it) => it.id === "ch-svg")?.src || "";
+    const decodedSvg = decodeURIComponent(svgSrc.slice("data:image/svg+xml;charset=utf-8,".length));
+    assert.ok(!decodedSvg.includes("agy_claude") && !decodedSvg.includes("opus"));
+    const remLabels = [...decodedSvg.matchAll(/<text[^>]*data-kind="remaining-label"[^>]*>([^<]+)<\/text>/g)].map((m) => m[1]);
+    assert.ok(remLabels.some((t) => t.includes("общий·cdx 58%")), `missing codex remaining label: ${remLabels}`);
+    assert.ok(remLabels.some((t) => t.includes("общий·agy 89%")), `missing agy remaining label: ${remLabels}`);
+    const userLines = [...decodedSvg.matchAll(/<polyline[^>]*data-kind="user-line"[^>]*>/g)];
+    assert.equal(userLines.length, 2, "expected self + anonymous other curve without opus");
+    assert.ok(userLines.some((m) => m[0].includes('data-series="self"')));
+    assert.ok(userLines.some((m) => m[0].includes('data-series="u1"')));
+    const userLabels = [...decodedSvg.matchAll(/<text[^>]*data-kind="user-label"[^>]*>([^<]+)<\/text>/g)].map((m) => m[1]);
+    assert.equal(userLabels.length, 1, "only self curve should be labeled");
+    assert.match(userLabels[0], /^я·cdx 22%$/);
+    assert.ok(!decodedSvg.includes(">u1"));
+    const resetLines = [...decodedSvg.matchAll(/<line[^>]*data-kind="reset-line"[^>]*>/g)];
+    assert.equal(resetLines.length, 2, "expected reset lines for codex & agy");
+    const resetLabels = [...decodedSvg.matchAll(/<text[^>]*data-kind="reset-label"[^>]*>([^<]+)<\/text>/g)].map((m) => m[1]);
+    assert.equal(resetLabels.length, 2);
+    // Toggling AGY off leaves only Codex curves & labels
+    chartButtons[1].onActivate();
+    const afterToggle = buildModalOverlay({ state, getNative: () => null, draw() {}, loadLimits() {} });
+    const afterSvg = decodeURIComponent(
+      afterToggle.items.find((it) => it.id === "lm-chart-scroll").items.find((it) => it.id === "ch-svg").src.slice("data:image/svg+xml;charset=utf-8,".length)
+    );
+    assert.equal([...afterSvg.matchAll(/<line[^>]*data-kind="reset-line"[^>]*>/g)].length, 1);
+    assert.ok(afterSvg.includes(">общий 58%<"));
+    assert.ok(afterSvg.includes(">я 22%<"));
+    assert.ok(afterSvg.includes(">сброс "));
+    // Re-enable AGY for subsequent assertions
+    afterToggle.items.find((it) => it.id === "lm-eng-agy").onActivate();
     const allItems = [...scroll.items, ...meScroll.items];
     const rowText = (id) => {
       const it = allItems.find((x) => x.id === id);

@@ -13,6 +13,7 @@ import {
   quotaBudgetColor,
   quotaColor,
 } from './formatters.js?v=3.0.7';
+import { buildLimitChartPlot, poolDisplayLabel } from './limit-chart.js?v=1.0.0';
 import { actionButton } from './ui-actions.js';
 
 export const GROQ_NODE_ID = 'groq';
@@ -81,13 +82,14 @@ export async function loadNodeLimits({ state, api, draw }, force = false) {
         else sources[engine] = 'disabled';
       }
       if (node && !node.online) lim.error = 'нода ' + (node.name || node.id) + ' недоступна';
+      else if (active.includes('codex') || active.includes('agy')) active.push('history');
     }
   }
   for (const source of active) sources[source] = 'loading';
   draw();
 
   await Promise.all(active.map(async source => {
-    const perNode = source === 'codex' || source === 'agy';
+    const perNode = source === 'codex' || source === 'agy' || source === 'history';
     const query = new URLSearchParams({ source });
     if (perNode) query.set('nodeId', node.id);
     if (force) query.set('refresh', '1');
@@ -99,7 +101,18 @@ export async function loadNodeLimits({ state, api, draw }, force = false) {
       if (perNode && !result.restricted && (result.nodeId ?? 'nd1') !== node.id) {
         throw new Error('сервер не подтвердил ноду для лимитов');
       }
-      data[source] = result[source] ?? null;
+      if (source === 'history') {
+        if (!result.restricted && result.history) {
+          if (!data.history || Number(result.history.now || 0) >= Number(data.history.now || 0)) {
+            data.history = result.history;
+          }
+        }
+      } else {
+        data[source] = result[source] ?? null;
+        if ((source === 'codex' || source === 'agy') && !result.restricted && result.history) {
+          data.history = result.history;
+        }
+      }
       if (source === 'groq' && !result.restricted) {
         data.whisper = result.groq?.whisper ?? result.whisper ?? null;
       }
@@ -108,7 +121,9 @@ export async function loadNodeLimits({ state, api, draw }, force = false) {
       sources[source] = 'done';
     } catch (err) {
       if (!current()) return;
-      data[source] = { ok: false, error: err?.message || 'ошибка подключения' };
+      if (source !== 'history') {
+        data[source] = { ok: false, error: err?.message || 'ошибка подключения' };
+      }
       sources[source] = 'error';
     } finally {
       if (current()) {
@@ -119,7 +134,43 @@ export async function loadNodeLimits({ state, api, draw }, force = false) {
   }));
 }
 
-export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalCloseBtn }, m) {
+const CLAUDE_GROUP_RE = /(?:claude|opus|sonnet|haiku|gpt|openai)/i;
+
+function extractLiveResetAt(d, now = Date.now()) {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const WEEKLY_MIN = 6 * DAY_MS;
+  const isWeekly = (entry) => {
+    const dur = parseQuotaWindow(entry?.label).durationMs;
+    if (dur >= WEEKLY_MIN) return true;
+    if (dur > 0 && dur < WEEKLY_MIN) return false;
+    const r = Number(entry?.resetAt || 0);
+    return Number.isFinite(r) && r - now > DAY_MS;
+  };
+  const out = {};
+  if (d?.codex?.ok) {
+    const wins = Array.isArray(d.codex.providers?.[0]?.windows) ? d.codex.providers[0].windows : [];
+    const weekly = wins.find(isWeekly) || (wins.length >= 2 ? wins[1] : wins[0]);
+    const r = Number(weekly?.resetAt || 0);
+    if (Number.isFinite(r) && r > now) out.codex = r;
+  }
+  if (d?.agy?.ok) {
+    const items = Array.isArray(d.agy.items) ? d.agy.items : [];
+    const gem = items.filter((it) => !CLAUDE_GROUP_RE.test(String(it?.group || '')));
+    const weekly = gem.filter(isWeekly);
+    const pool = weekly.length ? weekly : gem;
+    let best = null;
+    for (const it of pool) {
+      const pct = Number(it?.remainingPercent);
+      const r = Number(it?.resetAt || 0);
+      if (!Number.isFinite(pct) || !Number.isFinite(r) || r <= now) continue;
+      if (!best || pct < best.pct) best = { pct, resetAt: r };
+    }
+    if (best) out.agy = best.resetAt;
+  }
+  return out;
+}
+
+export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalCloseBtn, getCellMetrics }, m) {
   const maxW = Math.min(state.cols - (state.cols < 46 ? 2 : 4), 72);
   const maxBodyW = Math.max(16, maxW - 6);
   const rawNodes = m.nodes || state.nodes || [];
@@ -470,13 +521,48 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
     if (it.type === 'rich' || it.type === 'text') it.width = bodyW;
   }
 
+  const allChartEngines = !restricted && !isGroqNode && !lim.discovering && node?.online !== false
+    ? ['codex', 'agy'].filter(e => (e === 'codex' ? codexEnabled : agyEnabled))
+    : [];
+  if (!m.chartEngines || m._chartEnginesNodeId !== activeNodeId) {
+    m._chartEnginesNodeId = activeNodeId;
+    m.chartEngines = {};
+  }
+  for (const e of allChartEngines) {
+    if (m.chartEngines[e] === undefined) m.chartEngines[e] = true;
+  }
+  const activeChartEngines = allChartEngines.filter(e => m.chartEngines[e] !== false);
+
   const maxH = Math.max(12, state.rows - 4);
-  let h, topScrollH, meScrollH, splitDivY;
+  const plotRows = maxH >= 24 ? 5 : maxH >= 19 ? 4 : maxH >= 16 ? 3 : 0;
+  const hasChart = allChartEngines.length > 0 && meItems.length > 0 && !lim.discovering && plotRows > 0;
+
+  let h, topScrollH, meScrollH, chartTopDivY = 0, chartBotDivY = 0, meScrollY = 0;
+  let dividers = [];
   if (lim.discovering || !meItems.length) {
     topScrollH = Math.max(6, Math.min(maxH - 4, topSy));
     h = Math.max(10, Math.min(maxH, topScrollH + 4));
     meScrollH = 0;
-    splitDivY = 0;
+  } else if (hasChart) {
+    const topRows = Math.max(2, topSy);
+    const meRows = Math.max(2, meSy);
+    const chartOverhead = plotRows + 9;
+    const idealH = topRows + meRows + chartOverhead;
+    if (idealH <= maxH) {
+      topScrollH = topRows;
+      meScrollH = meRows;
+      h = idealH;
+    } else {
+      h = maxH;
+      const avail = Math.max(4, h - chartOverhead);
+      const minTop = Math.min(topRows, Math.max(2, Math.floor(avail * 0.55)));
+      meScrollH = Math.min(meRows, Math.max(2, avail - minTop));
+      topScrollH = Math.max(2, avail - meScrollH);
+    }
+    chartTopDivY = 3 + topScrollH;
+    chartBotDivY = chartTopDivY + plotRows + 2;
+    meScrollY = chartBotDivY + 2;
+    dividers = [chartTopDivY, chartBotDivY];
   } else {
     const topRows = Math.max(2, topSy);
     const meRows = Math.max(2, meSy);
@@ -492,7 +578,87 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
       meScrollH = Math.min(meRows, Math.max(2, avail - minTop));
       topScrollH = Math.max(2, avail - meScrollH);
     }
-    splitDivY = 3 + topScrollH;
+    const splitDivY = 3 + topScrollH;
+    meScrollY = splitDivY + 2;
+    dividers = [splitDivY];
+  }
+
+  const chartItems = [];
+  if (hasChart) {
+    let cx = 2;
+    if (allChartEngines.length > 1) {
+      const tightEng = w < 48;
+      for (const eng of allChartEngines) {
+        const on = m.chartEngines[eng] !== false;
+        const lbl = poolDisplayLabel(eng, tightEng);
+        const text = (on ? '[● ' : '[○ ') + lbl + ']';
+        const btnW = textWidth(text);
+        if (cx + btnW <= w - 2) {
+          chartItems.push({
+            id: 'lm-eng-' + eng,
+            type: 'button',
+            x: cx,
+            y: chartTopDivY,
+            width: btnW,
+            text,
+            color: on ? PALETTE.positive : PALETTE.muted,
+            bg: PALETTE.background,
+            label: 'график ' + lbl + (on ? ' · вкл' : ' · выкл'),
+            onActivate: () => {
+              m.chartEngines = { ...(m.chartEngines || {}), [eng]: !on };
+              draw();
+            },
+          });
+          cx += btnW + 1;
+        }
+      }
+    } else {
+      const lbl = 'график';
+      const lblW = textWidth(lbl);
+      chartItems.push({
+        id: 'lm-ch-title',
+        type: 'text',
+        x: cx,
+        y: chartTopDivY,
+        width: lblW,
+        text: lbl,
+        color: PALETTE.muted,
+        bg: PALETTE.background,
+      });
+      cx += lblW + 1;
+    }
+    const legendMinX = Math.max(4, cx + 1);
+    const metrics = typeof getCellMetrics === 'function'
+      ? getCellMetrics()
+      : { cellWidth: 10, cellHeight: 15, fontSize: 14 };
+    buildLimitChartPlot(chartItems, {
+      prefix: 'lm-ch',
+      scrollId: 'lm-chart-scroll',
+      x: 0,
+      y: chartTopDivY,
+      w,
+      plotRows,
+      engines: activeChartEngines,
+      allEngines: allChartEngines,
+      history: d?.history || null,
+      legendRight: w - 2,
+      legendMinX,
+      showRemaining: true,
+      labelRemaining: true,
+      showResetLabels: true,
+      resetAtFallback: extractLiveResetAt(d),
+      userSeries: Array.isArray(d?.history?.userSeries) ? d.history.userSeries : [],
+      userLabelFor: (_key, series) => (series?.self ? 'я' : null),
+      palette: PALETTE,
+      cellMetrics: metrics,
+      emptyMessage: srcState.history === 'loading' ? 'загрузка графика…' : null,
+      scrollKeyPrefix: activeNodeId || '',
+      onScrollKey: (key) => {
+        m._desiredChartScrollKey = key;
+      },
+    });
+  } else {
+    m._desiredChartScrollKey = '';
   }
 
   const x = Math.floor((state.cols - w) / 2);
@@ -500,6 +666,8 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
 
   const picker = nodeMenu(modalNodes, activeNodeId, id => {
     m.nodeId = id;
+    m._lastChartScrollKey = '';
+    m._desiredChartScrollKey = '';
     return loadLimits();
   }, w < 40);
   const pickerRoom = picker ? picker.width + 1 : 0;
@@ -536,7 +704,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
         height: h,
         title,
         color: PALETTE.muted,
-        ...(splitDivY ? { dividers: [splitDivY] } : {}),
+        ...(dividers.length ? { dividers } : {}),
       },
       ...(picker ? [{ ...picker, id: 'lm-node', label: 'нода лимитов', x: pickerX, y: 0, bg: PALETTE.background }] : []),
       lmRefBtn,
@@ -553,13 +721,14 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
         contentRows: Math.max(topScrollH, topSy),
         items: topItems,
       },
-      ...(splitDivY
+      ...chartItems,
+      ...(meScrollY
         ? [
             {
               id: 'lm-me-scroll',
               type: 'scroll',
               x: 2,
-              y: splitDivY + 2,
+              y: meScrollY,
               width: scrollW,
               height: meScrollH,
               label: 'личная статистика',

@@ -35,7 +35,7 @@ import {
   quotaColor,
   sessionModelId,
 } from './formatters.js?v=3.0.7';
-import { buildLimitsModal } from './limits.js?v=1.0.6';
+import { buildLimitsModal } from './limits.js?v=1.0.7';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.12';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
@@ -2166,7 +2166,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   }
 
   if (m.kind === 'limits') {
-    return buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalCloseBtn }, m);
+    return buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalCloseBtn, getCellMetrics: ctx.getCellMetrics }, m);
   }
 
   if (m.kind === 'workspace') {

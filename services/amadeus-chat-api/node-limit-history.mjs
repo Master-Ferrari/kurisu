@@ -578,6 +578,74 @@ export function createNodeLimitHistory({
   }
 
   /**
+   * Anonymized client chart history for a node:
+   * - Includes only main engine pools (`codex`, `agy`), omitting separate `agy_claude` (opus).
+   * - Keeps rising curves for all active users, marking only `owner` as `self: true`
+   *   and replacing all other owner IDs with opaque `u1`, `u2`, ... identifiers.
+   */
+  function getClientHistory(nodeId, owner, { allowedEngines = null, since = 0, until = clock() } = {}) {
+    const id = String(nodeId || "").trim();
+    const ownerStr = String(owner || "").trim();
+    const full = buildHistoryRaw(id, { since, until });
+    const allowSet = Array.isArray(allowedEngines) ? new Set(allowedEngines) : null;
+    const chartEngines = POLL_ENGINES.filter((eng) => !allowSet || allowSet.has(eng));
+
+    const engines = {};
+    for (const eng of chartEngines) {
+      engines[eng] = Array.isArray(full.engines?.[eng]) ? full.engines[eng] : [];
+    }
+
+    const rawSeries = (Array.isArray(full.userSeries) ? full.userSeries : []).filter(
+      (s) => s && chartEngines.includes(s.engine) && Array.isArray(s.segments) && s.segments.length > 0
+    );
+
+    const ownerTotals = new Map();
+    for (const s of rawSeries) {
+      const o = String(s.owner || "");
+      if (!o) continue;
+      const rec = ownerTotals.get(o) || { owner: o, totalCurrent: 0, maxPct: 0 };
+      rec.totalCurrent += Number(s.currentPct || 0);
+      if (Number(s.maxPct || 0) > rec.maxPct) rec.maxPct = Number(s.maxPct || 0);
+      ownerTotals.set(o, rec);
+    }
+
+    const rankedOthers = [...ownerTotals.values()]
+      .filter((r) => r.owner !== ownerStr)
+      .sort((a, b) => b.totalCurrent - a.totalCurrent || b.maxPct - a.maxPct);
+    const prominentOthers = rankedOthers.filter((r) => r.maxPct >= 0.5).slice(0, 8);
+    const keptOthers = prominentOthers.length ? prominentOthers : rankedOthers.slice(0, 6);
+
+    const anonMap = new Map();
+    keptOthers.forEach((r, idx) => {
+      anonMap.set(r.owner, `u${idx + 1}`);
+    });
+
+    const userSeries = [];
+    for (const s of rawSeries) {
+      const o = String(s.owner || "");
+      const isSelf = Boolean(ownerStr && o === ownerStr);
+      if (!isSelf && !anonMap.has(o)) continue;
+      userSeries.push({
+        self: isSelf,
+        seriesId: isSelf ? "self" : anonMap.get(o),
+        engine: s.engine,
+        currentPct: s.currentPct,
+        maxPct: s.maxPct,
+        segments: s.segments,
+      });
+    }
+
+    return {
+      nodeId: full.nodeId,
+      bucketMs: full.bucketMs,
+      now: full.now,
+      oldestTs: full.oldestTs,
+      engines,
+      userSeries,
+    };
+  }
+
+  /**
    * Owner-scoped personal share of current weekly node limits (returns ONLY this owner's stats).
    */
   function getOwnerWeeklyShare(nodeId, owner, { allowedEngines = null, until = clock() } = {}) {
@@ -687,6 +755,7 @@ export function createNodeLimitHistory({
     recordSample,
     latestTs,
     getHistory,
+    getClientHistory,
     getOwnerWeeklyShare,
     sampleNode,
     sampleAllOnline,

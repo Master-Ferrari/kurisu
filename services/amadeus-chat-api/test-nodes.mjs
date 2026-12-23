@@ -189,7 +189,7 @@ test("limits ignore stale replies and keep Core usage separate from node subscri
   await loadNodeLimits(ctx, true);
   delayed.resolve({ nodeId: "nd1", codex: { ok: true } });
   await first;
-  assert.deepEqual(calls.filter(c => c[1]), [["codex", "nd1", undefined], ["agy", "nd2", "1"]]);
+  assert.deepEqual(calls.filter(c => c[1]), [["codex", "nd1", undefined], ["history", "nd1", undefined], ["agy", "nd2", "1"], ["history", "nd2", "1"]]);
   assert.equal(state.limits.data.codex.enabled, false);
   assert.equal(state.limits.data.agy.ok, true);
   assert.equal(state.limits.data.personal.ok, true);

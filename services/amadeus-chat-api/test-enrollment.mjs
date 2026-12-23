@@ -1,5 +1,11 @@
 import vm from "node:vm";
 import { textWidth, fitText, wrapWords } from "./public/framemono/grid.js";
+import {
+  NODE_STATS_USER_COLORS,
+  buildLimitChartPlot as buildSharedLimitChartPlot,
+  nodeChartEngines,
+  poolDisplayLabel,
+} from "./public/modules/limit-chart.js";
 import { createTurnPool, hasRoom, roomKind } from "./turn-pool.mjs";
 import { AgyProcessQueue } from "./agy-process-queue.mjs";
 import assert from "node:assert/strict";
@@ -362,7 +368,7 @@ test("Core reservations can run five concurrent AGY slots with distinct locks", 
 test("admin tabs keep engine grants out of Core and support node-only managers", () => {
   const source = fs.readFileSync(new URL("./public/admin.js", import.meta.url), "utf8");
   const context = {
-    textWidth, fitText, wrapWords: (t) => [String(t)], CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
+    textWidth, fitText, wrapWords: (t) => [String(t)], NODE_STATS_USER_COLORS, buildSharedLimitChartPlot, nodeChartEngines, poolDisplayLabel, CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
     MONO_FONTS: [{}], THEMES: [{ palette: { green: "green", muted: "muted", line: "line", foreground: "fg", background: "bg", dim: "dim", light: "light", amber: "amber" } }],
     FONT_FAMILY_PREF_KEY: "", FONT_SIZE_PREF_KEY: "", THEME_PREF_KEY: "",
     FrameMono: class { mount() { return this; } render() {} setMetricsAndGrid() {} getNode() {} },
@@ -873,7 +879,7 @@ test("node weekly user attribution computes per-user % share, rising curves, and
 test("admin node tab renders per-user weekly % columns and rising user lines on chart", () => {
   const source = fs.readFileSync(new URL("./public/admin.js", import.meta.url), "utf8");
   const context = {
-    textWidth, fitText, wrapWords: (t) => [String(t)], CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
+    textWidth, fitText, wrapWords: (t) => [String(t)], NODE_STATS_USER_COLORS, buildSharedLimitChartPlot, nodeChartEngines, poolDisplayLabel, CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
     MONO_FONTS: [{}], THEMES: [{ palette: { green: "green", muted: "muted", line: "line", foreground: "fg", background: "bg", dim: "dim", light: "light", amber: "amber" } }],
     FONT_FAMILY_PREF_KEY: "", FONT_SIZE_PREF_KEY: "", THEME_PREF_KEY: "",
     FrameMono: class { mount() { return this; } render() {} setMetricsAndGrid() {} getNode() {} },
@@ -915,14 +921,16 @@ test("admin node tab renders per-user weekly % columns and rising user lines on 
         engines: {
           codex: [{ ts: now - halfHour, pct: 35, resetAt }, { ts: now, pct: 31, resetAt }],
           agy: [{ ts: now - halfHour, pct: 45, resetAt: now + 3 * day }, { ts: now, pct: 42, resetAt: now + 3 * day }],
+          agy_claude: [{ ts: now - halfHour, pct: 60, resetAt: now + 2 * day }, { ts: now, pct: 55, resetAt: now + 2 * day }],
         },
         weeklyByUser: {
-          "1001": { codex: 40.2, agy: 57.6 },
+          "1001": { codex: 40.2, agy: 57.6, agy_claude: 45 },
           "1002": { codex: 0.6 },
         },
         userSeries: [
           { owner: "1001", engine: "agy", currentPct: 57.6, maxPct: 57.6, segments: [[{ ts: now - 3 * day, pct: 0 }, { ts: now, pct: 57.6 }]] },
           { owner: "1001", engine: "codex", currentPct: 40.2, maxPct: 40.2, segments: [[{ ts: now - 3 * day, pct: 0 }, { ts: now, pct: 40.2 }]] },
+          { owner: "1001", engine: "agy_claude", currentPct: 45, maxPct: 45, segments: [[{ ts: now - 3 * day, pct: 0 }, { ts: now, pct: 45 }]] },
         ],
       },
     },
@@ -940,21 +948,24 @@ test("admin node tab renders per-user weekly % columns and rising user lines on 
   const chartScroll = items.find(i => i.id === "scroll-node-chart");
   const svgSrc = chartScroll.items.find(i => i.id === "ch-svg").src;
   const decoded = decodeURIComponent(svgSrc.slice("data:image/svg+xml;charset=utf-8,".length));
-  // Inline chart stays clean: ONLY engine remaining-% polylines, no per-user lines
+  // Inline chart stays clean: ONLY engine remaining-% polylines (codex & agy, no opus/agy_claude), no per-user lines
   assert.equal([...decoded.matchAll(/data-kind="user-line"/g)].length, 0);
+  assert.ok(!decoded.includes("agy_claude") && !decoded.includes("opus"));
   const statsBtn = items.find(i => i.id === "btn-node-stats");
   assert.ok(statsBtn && statsBtn.text === "[статистика]");
 
-  // Clicking [статистика] opens detailed modal with rising per-user curves & configurable legend
+  // Clicking [статистика] opens detailed modal with rising per-user curves & configurable legend (no opus button/line)
   statsBtn.onActivate();
   assert.equal(state.modal?.kind, "node-stats");
   const modalView = buildMainItems();
   const statsOverlay = modalView.find(i => i.id === "modal-overlay");
   assert.ok(statsOverlay);
+  assert.equal(statsOverlay.items.some(i => i.id === "ns-eng-agy_claude"), false);
   const statsChart = statsOverlay.items.find(i => i.id === "scroll-stats-chart");
   const statsSvg = decodeURIComponent(
     statsChart.items.find(i => i.id === "ch-svg").src.slice("data:image/svg+xml;charset=utf-8,".length)
   );
+  assert.ok(!statsSvg.includes("agy_claude") && !statsSvg.includes("opus"));
   const userLines = [...statsSvg.matchAll(/<polyline[^>]*data-kind="user-line"[^>]*>/g)];
   const userLabels = [...statsSvg.matchAll(/<text[^>]*data-kind="user-label"[^>]*>([^<]+)<\/text>/g)];
   assert.equal(userLines.length, 2);
@@ -1229,6 +1240,22 @@ test("interval drop-span attribution, separate AGY Opus pool migration, image/su
   assert.equal(limData.personal.weeklyShare.pools.agy_claude.userUsedPercent, 50);
   // Zero leakage of bob's owner ID
   assert.ok(!JSON.stringify(limData).includes(bob));
+
+  // 5. GET /app/api/limits?source=history returns anonymized client chart history (no opus, no other owner IDs)
+  const histRes = await fetch(`http://127.0.0.1:${port}/app/api/limits?source=history&nodeId=nd1`, {
+    headers: { "x-amadeus-internal-key": internalKey, "x-amadeus-owner": alice },
+  });
+  assert.equal(histRes.status, 200);
+  const histData = await histRes.json();
+  assert.equal(histData.nodeId, "nd1");
+  assert.equal(histData.source, "history");
+  assert.ok(Array.isArray(histData.history?.engines?.codex) && histData.history.engines.codex.length >= 1);
+  assert.equal(histData.history?.engines?.agy_claude, undefined);
+  assert.ok(histData.history.userSeries.some(s => s.self === true && s.seriesId === "self" && s.engine === "codex"));
+  assert.ok(histData.history.userSeries.some(s => s.self === false && s.seriesId === "u1" && s.engine === "codex"));
+  assert.equal(histData.history.userSeries.some(s => s.engine === "agy_claude"), false);
+  assert.equal(histData.history.userSeries.some(s => "owner" in s), false);
+  assert.ok(!JSON.stringify(histData).includes(bob));
 });
 
 test("admin node modals: owner picker counts, header refresh, revoke/issue token labels", async (t) => {

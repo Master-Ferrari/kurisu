@@ -620,12 +620,19 @@ export async function handleDeviceAndMetaRoutes({
       return true;
     }
 
+    if (source === "history") {
+      const history = typeof nodeLimitHistory?.getClientHistory === "function"
+        ? nodeLimitHistory.getClientHistory(nodeId, owner, { allowedEngines: node.engines })
+        : null;
+      sendJson(res, 200, { nodeId, source: "history", updatedAt: Date.now(), history });
+      return true;
+    }
     if (source === "codex") {
-      sendJson(res, 200, { nodeId, source: "codex", updatedAt: Date.now(), codex: await fetchCodex() });
+      sendJson(res, 200, { nodeId, source: "codex", updatedAt: Date.now(), codex: await fetchCodex(), ...(nodeLimitHistory?.getClientHistory ? { history: nodeLimitHistory.getClientHistory(nodeId, owner, { allowedEngines: node.engines }) } : {}) });
       return true;
     }
     if (source === "agy") {
-      sendJson(res, 200, { nodeId, source: "agy", updatedAt: Date.now(), agy: await fetchAgy() });
+      sendJson(res, 200, { nodeId, source: "agy", updatedAt: Date.now(), agy: await fetchAgy(), ...(nodeLimitHistory?.getClientHistory ? { history: nodeLimitHistory.getClientHistory(nodeId, owner, { allowedEngines: node.engines }) } : {}) });
       return true;
     }
     if (source === "whisper") {
@@ -648,7 +655,7 @@ export async function handleDeviceAndMetaRoutes({
       fetchGroq(),
       fetchPersonal(),
     ]);
-    sendJson(res, 200, { nodeId, updatedAt: Date.now(), codex, agy, whisper: groq.whisper, groq, personal, tts: getTtsQuotaNotice() });
+    sendJson(res, 200, { nodeId, updatedAt: Date.now(), codex, agy, whisper: groq.whisper, groq, personal, ...(nodeLimitHistory?.getClientHistory ? { history: nodeLimitHistory.getClientHistory(nodeId, owner, { allowedEngines: node.engines }) } : {}), tts: getTtsQuotaNotice() });
     return true;
   }
 
