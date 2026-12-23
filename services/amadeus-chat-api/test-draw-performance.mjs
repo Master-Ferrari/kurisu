@@ -389,6 +389,39 @@ test('applyIndicatorTick patches indicators in-place and skips when nothing chan
   assert.equal(resWait.changed, true);
   assert.equal(waitView.items[0].runs[0].text, '○ ');
   assert.equal(waitView.items[0].runs[0].color, '#8a6f42');
+
+  // Branch drag target indicator uses a bold amber arrow
+  const resDrag = applyIndicatorTick({
+    scopes: { blink: true, eq: false, header: false, content: false, geometry: false },
+    state: waitState,
+    panes: new Map(),
+    frame: waitRootFrame,
+    paneView: () => null,
+    PALETTE: { amber: '#ffaa00', amberDim: '#8a6f42', foreground: '#fff', dim: '#666', muted: '#999' },
+    BRAILLE_SPINNER: ['⠋', '⠙'],
+    TYPING_DOTS: ['', '.'],
+    speechPlayer: { processing: false, key: '' },
+    isSessionWorking: (s) => Boolean(s.hasActiveRun),
+    isSessionWaiting: (s) => Number(s.activeWaitsCount || 0) > 0,
+    sessionHasQuestion: () => false,
+    sessionIndicator: () => ({ text: '●', color: '#ffaa00' }),
+    branchDrag: { targetKey: 'w1' },
+    sampleAudioEq: () => '',
+    formatElapsed: () => '',
+    formatElapsedCompact: () => '',
+    formatHeaderContext: () => null,
+    headerContext: { get: () => null },
+    activeSession: () => null,
+    isSelfChatActive: () => false,
+    editingLayout: false,
+    textWidth: (s) => [...String(s)].length,
+    wrapWords: (s) => [String(s)],
+  });
+  assert.equal(resDrag.fallback, false);
+  assert.equal(resDrag.changed, true);
+  assert.equal(waitView.items[0].runs[0].text, '→ ');
+  assert.equal(waitView.items[0].runs[0].color, '#ffaa00');
+  assert.equal(waitView.items[0].runs[0].bold, true);
 });
 
 test('createPerfTracer records numeric stages and resets cleanly', () => {

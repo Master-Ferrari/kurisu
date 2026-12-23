@@ -385,7 +385,7 @@ export function applyIndicatorTick(ctx) {
           const hasQuestion = sessionHasQuestion(s);
           const isBranchTarget = branchDrag?.targetKey === s.key;
           const rawIndicator = isBranchTarget
-            ? { text: '→', color: PALETTE.amber }
+            ? { text: '→', color: PALETTE.amber, bold: true }
             : sessionIndicator(s, { hasQuestion, isWorking, isWaiting, blinkOn: state.blinkOn });
           const indicator =
             isActive && !isBranchTarget && (rawIndicator.color === PALETTE.dim || rawIndicator.color === PALETTE.muted)
