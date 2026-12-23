@@ -727,7 +727,7 @@ function enableRightClickPaste(el) {
       text = runtime?.ClipboardGetText ? await runtime.ClipboardGetText() : await navigator.clipboard.readText();
     } catch {
       nativeMenuNext = true;
-      if (el === document.activeElement) {
+      if (el === document.activeElement && typeof el.setCustomValidity === 'function') {
         el.setCustomValidity('нет доступа к буферу обмена. используйте обычную вставку или нажмите ПКМ ещё раз.');
         el.reportValidity();
         el.setCustomValidity('');
@@ -738,8 +738,12 @@ function enableRightClickPaste(el) {
         el.value !== value || el.selectionStart !== start || el.selectionEnd !== end) return;
     text = text.replace(/\r\n?/g, '\n');
     if (el.tagName === 'INPUT') text = text.replace(/\n/g, '');
-    if (el.maxLength >= 0) text = text.slice(0, Math.max(0, el.maxLength - value.length + end - start));
+    if (typeof el.maxLength === 'number' && el.maxLength >= 0) text = text.slice(0, Math.max(0, el.maxLength - value.length + end - start));
     if (!text) return;
+    if (typeof el.insertRichText === 'function') {
+      el.insertRichText(text, { fireInput: true });
+      return;
+    }
     // The browser's editing command preserves undo and sends the normal input event.
     if (!document.execCommand('insertText', false, text)) {
       el.setRangeText(text, start, end, 'end');
@@ -982,7 +986,7 @@ function fmItemVisuallyEqual(a, b) {
   if (a.type === 'menu') return fmMenuOptionsEqual(a.options, b.options);
   if (a.type === 'selectionRegion') return fmSelectionRegionEqual(a, b);
   if (a.type === 'selectableText') return fmFlatArrayEqual(a.lines, b.lines);
-  if (a.type === 'textarea') return fmInlineActionEqual(a.inlineAction, b.inlineAction);
+  if (a.type === 'textarea') return Boolean(a.richTokens) === Boolean(b.richTokens) && fmInlineActionEqual(a.inlineAction, b.inlineAction);
   return true;
 }
 
@@ -1368,7 +1372,7 @@ export class FrameMono {
       if (!this.selectionRegions.length) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'a' || e.key === 'A')) {
         const tag = document.activeElement?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || document.activeElement?.isContentEditable) return;
         this.setSelectionTextOnly(false);
         this._selAnchorRegion = null;
       }
@@ -1468,7 +1472,7 @@ export class FrameMono {
       }
       const el = this.nodes.get(hit.id)?.el;
       if (!el || el.disabled) return;
-      const isTextField = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+      const isTextField = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || Boolean(el.isContentEditable);
       if (isTextField) {
         this._pointerFocusing = false;
         el.focus({ preventScroll: true });
@@ -1737,7 +1741,7 @@ export class FrameMono {
     }
     for (const [id, entry] of this.nodes) {
       if (!keepIds.has(id)) {
-        entry.view?.dispose();
+        entry.richController?.dispose(); entry.view?.dispose();
         entry.caretMirror?.remove();
         entry.inlineActionEl?.remove();
         entry.ink?.remove();
@@ -2415,7 +2419,7 @@ export class FrameMono {
         if (!ids.has(id)) {
           nodesMutated = true;
           if (entry.dragging) entry.dragging = false;
-          entry.view?.dispose();
+          entry.richController?.dispose(); entry.view?.dispose();
           entry.caretMirror?.remove();
         entry.inlineActionEl?.remove();
           entry.ink?.remove();
@@ -2621,12 +2625,14 @@ export class FrameMono {
       return;
     }
 
-    const tag = { button: 'button', menu: 'button', input: 'input', textarea: 'textarea', link: 'a', image: 'img', video: 'video', console: 'iframe', iframe: 'iframe' }[
+    const isTextarea = item.type === 'textarea';
+    const isRichTextarea = isTextarea && Boolean(item.richTokens) && typeof item.richComposerFactory === 'function';
+    const tag = isRichTextarea ? 'div' : { button: 'button', menu: 'button', input: 'input', textarea: 'textarea', link: 'a', image: 'img', video: 'video', console: 'iframe', iframe: 'iframe' }[
       item.type
     ] || 'span';
     let entry = this.nodes.get(item.id);
-    if (entry && entry.el.tagName.toLowerCase() !== tag) {
-      entry.view?.dispose();
+    if (entry && (entry.el.tagName.toLowerCase() !== tag || Boolean(entry.isRichTextarea) !== isRichTextarea)) {
+      entry.richController?.dispose(); entry.view?.dispose();
       entry.caretMirror?.remove();
         entry.inlineActionEl?.remove();
       entry.rail?.remove();
@@ -2637,9 +2643,20 @@ export class FrameMono {
     }
     if (!entry) {
       const el = document.createElement(tag);
-      el.className = 'fm-node' + (tag === 'textarea' ? ' fm-textarea' : '');
+      el.className = 'fm-node' + (isTextarea ? ' fm-textarea' : '');
       el.dataset.fmId = item.id;
-      entry = { el, item };
+      entry = { el, item, isTextarea, isRichTextarea };
+      if (isRichTextarea) {
+        entry.richController = item.richComposerFactory(el, {
+          getItem: () => entry.item,
+          getPalette: () => entry.item.richTokenPalette || this.palette,
+          onSelectionSynced: () => {
+            entry.syncCaret?.();
+            if (entry.inlineActionEl || entry.item?.inlineAction) this.syncInlineAction(entry);
+          },
+          onTokenActivate: (tok, ev) => entry.item.onTokenActivate?.(tok, ev),
+        });
+      }
       this.nodes.set(item.id, entry);
       this.layer.append(el);
       el.addEventListener('focus', () => {
@@ -2685,7 +2702,7 @@ export class FrameMono {
         }
         current.onActivate?.(e);
       });
-      if (tag === 'input' || tag === 'textarea') {
+      if (tag === 'input' || isTextarea) {
         enableRightClickPaste(el);
         el.addEventListener('scroll', () => {
           if (entry.ink) entry.ink.firstChild.style.transform = `translate(${-el.scrollLeft}px, ${-el.scrollTop}px)`;
@@ -2704,10 +2721,10 @@ export class FrameMono {
         this.syncInputInk(entry);
         entry.item.onInput?.(el.value);
         if (entry.inlineActionEl || entry.item?.inlineAction) this.syncInlineAction(entry);
-        if (tag === 'textarea') this.updateTextareaScrollbar(entry);
+        if (isTextarea) this.updateTextareaScrollbar(entry);
         this.paint();
       });
-      if (tag === 'textarea') {
+      if (isTextarea) {
         el.spellcheck = false;
         el.setAttribute('autocorrect', 'off');
         for (const event of ['focus', 'blur', 'keyup', 'pointerup', 'selectionchange']) {
@@ -2749,7 +2766,10 @@ export class FrameMono {
                   /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
                   Boolean(window.matchMedia?.('(pointer: coarse)')?.matches));
           const enterAction = classifyTextareaEnterKey(e, mobileEnterNewline);
-          if (enterAction === 'submit' || enterAction === 'submit-now') {
+          if (enterAction === 'newline' && entry.richController) {
+            e.preventDefault();
+            entry.richController.insertNewline();
+          } else if (enterAction === 'submit' || enterAction === 'submit-now') {
             e.preventDefault();
             entry.item.onSubmit?.(el.value, {
               sendNow: enterAction === 'submit-now',
@@ -2771,14 +2791,14 @@ export class FrameMono {
       ? this.actionWidth(item)
       : item.width ?? Math.max(1, textWidth(item.text ?? ''));
     const height = item.height ?? 1;
-    const textWidthCells = tag === 'textarea' ? Math.max(1, width - 1) : width;
+    const textWidthCells = isTextarea ? Math.max(1, width - 1) : width;
     Object.assign(el.style, {
       left: (item.x + this.actionOffset(item)) * this.cellWidth + 'px',
       top: item.y * this.cellHeight + 'px',
       width: (textWidthCells - this.actionOffset(item)) * this.cellWidth + 'px',
       height: height * this.cellHeight + 'px',
     });
-    if (tag === 'textarea') {
+    if (isTextarea) {
       this.updateTextareaScrollbar(entry);
     }
     el.setAttribute('aria-label', item.label ?? item.text ?? item.id);
@@ -2795,7 +2815,7 @@ export class FrameMono {
       el.maxLength = item.maxLength ?? 512;
       el.disabled = !!item.disabled;
       if (item.inputMode) el.inputMode = item.inputMode;
-    } else if (tag === 'textarea') {
+    } else if (isTextarea) {
       const useNative = item.nativeText !== false;
       el.classList.toggle('fm-native-text', useNative);
       el.placeholder = useNative ? item.placeholder ?? '' : '';
@@ -2809,6 +2829,7 @@ export class FrameMono {
       el.disabled = !!item.disabled;
       if (item.enterKeyHint) el.enterKeyHint = item.enterKeyHint;
       else if (item.enterNewline) el.enterKeyHint = 'enter';
+      entry.richController?.refreshTokens();
       entry.syncCaret?.();
     } else if (tag === 'iframe') {
       if (item.sandbox !== undefined) {
@@ -2883,15 +2904,15 @@ export class FrameMono {
         el.setAttribute('aria-expanded', String(this.menuId === item.id));
       }
     }
-    if (tag === 'input' || tag === 'textarea') this.syncInputInk(entry);
-    if (tag === 'textarea') this.syncInlineAction(entry);
+    if (tag === 'input' || isTextarea) this.syncInputInk(entry);
+    if (isTextarea) this.syncInlineAction(entry);
   }
 
   reconcileZoomMedia(item) {
     const mediaTag = item.type === 'video' ? 'video' : 'img';
     let entry = this.nodes.get(item.id);
     if (entry && (!entry.isZoomMedia || entry.mediaTag !== mediaTag)) {
-      entry.view?.dispose();
+      entry.richController?.dispose(); entry.view?.dispose();
       entry.caretMirror?.remove();
         entry.inlineActionEl?.remove();
       entry.rail?.remove();
@@ -2914,7 +2935,7 @@ export class FrameMono {
   reconcileSplitter(item) {
     let entry = this.nodes.get(item.id);
     if (entry && !entry.isSplitter) {
-      entry.view?.dispose();
+      entry.richController?.dispose(); entry.view?.dispose();
       entry.el.remove();
       this.nodes.delete(item.id);
       entry = null;
@@ -2980,7 +3001,7 @@ export class FrameMono {
   reconcileDrag(item) {
     let entry = this.nodes.get(item.id);
     if (entry && !entry.isDrag) {
-      entry.view?.dispose();
+      entry.richController?.dispose(); entry.view?.dispose();
       entry.el.remove();
       this.nodes.delete(item.id);
       entry = null;
@@ -3115,7 +3136,7 @@ export class FrameMono {
   reconcileOverlay(item) {
     let entry = this.nodes.get(item.id);
     if (entry && !entry.isOverlay) {
-      entry.view?.dispose();
+      entry.richController?.dispose(); entry.view?.dispose();
       entry.el.remove();
       this.nodes.delete(item.id);
       entry = null;
@@ -3236,7 +3257,7 @@ export class FrameMono {
       if (typeof document !== 'undefined' && !document.activeElement?.closest?.('.fm-overlay-box')) {
         const focusTarget =
           activeOverlay.el.querySelector(
-            'input.fm-node:not([disabled]):not([inert]), textarea.fm-node:not([disabled]):not([inert])'
+            'input.fm-node:not([disabled]):not([inert]), textarea.fm-node:not([disabled]):not([inert]), .fm-rich-textarea.fm-node:not(.is-disabled):not([inert])'
           ) ||
           activeOverlay.el.querySelector(
             'button.fm-node:not([disabled]):not([inert]), a.fm-node:not([inert])'
@@ -3286,7 +3307,7 @@ export class FrameMono {
     const isHoriz = item.axis === 'x';
     let entry = this.nodes.get(item.id);
     if (entry && (!entry.view || Boolean(entry.horizontal) !== isHoriz)) {
-      entry.view?.dispose();
+      entry.richController?.dispose(); entry.view?.dispose();
       entry.rail?.remove();
       entry.el.remove();
       this.nodes.delete(item.id);
@@ -3476,9 +3497,10 @@ export class FrameMono {
   // Only mirror its ink when the value contains a glyph drawn by the grid.
   syncInputInk(entry) {
     const { el } = entry;
-    const multiline = el.tagName === 'TEXTAREA';
+    const multiline = Boolean(entry.isTextarea) || el.tagName === 'TEXTAREA';
     const editableText = multiline || ['text', 'search', 'url', 'tel'].includes(el.type);
-    const value = editableText && !entry.composing && entry.item.nativeText !== false ? el.value : '';
+    const hasRichTokens = Boolean(entry.richController?.getSegments().some((s) => s.kind === 'token'));
+    const value = editableText && !entry.composing && !hasRichTokens && entry.item.nativeText !== false ? el.value : '';
     if (!value || (entry.inkValue !== value && value.search(INPUT_GLYPH_RE) < 0)) {
       if (entry.ink) {
         entry.ink.remove();
@@ -3555,6 +3577,21 @@ export class FrameMono {
     mirror.append(before, after);
     el.classList.add('fm-wide-caret');
     const sync = () => {
+      if (entry.richController) {
+        const parts = entry.richController.getDisplayPartsAtCaret();
+        if (document.activeElement !== el || !parts.collapsed) {
+          mirror.remove();
+          return;
+        }
+        if (!mirror.isConnected) el.after(mirror);
+        const { left, top, width, height } = el.style;
+        Object.assign(mirror.style, { left, top, width, height });
+        before.data = parts.before;
+        after.textContent = parts.after || '\u200b';
+        mirror.scrollTop = el.scrollTop;
+        mirror.scrollLeft = el.scrollLeft;
+        return;
+      }
       if (document.activeElement !== el || el.selectionStart !== el.selectionEnd) {
         mirror.remove();
         return;
@@ -3577,7 +3614,7 @@ export class FrameMono {
 
   syncInlineAction(entry) {
     const { el, item } = entry;
-    if (!el || el.tagName !== 'TEXTAREA') return;
+    if (!el || (!entry.isTextarea && el.tagName !== 'TEXTAREA')) return;
     const action = item?.inlineAction;
     if (!action || !action.text || item.disabled || entry.composing || item.nativeText === false) {
       if (entry.inlineActionEl) {
@@ -3638,17 +3675,44 @@ export class FrameMono {
     const widthCells = Math.max(1, (item.width ?? 1) - 1);
     const fullText = buttonText(action.text, false, true);
     const shortText = action.shortText ? buttonText(action.shortText, false, true) : '';
+    const richSplit = entry.richController ? entry.richController.getSegmentsSplitAtCaret() : null;
+    const richDispBefore = richSplit ? richSplit.before.map((s) => s.display).join('') : '';
+    const richDispAfter = richSplit ? richSplit.after.map((s) => s.display).join('') : '';
     const seg = buildInlineCaretActionSegments({
-      value: el.value,
-      selStart: el.selectionStart,
-      selEnd: el.selectionEnd,
+      value: richSplit ? richDispBefore + richDispAfter : el.value,
+      selStart: richSplit ? richDispBefore.length : el.selectionStart,
+      selEnd: richSplit ? richDispBefore.length : el.selectionEnd,
       text: fullText,
       shortText,
       maxWidthCells: widthCells,
     });
-    beforeNode.textContent = seg.before + seg.padBefore;
+    if (richSplit) {
+      const fillRich = (target, segList, leadPad, trailPad) => {
+        const frag = document.createDocumentFragment();
+        if (leadPad) frag.append(document.createTextNode(leadPad));
+        for (let k = 0; k < segList.length; k++) {
+          const part = segList[k];
+          if (part.kind === 'token') {
+            const sp = document.createElement('span');
+            sp.className = 'fm-composer-token' + (part.colorKind === 'muted' ? ' fm-composer-token--muted' : '');
+            sp.textContent = part.display;
+            frag.append(sp);
+          } else {
+            frag.append(document.createTextNode(part.display));
+          }
+        }
+        if (trailPad) frag.append(document.createTextNode(trailPad));
+        target.replaceChildren(frag);
+      };
+      box.style.setProperty('--fm-token-link', el.style.getPropertyValue('--fm-token-link'));
+      box.style.setProperty('--fm-token-muted', el.style.getPropertyValue('--fm-token-muted'));
+      fillRich(beforeNode, richSplit.before, '', seg.padBefore);
+      fillRich(afterNode, richSplit.after, seg.padAfter, '');
+    } else {
+      beforeNode.textContent = seg.before + seg.padBefore;
+    }
     btn.textContent = seg.label;
-    afterNode.textContent = seg.padAfter + seg.after;
+    if (!richSplit) afterNode.textContent = seg.padAfter + seg.after;
     btn.setAttribute('aria-label', action.label ?? seg.label);
     const restingColor = action.color ?? this.palette.light ?? this.palette.positive;
     const hoverColor = action.hoverColor ?? intentHoverColor(action.intent, this.palette);
@@ -5018,7 +5082,7 @@ export class FrameMono {
   dispose() {
     for (const entry of this.nodes.values()) entry.inlineActionEl?.remove();
     for (const entry of this.nodes.values()) {
-      entry.view?.dispose();
+      entry.richController?.dispose(); entry.view?.dispose();
       entry.scrim?.remove();
     }
     clearInterval(this.marqueeTimer);

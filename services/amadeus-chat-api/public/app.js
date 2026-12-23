@@ -4,6 +4,8 @@ import { createSnapshotsPane } from './modules/snapshots-pane.js';
 import { actionButton } from './modules/ui-actions.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
 import { insertTextAtSelection, moveComposerLines, resolveComposerSubmitAction } from './modules/composer-lines.js';
+import { composerDisplayText, createRichComposerController } from './modules/composer-tokens.js';
+import { openExternalAppLink, openWebLink, parseExternalAppUrl } from './modules/web-links.js';
 import {
   QUOTE_HIGHLIGHT_MS,
   buildMessageQuoteRef,
@@ -4408,10 +4410,13 @@ function buildMainItems() {
   const showVoiceBtn = chatSelected && !legacyComposerActive;
   const voiceRows = showVoiceBtn ? 1 : 0;
   const maxComposerRows = Math.max(minComposerRows, Math.min(16 + voiceRows, panelH - 8 - attachRows - 2));
-  const rowsForText = (text) => Math.min(maxComposerRows, Math.max(minComposerRows, (text ? wrapWords(text, inputW).length : 1) + voiceRows));
+  const rowsForText = (text, rich = false) => {
+    const shown = rich && text ? composerDisplayText(text) : text;
+    return Math.min(maxComposerRows, Math.max(minComposerRows, (shown ? wrapWords(shown, inputW).length : 1) + voiceRows));
+  };
   const composerRows = consoleFavsOpen
     ? Math.min(maxComposerRows, Math.max(minComposerRows, Math.min(8, state.consoleFavorites.length || 1)))
-    : rowsForText(consoleSelected ? state.console.inputText : chatSelected ? state.composerText : '');
+    : rowsForText(consoleSelected ? state.console.inputText : chatSelected ? state.composerText : '', chatSelected && !consoleSelected);
 
   const legInnerW = Math.max(12, rightW - 4);
   const legSnippetText = legacyComposerActive
@@ -5003,6 +5008,38 @@ function buildMainItems() {
     type: 'textarea',
     nativeText: true,
     x: rightX + 2,
+    richTokens: chatSelected && !consoleSelected,
+    richComposerFactory: createRichComposerController,
+    richTokenPalette: PALETTE,
+    onTokenActivate: (tok) => {
+      const url = String(tok?.href || '').trim();
+      const label = String(tok?.label || tok?.display || '').trim();
+      if (!url) return;
+      if (/^amadeus:\/\/(?:chat|legacy|self)\//i.test(url)) {
+        openChatRef(url, label);
+      } else if (/^conversation:\/\//i.test(url)) {
+        const convId = url.replace(/^conversation:\/\//i, '').replace(/[/?#].*$/, '').trim();
+        openConversationLink?.(convId, label || 'разговор');
+      } else if (/^https?:\/\//i.test(url)) {
+        openWebLink(url);
+      } else if (/^explorer:\/\//i.test(url)) {
+        let target = url.replace(/^explorer:\/\//i, '');
+        try { target = decodeURIComponent(target); } catch {}
+        openExplorerLink?.({ path: target, label: label || target });
+      } else if (/^file:\/\//i.test(url)) {
+        let cleanPath = url.replace(/^file:\/\/\/(?=[A-Za-z]:)/i, '').replace(/^file:\/\//i, '').replace(/[#?].*$/, '');
+        try { cleanPath = decodeURIComponent(cleanPath); } catch {}
+        const base = cleanPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+        const pendingHit = state.pendingAttachments.find((a) => a && (a.name === base || (a.relPath && cleanPath.endsWith(a.relPath))));
+        if (pendingHit) {
+          openAttachmentInViewer(pendingHit, pendingHit.previewUrl || pendingHit.url || '');
+        } else {
+          openCloudFileByPath?.(cleanPath, label || base);
+        }
+      } else if (parseExternalAppUrl(url)) {
+        openExternalAppLink(url);
+      }
+    },
     y: composerBoxY + 1 + attachRows,
     width: inputW,
     height: textareaH,
@@ -5034,13 +5071,13 @@ function buildMainItems() {
         state.console.inputClearFlag = false;
         const hasAnyText = v.length > 0;
         const hasText = Boolean(v.trim());
-        const nextRows = rowsForText(v);
+        const nextRows = rowsForText(v, state.rightView !== 'console');
         if (nextRows !== prevRows || hadText !== hasText || hadAnyText !== hasAnyText) draw();
         return;
       }
       const hadAnyText = state.composerText.length > 0;
       const hadText = Boolean(state.composerText.trim());
-      const prevRows = rowsForText(state.composerText);
+      const prevRows = rowsForText(state.composerText, true);
       state.composerText = v;
       state.composerClearFlag = false;
       if (state.activeKey && !isLegacyActive()) {
@@ -5048,7 +5085,7 @@ function buildMainItems() {
       }
       const hasAnyText = v.length > 0;
       const hasText = Boolean(v.trim());
-      const nextRows = rowsForText(v);
+      const nextRows = rowsForText(v, true);
       if (nextRows !== prevRows || hadText !== hasText || hadAnyText !== hasAnyText) draw();
     },
     onSubmit: (_, meta) => {
@@ -6682,7 +6719,7 @@ window.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !e.isComposing && (e.code === 'KeyC' || e.key.toLowerCase() === 'c')) {
     const selText = window.getSelection?.()?.toString() || '';
     const activeTag = String(document.activeElement?.tagName || '').toUpperCase();
-    if (!selText && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+    if (!selText && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA' && !document.activeElement?.isContentEditable) {
       const m = state.modal;
       if (!m && state.rightView === 'viewer' && state.viewer?.file) {
         const vf = state.viewer.file;
@@ -11098,7 +11135,7 @@ window.addEventListener('beforeunload', () => {
         return;
       }
       const tag = e.target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable || e.target?.closest?.('.fm-rich-textarea')) {
         swActive = false;
         return;
       }

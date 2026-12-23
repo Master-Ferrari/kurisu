@@ -22,7 +22,10 @@ export function moveComposerLines(el, up) {
 
   // Native insertion keeps the swap in the textarea's undo history.
   el.setSelectionRange(from, to);
-  if (!el.ownerDocument.execCommand?.('insertText', false, replacement)) {
+  if (typeof el.insertRichText === 'function') {
+    el.setRangeText(replacement, from, to);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  } else if (!el.ownerDocument.execCommand?.('insertText', false, replacement)) {
     el.setRangeText(replacement, from, to);
     el.dispatchEvent(new Event('input', { bubbles: true }));
   }
@@ -33,6 +36,10 @@ export function insertTextAtSelection(el, text) {
   const snippet = String(text ?? '');
   if (!el || !snippet) return false;
   if (el.disabled || el.readOnly) return false;
+  if (typeof el.insertRichText === 'function') {
+    el.focus?.({ preventScroll: true });
+    return Boolean(el.insertRichText(snippet, { fireInput: true }));
+  }
   const val = String(el.value ?? '');
   const start =
     typeof el.selectionStart === 'number'

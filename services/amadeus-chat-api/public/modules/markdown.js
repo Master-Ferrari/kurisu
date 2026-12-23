@@ -111,7 +111,7 @@ const PARSE_BLOCKS_CACHE = new Map();
 const PARSE_BLOCKS_CACHE_MAX = 500;
 const PLAIN_INLINE_MD_RE =
   /[\\*_`~[$]|:\/\/|\b(?:localhost(?:[:/]|$)|www\.|(?:mailto|tel|magnet|spotify|ms-settings):)|\b\d{1,3}(?:\.\d{1,3}){3}:\d+/i;
-const CHAT_REF_RE = /^amadeus:\/\/(chat|legacy|self)\/([a-z0-9_-]+)(?:\/([1-9]\d*))?$/i;
+export const CHAT_REF_RE = /^amadeus:\/\/(chat|legacy|self)\/([a-z0-9_-]+)(?:\/([1-9]\d*))?$/i;
 const SPECIAL_SCHEME_RE =
   /^(?:mailto:[^\s<>"'`@]+@[^\s<>"'`]+|tel:\+?[0-9][0-9().-]{2,}|magnet:\?[^\s<>"'`]+|spotify:[a-z]+:[a-z0-9]+|ms-settings:[a-z0-9_-]+)/i;
 
@@ -193,7 +193,7 @@ function isValidIpv4Port(s) {
   return port >= 1 && port <= 65535;
 }
 
-function findClosingLinkBracket(s, startIdx) {
+export function findClosingLinkBracket(s, startIdx) {
   let depth = 0;
   for (let k = startIdx; k < s.length; k++) {
     const ch = s[k];
@@ -211,7 +211,7 @@ function findClosingLinkBracket(s, startIdx) {
   return -1;
 }
 
-function findClosingLinkParen(s, openIdx) {
+export function findClosingLinkParen(s, openIdx) {
   let depth = 0;
   for (let k = openIdx; k < s.length; k++) {
     const ch = s[k];
@@ -283,7 +283,7 @@ export function normalizeMarkdownLinkUrl(rawUrl) {
   return '';
 }
 
-function matchBareLink(s, i) {
+export function matchBareLink(s, i) {
   const ch = s[i];
   if (!ch) return null;
   if (i > 0 && !/[\s([{"'«,:;—–-]/.test(s[i - 1])) return null;
