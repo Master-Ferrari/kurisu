@@ -478,7 +478,7 @@ export function buildLimitChartPlot(
       const roomLeft = rx >= approxW + 6;
       const tx = roomLeft ? rx - 3 : Math.min(usableW - 2, rx + 3);
       const anchor = roomLeft ? 'end' : 'start';
-      let ly = Math.max(lblFontSize, yTop + lblFontSize * 0.8);
+      let ly = Math.max(lblFontSize + 2, yTop + lblFontSize + 2);
       for (const prev of placedReset) {
         if (Math.abs(prev.tx - tx) < approxW + 12 && Math.abs(prev.ly - ly) < lblFontSize + 2) {
           ly = prev.ly + lblFontSize + 2;

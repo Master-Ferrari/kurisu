@@ -15,7 +15,7 @@ import {
   buildLimitChartPlot as buildSharedLimitChartPlot,
   nodeChartEngines,
   poolDisplayLabel,
-} from '/app/modules/limit-chart.js?v=1.0.1';
+} from '/app/modules/limit-chart.js?v=1.0.2';
 
 function loadAdminPref(key, fallback) {
   try {

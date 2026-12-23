@@ -13,7 +13,7 @@ import {
   quotaBudgetColor,
   quotaColor,
 } from './formatters.js?v=3.0.7';
-import { buildLimitChartPlot, poolDisplayLabel } from './limit-chart.js?v=1.0.1';
+import { buildLimitChartPlot, poolDisplayLabel } from './limit-chart.js?v=1.0.2';
 import { actionButton } from './ui-actions.js';
 
 export const GROQ_NODE_ID = 'groq';
@@ -132,6 +132,24 @@ export async function loadNodeLimits({ state, api, draw }, force = false) {
       }
     }
   }));
+}
+
+const isChromaticHex = (hex) => {
+  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || '').trim());
+  if (!match) return false;
+  const r = parseInt(match[1], 16);
+  const g = parseInt(match[2], 16);
+  const b = parseInt(match[3], 16);
+  return Math.max(r, g, b) - Math.min(r, g, b) >= 24;
+};
+
+function pickChartSelfColor(palette) {
+  const light = String(palette?.light || '').trim();
+  const fg = String(palette?.foreground || '').trim();
+  if (light && light.toLowerCase() !== fg.toLowerCase() && isChromaticHex(light)) {
+    return light;
+  }
+  return palette?.amber || palette?.green || light || fg;
 }
 
 const CLAUDE_GROUP_RE = /(?:claude|opus|sonnet|haiku|gpt|openai)/i;
@@ -653,7 +671,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
       labelRemaining: true,
       remainingLabelPrefix: 'лимит',
       remainingColor: PALETTE.foreground,
-      selfColor: PALETTE.light || PALETTE.positive || PALETTE.green,
+      selfColor: pickChartSelfColor(PALETTE),
       otherColors: otherPalette,
       showResetLabels: true,
       resetAtFallback: extractLiveResetAt(d),

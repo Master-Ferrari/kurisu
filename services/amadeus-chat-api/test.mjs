@@ -4753,6 +4753,28 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     assert.ok(!afterSvg.includes("лимит 58%"));
     // Toggle back to Codex
     agyToggleBtn.onActivate();
+    // On monochrome themes (e.g. amoled where light === foreground), self curve falls back to PALETTE.amber
+    if (cols === 100) {
+      const { THEMES } = await import("./public/modules/constants.js");
+      const prevPal = { ...PALETTE };
+      try {
+        for (const theme of THEMES) {
+          Object.assign(PALETTE, theme.palette);
+          const themed = buildModalOverlay({ state, getNative: () => null, draw() {}, loadLimits() {} });
+          const themedSvg = decodeURIComponent(
+            themed.items.find((it) => it.id === "lm-chart-scroll").items.find((it) => it.id === "ch-svg").src.slice("data:image/svg+xml;charset=utf-8,".length)
+          );
+          const sLine = [...themedSvg.matchAll(/<polyline[^>]*data-series="self"[^>]*stroke="([^"]+)"/g)][0]?.[1];
+          assert.ok(sLine, `missing self line on theme ${theme.id}`);
+          assert.notEqual(sLine.toLowerCase(), PALETTE.foreground.toLowerCase(), `theme ${theme.id}: self curve must not match foreground`);
+          if (["amoled", "my-led", "graphite", "ash"].includes(theme.id)) {
+            assert.equal(sLine, PALETTE.amber, `monochrome theme ${theme.id} should use PALETTE.amber`);
+          }
+        }
+      } finally {
+        Object.assign(PALETTE, prevPal);
+      }
+    }
     const allItems = [...scroll.items, ...meScroll.items];
     const rowText = (id) => {
       const it = allItems.find((x) => x.id === id);
