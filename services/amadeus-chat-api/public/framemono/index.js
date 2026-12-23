@@ -481,8 +481,22 @@ function drawStatusGlyph(c, glyph, px, py, cw, ch, color, bold = false) {
   c.lineWidth = lineWidth;
   c.lineJoin = 'round';
   c.beginPath();
-  if (dot || smallDot) {
-    const rFrac = smallDot ? (bold ? 0.23 : 0.20) : (bold ? 0.35 : 0.33);
+  if (smallDot) {
+    if (glyph === '∙') {
+      const r = Math.max(1.1, size * (bold ? 0.145 : 0.125));
+      c.arc(cx, cy, r, 0, Math.PI * 2);
+      c.fill();
+      return;
+    }
+    const ringLw = bold ? Math.max(0.95, size * 0.095) : Math.max(0.65, size * 0.065);
+    const r = Math.max(1.1, size * (bold ? 0.135 : 0.115));
+    c.lineWidth = ringLw;
+    c.arc(cx, cy, r, 0, Math.PI * 2);
+    c.stroke();
+    return;
+  }
+  if (dot) {
+    const rFrac = bold ? 0.35 : 0.33;
     c.arc(cx, cy, size * rFrac, 0, Math.PI * 2);
   } else {
     // The two side tips are 18 degrees above the horizontal.
