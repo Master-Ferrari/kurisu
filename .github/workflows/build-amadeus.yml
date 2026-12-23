@@ -170,3 +170,60 @@ jobs:
           name: ${{ matrix.artifact }}
           path: apps/amadeus-desktop/build/bin/${{ matrix.dmgname }}
           if-no-files-found: error
+
+  publish:
+    needs: [build-windows, build-macos]
+    if: github.ref == 'refs/heads/main' && github.repository_owner == 'Master-Ferrari'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: amadeus-client-publish
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: amadeus-windows-amd64
+          path: dist-client
+      - uses: actions/download-artifact@v4
+        with:
+          name: amadeus-macos-arm64
+          path: dist-client
+      - uses: actions/download-artifact@v4
+        with:
+          name: amadeus-macos-x86_64
+          path: dist-client
+      - name: Publish desktop installers to GitHub Release and amadeus-client-releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("apps/amadeus-desktop/wails.json","utf8")).info.productVersion)')
+          tag="amadeus-desktop-$GITHUB_RUN_NUMBER"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber dist-client/KurisuConnect.exe dist-client/Amadeus-macOS-arm64.dmg dist-client/Amadeus-macOS-x86_64.dmg
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
+              --title "Amadeus Desktop $version ($GITHUB_RUN_NUMBER)" \
+              --notes "Desktop installers for Windows and macOS" \
+              dist-client/KurisuConnect.exe dist-client/Amadeus-macOS-arm64.dmg dist-client/Amadeus-macOS-x86_64.dmg
+          fi
+          ref=refs/heads/amadeus-client-releases
+          parents=()
+          if git ls-remote --exit-code origin "$ref" >/dev/null; then
+            git fetch --depth=1 origin "$ref"
+            git show FETCH_HEAD:clients.json > prev-clients.json || true
+            parents=(-p "$(git rev-parse FETCH_HEAD)")
+          fi
+          node services/amadeus-hub/publish-client-ci.mjs \
+            --in prev-clients.json --out clients.json \
+            --platform desktop --version "$version" --tag "$tag" \
+            --file dist-client/KurisuConnect.exe \
+            --file dist-client/Amadeus-macOS-arm64.dmg \
+            --file dist-client/Amadeus-macOS-x86_64.dmg
+          export GIT_INDEX_FILE="$RUNNER_TEMP/client-index"
+          git add -f clients.json
+          commit=$(git -c user.name=github-actions -c user.email=github-actions@github.com commit-tree "$(git write-tree)" "${parents[@]}" -m "Desktop $version ($GITHUB_RUN_NUMBER) from $GITHUB_SHA")
+          git push origin "$commit:$ref"

@@ -51,3 +51,50 @@ jobs:
           name: amadeus-ios-ipa
           path: apps/amadeus-ios/dist/Amadeus-iOS.ipa
           if-no-files-found: error
+
+  publish:
+    needs: build-ios
+    if: github.ref == 'refs/heads/main' && github.repository_owner == 'Master-Ferrari'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: amadeus-client-publish
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: amadeus-ios-ipa
+          path: dist-client
+      - name: Publish iOS IPA to GitHub Release and amadeus-client-releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -e 'const s=require("node:fs").readFileSync("apps/amadeus-ios/project.yml","utf8"); console.log(/MARKETING_VERSION:\s*"([^"]+)"/.exec(s)[1])')
+          tag="amadeus-ios-$GITHUB_RUN_NUMBER"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber dist-client/Amadeus-iOS.ipa
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
+              --title "Amadeus iOS $version ($GITHUB_RUN_NUMBER)" \
+              --notes "Unsigned iOS IPA" \
+              dist-client/Amadeus-iOS.ipa
+          fi
+          ref=refs/heads/amadeus-client-releases
+          parents=()
+          if git ls-remote --exit-code origin "$ref" >/dev/null; then
+            git fetch --depth=1 origin "$ref"
+            git show FETCH_HEAD:clients.json > prev-clients.json || true
+            parents=(-p "$(git rev-parse FETCH_HEAD)")
+          fi
+          node services/amadeus-hub/publish-client-ci.mjs \
+            --in prev-clients.json --out clients.json \
+            --platform ios --version "$version" --tag "$tag" \
+            --file dist-client/Amadeus-iOS.ipa
+          export GIT_INDEX_FILE="$RUNNER_TEMP/client-index"
+          git add -f clients.json
+          commit=$(git -c user.name=github-actions -c user.email=github-actions@github.com commit-tree "$(git write-tree)" "${parents[@]}" -m "iOS $version ($GITHUB_RUN_NUMBER) from $GITHUB_SHA")
+          git push origin "$commit:$ref"

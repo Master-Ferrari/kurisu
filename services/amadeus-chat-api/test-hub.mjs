@@ -284,14 +284,20 @@ test("syncBetaFromCi verifies cli checksum, publishes unified beta once, and ski
   await assert.rejects(
     syncBetaFromCi({
       keyPath, root: releasesRoot,
-      fetchImpl: async (url) => Buffer.from(url.endsWith("image.txt") ? badImageTxt : tarBytes),
+      fetchImpl: async (url) => {
+        if (url.endsWith("clients.json")) return null;
+        return Buffer.from(url.endsWith("image.txt") ? badImageTxt : tarBytes);
+      },
     }),
     /cli checksum mismatch/
   );
 
   const res1 = await syncBetaFromCi({
     keyPath, root: releasesRoot,
-    fetchImpl: async (url) => Buffer.from(url.endsWith("image.txt") ? goodImageTxt : tarBytes),
+    fetchImpl: async (url) => {
+      if (url.endsWith("clients.json")) return null;
+      return Buffer.from(url.endsWith("image.txt") ? goodImageTxt : tarBytes);
+    },
   });
   assert.equal(res1.published, true);
   assert.equal(res1.channel, "beta");
@@ -303,6 +309,7 @@ test("syncBetaFromCi verifies cli checksum, publishes unified beta once, and ski
   const res2 = await syncBetaFromCi({
     keyPath, root: releasesRoot,
     fetchImpl: async (url) => {
+      if (url.endsWith("clients.json")) return null;
       if (!url.endsWith("image.txt")) fetchedArchive = true;
       return Buffer.from(goodImageTxt);
     },
@@ -310,4 +317,96 @@ test("syncBetaFromCi verifies cli checksum, publishes unified beta once, and ski
   assert.equal(res2.skipped, true);
   assert.equal(res2.reason, "up-to-date");
   assert.equal(fetchedArchive, false);
+
+  // Now simulate CI publishing desktop + android client builds via publish-client-ci.mjs
+  const { buildClientManifestUpdate } = await import("../amadeus-hub/publish-client-ci.mjs");
+  const exePath = path.join(baseDir, "KurisuConnect.exe");
+  const apkPath = path.join(baseDir, "Amadeus-Android.apk");
+  const exeBytes = Buffer.from("MZ-new-desktop-3.12.5");
+  const apkBytes = Buffer.from("PK-new-android-2.3.2");
+  fs.writeFileSync(exePath, exeBytes);
+  fs.writeFileSync(apkPath, apkBytes);
+
+  const c1 = buildClientManifestUpdate({
+    existing: {},
+    platform: "desktop",
+    version: "3.12.5",
+    commit,
+    build: 120,
+    tag: "amadeus-desktop-120",
+    repo: "Master-Ferrari/kurisu",
+    filePaths: [exePath],
+  });
+  assert.equal(c1.skipped, false);
+  const c2 = buildClientManifestUpdate({
+    existing: c1.manifest,
+    platform: "android",
+    version: "2.3.2",
+    commit,
+    build: 45,
+    tag: "amadeus-android-45",
+    repo: "Master-Ferrari/kurisu",
+    filePaths: [apkPath],
+  });
+  assert.equal(c2.skipped, false);
+  assert.ok(c2.manifest.desktop && c2.manifest.android);
+  // Older build must be skipped
+  const cOld = buildClientManifestUpdate({
+    existing: c2.manifest,
+    platform: "desktop",
+    version: "3.11.0",
+    commit,
+    build: 100,
+    tag: "amadeus-desktop-100",
+    repo: "Master-Ferrari/kurisu",
+    filePaths: [exePath],
+  });
+  assert.equal(cOld.skipped, true);
+
+  const clientsJsonBuf = Buffer.from(JSON.stringify(c2.manifest));
+
+  // Tampered client binary must reject checksum
+  await assert.rejects(
+    syncBetaFromCi({
+      keyPath, root: releasesRoot,
+      fetchImpl: async (url) => {
+        if (url.endsWith("image.txt")) return Buffer.from(goodImageTxt);
+        if (url.endsWith("clients.json")) return clientsJsonBuf;
+        return Buffer.from("corrupted-bytes");
+      },
+    }),
+    /client artifact checksum mismatch/
+  );
+
+  // Valid client binaries trigger fast nativeOnly republish without re-downloading source tarball!
+  let archiveFetchedForClients = false;
+  const res3 = await syncBetaFromCi({
+    keyPath, root: releasesRoot,
+    fetchImpl: async (url) => {
+      if (url.endsWith("image.txt")) return Buffer.from(goodImageTxt);
+      if (url.endsWith("clients.json")) return clientsJsonBuf;
+      if (url.endsWith("KurisuConnect.exe")) return exeBytes;
+      if (url.endsWith("Amadeus-Android.apk")) return apkBytes;
+      archiveFetchedForClients = true;
+      return tarBytes;
+    },
+  });
+  assert.equal(res3.published, true);
+  assert.equal(res3.nativeOnly, true);
+  assert.equal(res3.desktop, "3.12.5");
+  assert.equal(archiveFetchedForClients, false);
+
+  // Next tick with same image.txt + clients.json skips completely without downloading binaries
+  let downloadedBin = false;
+  const res4 = await syncBetaFromCi({
+    keyPath, root: releasesRoot,
+    fetchImpl: async (url) => {
+      if (url.endsWith("image.txt")) return Buffer.from(goodImageTxt);
+      if (url.endsWith("clients.json")) return clientsJsonBuf;
+      downloadedBin = true;
+      return Buffer.alloc(0);
+    },
+  });
+  assert.equal(res4.skipped, true);
+  assert.equal(downloadedBin, false);
 });

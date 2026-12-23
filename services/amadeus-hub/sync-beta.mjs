@@ -5,14 +5,27 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { publishRelease } from "./publish.mjs";
+import { publishRelease, republishNativeOnly } from "./publish.mjs";
 
-// Pulls the latest CI-verified release from amadeus-core-releases/image.txt
-// and signs & publishes it to the Hub beta channel using the local Ed25519 key.
+// Pulls the latest CI-verified releases from amadeus-core-releases/image.txt
+// and amadeus-client-releases/clients.json, verifies checksums, and signs & publishes
+// the unified bundle (core + node + web + client + catalog) to the Hub beta channel.
 const DEFAULT_REPO = "Master-Ferrari/kurisu";
+const ALLOWED_NATIVE_FILES = new Set([
+  "KurisuConnect.exe",
+  "Amadeus-macOS-arm64.dmg",
+  "Amadeus-macOS-x86_64.dmg",
+  "Amadeus-Android.apk",
+  "Amadeus-iOS.ipa",
+]);
+const MAX_NATIVE_BYTES = 256 * 1024 * 1024;
+
+function sha256Buffer(buf) {
+  return createHash("sha256").update(buf).digest("hex");
+}
 
 function sha256File(filePath) {
-  return createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+  return sha256Buffer(fs.readFileSync(filePath));
 }
 
 function parseImageLine(text) {
@@ -29,6 +42,42 @@ function parseImageLine(text) {
   return { commit, build, amd64, arm64, cliSha };
 }
 
+function parseClientsManifest(rawBuf, repo) {
+  if (!rawBuf) return null;
+  const parsed = JSON.parse(rawBuf.toString("utf8"));
+  if (!parsed || typeof parsed !== "object") return null;
+  const expectedPrefix = `https://github.com/${repo}/releases/download/`;
+  const files = {};
+  let desktopVersion = null;
+  for (const platform of ["desktop", "android", "ios"]) {
+    const entry = parsed[platform];
+    if (!entry || typeof entry !== "object") continue;
+    if (platform === "desktop" && typeof entry.version === "string" && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(entry.version.trim())) {
+      desktopVersion = entry.version.trim();
+    }
+    if (!entry.files || typeof entry.files !== "object") continue;
+    for (const [name, spec] of Object.entries(entry.files)) {
+      if (!ALLOWED_NATIVE_FILES.has(name)) continue;
+      if (!spec || !/^[a-f0-9]{64}$/.test(spec.sha256 || "") ||
+          !Number.isSafeInteger(spec.size) || spec.size < 1 || spec.size > MAX_NATIVE_BYTES ||
+          typeof spec.url !== "string" || !spec.url.startsWith(expectedPrefix)) {
+        throw Error(`invalid client artifact spec in clients.json: ${name}`);
+      }
+      files[name] = { sha256: spec.sha256, size: spec.size, url: spec.url };
+    }
+  }
+  if (!Object.keys(files).length && !desktopVersion) return null;
+  const canonical = JSON.stringify({
+    desktopVersion,
+    files: Object.keys(files).sort().map((k) => [k, files[k].sha256, files[k].size]),
+  });
+  return {
+    desktopVersion,
+    files,
+    digest: sha256Buffer(Buffer.from(canonical)),
+  };
+}
+
 function readCurrentBetaMeta(root) {
   const indexPath = path.join(root, "v1/beta/index.json");
   if (!fs.existsSync(indexPath)) return null;
@@ -37,16 +86,20 @@ function readCurrentBetaMeta(root) {
     return {
       commit: parsed?.manifest?.commit || null,
       build: parsed?.manifest?.build || null,
+      clientsDigest: parsed?.manifest?.clientsDigest || null,
       webVersion: parsed?.manifest?.web?.version || null,
       coreVersion: parsed?.manifest?.core?.version || null,
+      nodeVersion: parsed?.manifest?.node?.version || null,
+      desktop: parsed?.manifest?.desktop || null,
     };
   } catch {
     return null;
   }
 }
 
-async function fetchBuffer(url, maxBytes) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+async function fetchBuffer(url, maxBytes, { allowNotFound = false } = {}) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+  if (allowNotFound && res.status === 404) return null;
   if (!res.ok) throw Error(`HTTP ${res.status} fetching ${url}`);
   const chunks = [];
   let total = 0;
@@ -56,6 +109,36 @@ async function fetchBuffer(url, maxBytes) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
+}
+
+async function ensureClientBlobs(root, clients, fetchImpl) {
+  if (!clients || !Object.keys(clients.files).length) return null;
+  const v1Dir = path.join(root, "v1");
+  fs.mkdirSync(v1Dir, { recursive: true });
+  const specs = {};
+  for (const [name, spec] of Object.entries(clients.files)) {
+    const blobPath = path.join(v1Dir, spec.sha256);
+    let haveValid = false;
+    if (fs.existsSync(blobPath)) {
+      try {
+        const st = fs.statSync(blobPath);
+        if (st.size === spec.size && sha256File(blobPath) === spec.sha256) {
+          haveValid = true;
+        }
+      } catch {}
+    }
+    if (!haveValid) {
+      const bytes = await fetchImpl(spec.url, MAX_NATIVE_BYTES);
+      if (!bytes || bytes.length !== spec.size || sha256Buffer(bytes) !== spec.sha256) {
+        throw Error(`client artifact checksum mismatch for ${name}`);
+      }
+      const tmp = `${blobPath}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmp, bytes, { mode: 0o644 });
+      fs.renameSync(tmp, blobPath);
+    }
+    specs[name] = { sha256: spec.sha256, size: spec.size };
+  }
+  return specs;
 }
 
 export async function syncBetaFromCi({
@@ -96,18 +179,44 @@ export async function syncBetaFromCi({
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-hub-beta-"));
   try {
     const imageUrl = `https://raw.githubusercontent.com/${repo}/amadeus-core-releases/image.txt`;
-    const imageText = (await fetchImpl(imageUrl, 64 * 1024)).toString("utf8");
-    const release = parseImageLine(imageText);
+    const clientsUrl = `https://raw.githubusercontent.com/${repo}/amadeus-client-releases/clients.json`;
+    const [imageBuf, clientsBuf] = await Promise.all([
+      fetchImpl(imageUrl, 64 * 1024),
+      fetchImpl(clientsUrl, 256 * 1024, { allowNotFound: true }).catch(() => null),
+    ]);
+    const release = parseImageLine(imageBuf.toString("utf8"));
+    const clients = parseClientsManifest(clientsBuf, repo);
     const current = readCurrentBetaMeta(root);
-    if (!force && current && current.commit === release.commit && current.build === release.build) {
+
+    const coreChanged = !current || current.commit !== release.commit || current.build !== release.build;
+    const clientsChanged = Boolean(clients?.digest) && current?.clientsDigest !== clients.digest;
+
+    if (!force && !coreChanged && !clientsChanged) {
       return {
         skipped: true,
         reason: "up-to-date",
         commit: release.commit,
         build: release.build,
+        clientsDigest: current.clientsDigest,
         version: current.webVersion,
         coreVersion: current.coreVersion,
+        nodeVersion: current.nodeVersion,
+        desktop: current.desktop,
       };
+    }
+
+    const nativeSpecs = await ensureClientBlobs(root, clients, fetchImpl);
+
+    if (!force && !coreChanged && clientsChanged && current) {
+      const result = republishNativeOnly({
+        keyPath,
+        root,
+        channel: "beta",
+        nativeSpecs,
+        desktopVersion: clients?.desktopVersion || null,
+        clientsDigest: clients?.digest || null,
+      });
+      return { published: true, ...result };
     }
 
     const archiveUrl = `https://github.com/${repo}/archive/${release.commit}.tar.gz`;
@@ -138,6 +247,9 @@ export async function syncBetaFromCi({
       relay: relayDir,
       node: fs.existsSync(nodeDir) ? nodeDir : null,
       dist: dist && fs.existsSync(dist) ? dist : null,
+      nativeSpecs,
+      desktopVersion: clients?.desktopVersion || null,
+      clientsDigest: clients?.digest || null,
       catalog: fs.existsSync(catalogPath) ? catalogPath : null,
       installer: fs.existsSync(installerPath) ? installerPath : null,
       channel: "beta",

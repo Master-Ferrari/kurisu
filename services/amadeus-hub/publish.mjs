@@ -119,6 +119,9 @@ export function publishRelease({
   relay = null,
   node = null,
   dist = null,
+  nativeSpecs = null,
+  desktopVersion = null,
+  clientsDigest = null,
   catalog = null,
   installer = null,
   channel = "beta",
@@ -186,6 +189,13 @@ export function publishRelease({
   const native = { ...prevNative };
   let updatedNativeCount = 0;
   for (const name of NATIVE_ARTIFACTS) {
+    const override = nativeSpecs && Object.hasOwn(nativeSpecs, name) ? nativeSpecs[name] : null;
+    if (override) {
+      verifyBlobOnDisk(dir, override, `native:${name}`);
+      native[name] = { sha256: override.sha256, size: override.size };
+      updatedNativeCount++;
+      continue;
+    }
     const candidate = dist ? path.join(dist, name) : null;
     if (candidate && fs.existsSync(candidate)) {
       native[name] = blob(fs.readFileSync(candidate));
@@ -194,9 +204,15 @@ export function publishRelease({
       throw Error(`missing native artifact: ${name}`);
     }
   }
-  const desktop = updatedNativeCount === NATIVE_ARTIFACTS.length
-    ? localDesktop
-    : (prevManifest?.desktop || localDesktop);
+  const cleanDesktopOverride = typeof desktopVersion === "string" && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(desktopVersion.trim())
+    ? desktopVersion.trim()
+    : null;
+  const desktop = cleanDesktopOverride
+    || (updatedNativeCount === NATIVE_ARTIFACTS.length ? localDesktop : (prevManifest?.desktop || localDesktop));
+
+  const cleanClientsDigest = typeof clientsDigest === "string" && /^[a-f0-9]{64}$/.test(clientsDigest)
+    ? clientsDigest
+    : (typeof prevManifest?.clientsDigest === "string" ? prevManifest.clientsDigest : null);
 
   let packages = [];
   if (catalog && fs.existsSync(catalog)) {
@@ -217,6 +233,7 @@ export function publishRelease({
     sequence: Math.max(Date.now(), prevSeq + 1),
     ...(normalizedCommit ? { commit: normalizedCommit } : {}),
     ...(normalizedBuild ? { build: normalizedBuild } : {}),
+    ...(cleanClientsDigest ? { clientsDigest: cleanClientsDigest } : {}),
     web,
     core,
     ...(nodeSpec ? { node: nodeSpec } : {}),
@@ -238,12 +255,71 @@ export function publishRelease({
     sequence: manifest.sequence,
     commit: normalizedCommit,
     build: normalizedBuild,
+    clientsDigest: cleanClientsDigest,
     version,
     coreVersion,
     nodeVersion,
     desktop,
     packages: packages.length,
     native: Object.keys(native).length,
+  };
+}
+
+export function republishNativeOnly({
+  keyPath,
+  root,
+  channel = "beta",
+  nativeSpecs,
+  desktopVersion = null,
+  clientsDigest = null,
+}) {
+  const ch = normalizeChannel(channel);
+  const key = loadSigningKey(keyPath);
+  const pubKey = createPublicKey(key);
+  const dir = path.join(root, "v1");
+  const prev = readExistingManifest(dir, ch, pubKey);
+  if (!prev) throw Error(`existing manifest not found for channel: ${ch}`);
+  const prevSeq = readChannelSequence(dir, ch);
+
+  const native = { ...(prev.native || {}) };
+  for (const name of NATIVE_ARTIFACTS) {
+    const override = nativeSpecs && Object.hasOwn(nativeSpecs, name) ? nativeSpecs[name] : null;
+    if (!override) continue;
+    verifyBlobOnDisk(dir, override, `native:${name}`);
+    native[name] = { sha256: override.sha256, size: override.size };
+  }
+  const cleanDesktop = typeof desktopVersion === "string" && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(desktopVersion.trim())
+    ? desktopVersion.trim()
+    : prev.desktop;
+  const cleanClientsDigest = typeof clientsDigest === "string" && /^[a-f0-9]{64}$/.test(clientsDigest)
+    ? clientsDigest
+    : prev.clientsDigest;
+
+  const manifest = {
+    ...prev,
+    channel: ch,
+    sequence: Math.max(Date.now(), prevSeq + 1),
+    ...(cleanClientsDigest ? { clientsDigest: cleanClientsDigest } : {}),
+    desktop: cleanDesktop,
+    native,
+  };
+  const signature = sign(null, Buffer.from(JSON.stringify(manifest)), key).toString("base64");
+  atomicWrite(path.join(dir, "public.pem"), pubKey.export({ type: "spki", format: "pem" }), 0o644);
+  atomicWrite(path.join(dir, indexRelPath(ch)), JSON.stringify({ manifest, signature }), 0o644);
+
+  return {
+    channel: ch,
+    sequence: manifest.sequence,
+    commit: manifest.commit || null,
+    build: manifest.build || null,
+    clientsDigest: cleanClientsDigest || null,
+    version: manifest.web?.version || null,
+    coreVersion: manifest.core?.version || null,
+    nodeVersion: manifest.node?.version || null,
+    desktop: manifest.desktop || null,
+    packages: (manifest.packages || []).length,
+    native: Object.keys(native).length,
+    nativeOnly: true,
   };
 }
 

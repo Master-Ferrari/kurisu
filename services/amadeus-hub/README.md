@@ -8,7 +8,12 @@
 
 ## Автопубликация `beta` из зелёного CI
 
-На хосте Hub закрытый ключ хранится локально вне контейнера (`/opt/amadeus-hub/keys/release.pem`). Скрипт `sync-beta.mjs` проверяет `amadeus-core-releases/image.txt`, сверяет контрольную сумму CLI, пакует единый бандл (`core` + `node` + `web` + `native` + `catalog` + `install.sh`) и подписывает `/v1/beta/index.json`:
+На хосте Hub закрытый ключ хранится локально вне контейнера (`/opt/amadeus-hub/keys/release.pem`). Скрипт `sync-beta.mjs` проверяет:
+
+- `amadeus-core-releases/image.txt` (Core + Node + Web + каталог + установщик),
+- `amadeus-client-releases/clients.json` (Desktop Windows/macOS, Android APK, iOS IPA из CI-релизов `build-amadeus.yml`, `build-android.yml`, `build-ios.yml`),
+
+сверяет все контрольные суммы SHA-256, пакует единый бандл (`core` + `node` + `web` + `native` + `catalog` + `install.sh`) и подписывает `/v1/beta/index.json`:
 
 ```sh
 node services/amadeus-hub/sync-beta.mjs \
