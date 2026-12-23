@@ -150,7 +150,7 @@ export async function createDialog({
   const wantTg =
     body.mirrorTelegram !== undefined
       ? Boolean(body.mirrorTelegram)
-      : baseDefs?.mirrorTelegram !== false;
+      : caller ? false : baseDefs?.mirrorTelegram !== false;
 
   let telegramCreated = false;
   if (wantTg) {

@@ -2820,6 +2820,20 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
     await new Promise((r) => setTimeout(r, 80));
     const childSession = (await sessions()).find((s) => s.chatRef === child.chat.ref);
     assert.equal(childSession.projectId, "");
+    assert.equal(childSession.muted, true);
+    assert.equal(childSession.tgThreadId, null);
+    assert.equal(childSession.tgMirrorEnabled, false);
+    const tgEnabledProj = (await apiCall(port, "POST", "/app/api/projects", {
+      owner: ADMIN_OWNER,
+      body: { name: "tg-enabled-subagent-proj", defaults: { mirrorTelegram: true } },
+    })).data.project;
+    const subInTgProj = await tool("create_chat", { projectId: tgEnabledProj.id, title: "sub-no-tg" });
+    assert.equal(subInTgProj.ok, true);
+    const subInTgProjSess = (await sessions()).find((s) => s.chatRef === subInTgProj.chat.ref);
+    assert.equal(subInTgProjSess.projectId, tgEnabledProj.id);
+    assert.equal(subInTgProjSess.muted, true);
+    assert.equal(subInTgProjSess.tgThreadId, null);
+    assert.equal(subInTgProjSess.tgMirrorEnabled, false);
     const childHist = await apiCall(port, "GET", `/app/api/sessions/history?key=${encodeURIComponent(childSession.key)}`, { owner: ADMIN_OWNER });
     assert.ok(childHist.data.messages.some((m) => m.role === "assistant" && m.text.includes(chatARef) && /child task$/.test(m.text)));
     const background = await tool("create_chat", { message: "background task" });

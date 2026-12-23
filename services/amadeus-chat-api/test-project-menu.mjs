@@ -592,4 +592,82 @@ test("projects store and createDialog persist and inherit nodeId and readIntroWo
   });
   assert.equal(created[1].nodeId, "nd1");
   assert.equal(created[1].readIntroWords, true);
+
+  // Subagent dialogs (caller present) disable Telegram sync by default even when the project/ungrouped defaults enable it
+  const tgCalls = [];
+  const branchCalls = [];
+  const fakeDbWithTg = {
+    createSession(_ow, payload) {
+      created.push(payload);
+      return { key: `s_${created.length}`, ...payload };
+    },
+    getSession(key) {
+      return { key };
+    },
+    setSessionParent(_ow, childKey, parentKey, _legacy, opts) {
+      branchCalls.push({ childKey, parentKey, opts });
+    },
+    setDraft() {},
+  };
+  const fakeTg = {
+    async ensureTopicForSession(key) {
+      tgCalls.push(key);
+      return { key, tgThreadId: 777, tgMirrorEnabled: true };
+    },
+  };
+  const projWithTg = store2.create(owner, {
+    name: "TG_ON_PROJ",
+    defaults: { engine: "agy", mirrorTelegram: true },
+  });
+  const manualRes = await createDialog({
+    nodes: fakeNodes,
+    owner,
+    body: { title: "manual-with-tg", projectId: projWithTg.id },
+    db: fakeDbWithTg,
+    projectsStore: store2,
+    adminService: fakeAdmin,
+    agyEngine: { listModels: async () => [] },
+    codexEngine: { listModels: async () => [] },
+    telegramBridge: fakeTg,
+    eventBus: { broadcast() {} },
+    resolveRequestedWorkspace: async () => ({ mode: "none" }),
+  });
+  assert.equal(manualRes.telegramCreated, true);
+  assert.equal(tgCalls.length, 1);
+
+  const subRes = await createDialog({
+    nodes: fakeNodes,
+    owner,
+    body: { title: "subagent-in-tg-project" },
+    caller: { key: "parent_1", projectId: projWithTg.id, engine: "agy", nodeId: "nd1", model: "agy/remote" },
+    db: fakeDbWithTg,
+    projectsStore: store2,
+    adminService: fakeAdmin,
+    agyEngine: { listModels: async () => [] },
+    codexEngine: { listModels: async () => [] },
+    telegramBridge: fakeTg,
+    eventBus: { broadcast() {} },
+    resolveRequestedWorkspace: async () => ({ mode: "none" }),
+  });
+  assert.equal(subRes.telegramCreated, false);
+  assert.equal(tgCalls.length, 1);
+  assert.equal(branchCalls.at(-1)?.opts?.muted, true);
+
+  const subUngroupedRes = await createDialog({
+    nodes: fakeNodes,
+    owner,
+    body: { title: "subagent-ungrouped", projectId: null },
+    caller: { key: "parent_1", projectId: projWithTg.id, engine: "agy", nodeId: "nd1", model: "agy/remote" },
+    db: fakeDbWithTg,
+    projectsStore: store2,
+    adminService: fakeAdmin,
+    agyEngine: { listModels: async () => [] },
+    codexEngine: { listModels: async () => [] },
+    telegramBridge: fakeTg,
+    eventBus: { broadcast() {} },
+    resolveRequestedWorkspace: async () => ({ mode: "none" }),
+  });
+  assert.equal(subUngroupedRes.telegramCreated, false);
+  assert.equal(tgCalls.length, 1);
+  assert.equal(branchCalls.at(-1)?.opts?.muted, true);
 });
