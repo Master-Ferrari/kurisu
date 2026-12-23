@@ -978,7 +978,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 
   let triggerSafeRestartExit = () => {};
   let handleSafeRestartCancel = () => {};
-  const { server, shutdown, nodes, safeRestart } = createChatApiServer({
+  const { server, shutdown, nodes, safeRestart, chatOrchestrator } = createChatApiServer({
     baseOwner: process.env.AMADEUS_BASE_NODE_OWNER || null,
     nodeConfig: process.env.AMADEUS_NODES ? JSON.parse(fs.readFileSync(process.env.AMADEUS_NODES, "utf8")) : null,
     amadeusConfig,
@@ -999,52 +999,64 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     onSafeRestartCancel: (info) => handleSafeRestartCancel(info),
   });
 
-  if (coreOnly) {
-    const coreBotToken = String(process.env.AMADEUS_TELEGRAM_BOT_TOKEN || "").trim();
-    const coreOrigin = publicOrigin();
-    const sendCoreAlert = async (text) => {
-      if (!coreBotToken || !owner) return false;
-      try {
-        const resp = await fetch(`https://api.telegram.org/bot${coreBotToken}/sendMessage`, {
-          method: "POST",
-          redirect: "error",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ chat_id: owner, text, disable_web_page_preview: true }),
-          signal: AbortSignal.timeout(10000),
-        });
-        const data = await resp.json().catch(() => null);
-        return Boolean(resp.ok && data?.ok);
-      } catch {
-        return false;
-      }
-    };
-    let autoUpdateTriggered = 0;
-    let autoUpdatePending = false;
-    handleSafeRestartCancel = (info) => {
-      if (String(info?.reason || "").startsWith("core-")) {
-        hub.cancelCoreUpdate();
-      }
-    };
-    hub.setCoreUpdateListener(async ({ currentVersion, availableVersion, autoCore, alreadyNotified }) => {
+  nodes.updates.configure({
+    getHubRelease: () => hub.nodeRelease(),
+    getUpdateMode: () => hub.updateMode(),
+    isNodeAutoUpdateEnabled: (id) => nodes.access?.autoUpdateEnabled?.(id) ?? true,
+    abortNodeRuns: (id) => chatOrchestrator.abortNodeRuns(id),
+    pendingQueuedForNode: (id) => chatOrchestrator.pendingQueuedCountForNode(id),
+  });
+  nodes.onLinkChange(() => {
+    void nodes.updates.syncFromHub();
+  });
+
+  const coreBotToken = coreOnly ? String(process.env.AMADEUS_TELEGRAM_BOT_TOKEN || "").trim() : "";
+  const coreOrigin = coreOnly ? publicOrigin() : "";
+  const sendCoreAlert = async (text) => {
+    if (!coreOnly || !coreBotToken || !owner) return false;
+    try {
+      const resp = await fetch(`https://api.telegram.org/bot${coreBotToken}/sendMessage`, {
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: owner, text, disable_web_page_preview: true }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const data = await resp.json().catch(() => null);
+      return Boolean(resp.ok && data?.ok);
+    } catch {
+      return false;
+    }
+  };
+  let autoUpdateTriggered = 0;
+  let autoUpdatePending = false;
+  handleSafeRestartCancel = (info) => {
+    if (coreOnly && String(info?.reason || "").startsWith("core-")) {
+      hub.cancelCoreUpdate();
+    }
+  };
+  hub.setUpdateListener(async ({ channel, updateMode, coreNeedsUpdate, currentCoreVersion, availableCoreVersion, alreadyNotified }) => {
+    if (coreOnly && coreNeedsUpdate && availableCoreVersion) {
       let sent = Boolean(alreadyNotified);
       if (!alreadyNotified) {
         sent = await sendCoreAlert([
-          `Amadeus Core update available: v${currentVersion} -> v${availableVersion}.`,
+          `Amadeus Core update available (${channel}): v${currentCoreVersion} -> v${availableCoreVersion}.`,
           "",
-          "Open admin panel to update:",
-          `${coreOrigin}/app/admin/`,
+          `Admin panel: ${coreOrigin}/app/admin/`,
         ].join("\n"));
       }
-      if (autoCore && !autoUpdatePending && autoUpdateTriggered < availableVersion) {
+      if (!autoUpdatePending && autoUpdateTriggered < availableCoreVersion) {
         autoUpdatePending = true;
         try {
           const prep = await hub.prepareCoreUpdate();
-          const res = safeRestart?.request({ mode: "normal", reason: `core-auto-update-v${prep.targetVersion}` });
+          const res = safeRestart?.request({
+            mode: updateMode || "normal",
+            reason: `core-auto-update-v${prep.targetVersion}`,
+          });
           if (res?.ok !== false) {
-            autoUpdateTriggered = availableVersion;
+            autoUpdateTriggered = availableCoreVersion;
             await sendCoreAlert([
-              `Amadeus Core auto-update scheduled (normal): v${prep.currentVersion} -> v${prep.targetVersion}.`,
-              "Waiting until active dialogs finish without pausing new messages.",
+              `Amadeus Core update scheduled (${updateMode || "normal"}): v${prep.currentVersion} -> v${prep.targetVersion}.`,
               "",
               `Admin panel: ${coreOrigin}/app/admin/`,
             ].join("\n"));
@@ -1056,10 +1068,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         }
       }
       return sent;
-    });
-  }
+    }
+    // Core is up to date -> distribute updates to Nodes (Web and Client are already active on Hub).
+    void nodes.updates.syncFromHub();
+    return false;
+  });
   hub.start();
-  nodes.updates.monitor();
   let exiting = false;
   const handleSignal = (sig) => {
     if (exiting) return;

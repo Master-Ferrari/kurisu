@@ -94,7 +94,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, adminService, confi
       }
     });
   }
-  const access = db && createNodeAccess({ db, routes, adminService, baseOwner });
+  const access = db && createNodeAccess({ db, routes, adminService, baseOwner, updates });
   const enrollment = db && createEnrollment({ db, routes, attach, adminService, access });
   function inspect(owner, id) {
     const route = routes.get(id);

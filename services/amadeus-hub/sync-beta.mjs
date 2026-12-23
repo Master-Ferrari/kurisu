@@ -127,6 +127,7 @@ export async function syncBetaFromCi({
 
     const apiDir = path.join(extractDir, "services/amadeus-chat-api");
     const relayDir = path.join(extractDir, "services/kurisu-relay");
+    const nodeDir = path.join(extractDir, "services/amadeus-node");
     const catalogPath = path.join(extractDir, "services/amadeus-hub/catalog.json");
     const installerPath = path.join(extractDir, "services/amadeus-core/install.sh");
 
@@ -135,6 +136,7 @@ export async function syncBetaFromCi({
       root,
       api: apiDir,
       relay: relayDir,
+      node: fs.existsSync(nodeDir) ? nodeDir : null,
       dist: dist && fs.existsSync(dist) ? dist : null,
       catalog: fs.existsSync(catalogPath) ? catalogPath : null,
       installer: fs.existsSync(installerPath) ? installerPath : null,

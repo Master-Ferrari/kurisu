@@ -4,7 +4,7 @@ function fail(status, message) { throw Object.assign(new Error(message), { statu
 
 // The local node retains its existing engine switches. Paired nodes use
 // explicit grants and never inherit a user's local subscription permissions.
-export function createNodeAccess({ db, routes, adminService, baseOwner }) {
+export function createNodeAccess({ db, routes, adminService, baseOwner, updates = null }) {
   if (baseOwner && !isValidOwner(baseOwner)) throw new Error("invalid AMADEUS_BASE_NODE_OWNER");
   db.exec(`
     CREATE TABLE IF NOT EXISTS node_concurrency (
@@ -24,6 +24,9 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
     CREATE TABLE IF NOT EXISTS node_default_grants (
       node TEXT NOT NULL, engine TEXT NOT NULL,
       PRIMARY KEY(node, engine)
+    );
+    CREATE TABLE IF NOT EXISTS node_update_settings (
+      node TEXT PRIMARY KEY, auto_update INTEGER NOT NULL DEFAULT 1
     );
   `);
   const concurrencyCols = db.prepare("PRAGMA table_info(node_concurrency)").all().map(c => c.name);
@@ -73,6 +76,11 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
     return !!granted.get(id, account, engine);
   }
   const readLimit = db.prepare("SELECT personal, shared, total FROM node_concurrency WHERE node=? AND engine=?");
+  const readAutoUpdate = db.prepare("SELECT auto_update FROM node_update_settings WHERE node=?");
+  function autoUpdateEnabled(id) {
+    const row = readAutoUpdate.get(id);
+    return row ? Boolean(row.auto_update) : true;
+  }
   const listeners = new Set();
   function concurrency(id, engine) {
     const row = readLimit.get(id, engine);
@@ -95,7 +103,9 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
       limits: Object.fromEntries(route.engines.map(engine => [engine, concurrency(id, engine)])),
       fixedAgy: route.link && !route.link.flexibleAgy ? route.link.capacity : undefined,
       upgrade: !!(route.holder && route.link?.legacy),
-      ownerOnly: !!(route.holder && route.link && !route.link.shared) };
+      ownerOnly: !!(route.holder && route.link && !route.link.shared),
+      autoUpdate: autoUpdateEnabled(id),
+      updateStatus: updates ? updates.status(id) : null };
   }
   function applyDefaultsForUser(account, { explicitCodex = false, explicitAgy = false } = {}) {
     if (!active(account)) return;
@@ -151,6 +161,14 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
       if (enabled && !routes.get(id).engines.includes(engine)) fail(400, "движок недоступен");
       if (enabled) db.prepare("INSERT OR IGNORE INTO node_default_grants VALUES (?,?)").run(id, engine);
       else db.prepare("DELETE FROM node_default_grants WHERE node=? AND engine=?").run(id, engine);
+    } else if (action === "auto-update") {
+      if (id === "nd1") fail(400, "автообновление настраивается для удалённых нод");
+      if (typeof enabled !== "boolean") fail(400, "неверное значение");
+      db.prepare("INSERT OR REPLACE INTO node_update_settings (node, auto_update) VALUES (?, ?)").run(id, enabled ? 1 : 0);
+      if (updates) {
+        if (!enabled) updates.cancel(id);
+        void updates.syncFromHub();
+      }
     } else if (action === "grant") {
       if (typeof target !== "string" || !active(target) || target === owner ||
           typeof enabled !== "boolean" || !["codex","agy"].includes(engine)) fail(400, "неверный доступ");
@@ -172,10 +190,11 @@ export function createNodeAccess({ db, routes, adminService, baseOwner }) {
     db.prepare("DELETE FROM node_grants WHERE node=?").run(id);
     db.prepare("DELETE FROM node_default_grants WHERE node=?").run(id);
     db.prepare("DELETE FROM node_delegates WHERE node=?").run(id);
+    db.prepare("DELETE FROM node_update_settings WHERE node=?").run(id);
   }
   function forgetAccount(id) {
     db.prepare("DELETE FROM node_grants WHERE account=?").run(id);
     db.prepare("DELETE FROM node_delegates WHERE owner=?").run(id);
   }
-  return { concurrency, onLimitChange, owns, panel, nameOf, permits, active, holder, canManage, applyDefaultsForUser, forgetNode, forgetAccount };
+  return { concurrency, onLimitChange, autoUpdateEnabled, owns, panel, nameOf, permits, active, holder, canManage, applyDefaultsForUser, forgetNode, forgetAccount };
 }

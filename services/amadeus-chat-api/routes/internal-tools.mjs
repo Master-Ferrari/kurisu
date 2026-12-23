@@ -324,17 +324,6 @@ export async function handleInternalToolsRoutes({
     return true;
   }
 
-  if (req.method === "POST" && pathname === "/internal/node-update") {
-    authenticateInternalKeyOnly(req);
-    const { id, action } = await readJsonBody(req, 2048) || {};
-    if (typeof id !== "string" || !/^nd[1-9]\d{0,5}$/.test(id) || id === "nd1" || !["status", "safe", "force"].includes(action)) {
-      sendJson(res, 400, { error: "expected remote node id and status, safe or force" });
-    } else {
-      sendJson(res, 200, action === "status" ? nodes.updates.status(id) : nodes.updates.request(id, action === "force"));
-    }
-    return true;
-  }
-
   // GET /internal/safe-restart (inspect restart state: idle | waiting | draining | restarting)
   if (req.method === "GET" && pathname === "/internal/safe-restart") {
     authenticateInternalKeyOnly(req);

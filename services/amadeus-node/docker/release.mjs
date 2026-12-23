@@ -3,16 +3,19 @@ import path from "node:path";
 import { createPublicKey, verify } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 
-export const key = "MCowBQYDK2VwAyEAIiGJj0oCvptaX6LmnID2Z+1aDliIZjvf6Gkp+l+VCcY=";
-export const url = "https://raw.githubusercontent.com/Master-Ferrari/kurisu/amadeus-node-releases/latest.json";
-const limit = 4 * 1024 * 1024;
+// Official Amadeus Hub Ed25519 public key (single root of trust for Core, Node, Web, and Client).
+export const key = "MCowBQYDK2VwAyEAWm8HgT+HqfSCMC9y7erIcVupYtljtppI37zRsf4ay4w=";
+const limit = 8 * 1024 * 1024;
 
-export function decode(bytes, publicKey = key) {
+export function decode(bytes, publicKey = process.env.AMADEUS_HUB_KEY || key) {
   if (bytes.length > limit) throw Error("oversize update");
   const { data, signature } = JSON.parse(bytes);
   const blob = Buffer.from(data, "base64");
   const signer = createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" });
-  if (!verify(null, blob, signer, Buffer.from(signature, "base64"))) throw Error("invalid update signature");
+  if (signer.asymmetricKeyType !== "ed25519" ||
+      !verify(null, blob, signer, Buffer.from(signature, "base64"))) {
+    throw Error("invalid update signature");
+  }
   const pkg = JSON.parse(gunzipSync(blob, { maxOutputLength: 4 * limit }));
   if (pkg.layout !== "unified" || pkg.format !== 1 || !Number.isSafeInteger(pkg.version) || pkg.version < 1 ||
       !/^[a-f0-9]{40}$/.test(pkg.commit)) throw Error("unsupported node release");
@@ -26,27 +29,18 @@ export function decode(bytes, publicKey = key) {
   return pkg;
 }
 
-export async function download() {
-  const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(12000) });
-  if (!res.ok) throw Error("release HTTP " + res.status);
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of res.body) {
-    if ((size += chunk.length) > limit) throw Error("oversize update");
-    chunks.push(chunk);
+export function install(version, role, bundledVersion = 0) {
+  const file = "/channel/release-" + version;
+  if (!version || version <= bundledVersion || !fs.existsSync(file)) {
+    return "/opt/amadeus/amadeus-node/docker/" + role + ".mjs";
   }
-  return Buffer.concat(chunks);
-}
-
-export function install(version, role) {
-  if (!version) return "/opt/amadeus/amadeus-node/docker/" + role + ".mjs";
-  const pkg = decode(fs.readFileSync("/channel/release-" + version));
+  const pkg = decode(fs.readFileSync(file));
   if (pkg.version !== version) throw Error("release mismatch");
   const root = fs.mkdtempSync("/tmp/amadeus-");
   for (const [name, source] of Object.entries(pkg.files)) {
-    const file = path.join(root, name);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, source, { flag: "wx" });
+    const out = path.join(root, name);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, source, { flag: "wx" });
   }
   return path.join(root, "amadeus-node/docker", role + ".mjs");
 }

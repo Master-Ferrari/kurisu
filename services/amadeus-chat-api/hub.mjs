@@ -17,6 +17,20 @@ const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const validHash = hash => /^[a-f0-9]{64}$/.test(hash);
 const fail = message => { throw Object.assign(Error(message), { status: 400 }); };
 
+export function normalizeAutoUpdate(raw) {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (s === "beta") return "beta";
+  if (s === "stable") return "stable";
+  if (s === "off" || s === "disabled" || s === "none" || s === "false") return "off";
+  return null;
+}
+
+export function normalizeUpdateMode(raw) {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (s === "normal" || s === "fast" || s === "hard") return s;
+  return null;
+}
+
 export function compareDesktopVersion(a, b) {
   const pa = String(a || "").trim().replace(/^v/i, "").split(".").map(n => Number.parseInt(n, 10) || 0);
   const pb = String(b || "").trim().replace(/^v/i, "").split(".").map(n => Number.parseInt(n, 10) || 0);
@@ -27,10 +41,6 @@ export function compareDesktopVersion(a, b) {
     if (da !== db) return da - db;
   }
   return 0;
-}
-
-export function normalizeHubChannel(raw) {
-  return String(raw || "").trim().toLowerCase() === "beta" ? "beta" : "stable";
 }
 
 export function checkIndex({ manifest, signature }, key, floor = 0, expectedChannel = null) {
@@ -49,6 +59,12 @@ export function checkIndex({ manifest, signature }, key, floor = 0, expectedChan
     if (!Number.isSafeInteger(c.version) || c.version < 1 || c.minContainerProtocol !== 1 ||
         !validHash(c.sha256) || !Number.isSafeInteger(c.size) || c.size < 1 || c.size > 128 * 1024 ** 2)
       fail("unsupported core hub release");
+  }
+  if (manifest.node !== undefined && manifest.node !== null) {
+    const n = manifest.node;
+    if (!Number.isSafeInteger(n.version) || n.version < 1 || n.format !== 1 ||
+        !validHash(n.sha256) || !Number.isSafeInteger(n.size) || n.size < 1 || n.size > 16 * 1024 ** 2)
+      fail("unsupported node hub release");
   }
   return manifest;
 }
@@ -69,15 +85,16 @@ export function readImage(root = "/srv") {
   };
 }
 
-export async function checkImageRelease(request = fetch) {
-  try {
-    const res = await request("https://raw.githubusercontent.com/Master-Ferrari/kurisu/amadeus-core-releases/image.txt",
-      { signal: AbortSignal.timeout(4000), redirect: "error" });
-    if (!res.ok) return null;
-    const [commit, build] = (await res.text()).trim().split(/\s+/);
-    if (/^[a-f0-9]{40}$/.test(commit) && /^[1-9]\d*$/.test(build)) return { commit, build: Number(build) };
-  } catch {}
-  return null;
+function migrateStoredConfig(saved, fallback) {
+  if (!saved || typeof saved !== "object") return { ...fallback };
+  let autoUpdate = normalizeAutoUpdate(saved.autoUpdate);
+  if (!autoUpdate) {
+    if (saved.enabled === false) autoUpdate = "off";
+    else autoUpdate = saved.channel === "beta" ? "beta" : "stable";
+  }
+  const updateMode = normalizeUpdateMode(saved.updateMode) || fallback.updateMode;
+  const url = typeof saved.url === "string" && saved.url.trim() ? saved.url.trim() : fallback.url;
+  return { url, autoUpdate, updateMode };
 }
 
 export function createHub(dir, transport = fetch, opts = {}) {
@@ -91,31 +108,31 @@ export function createHub(dir, transport = fetch, opts = {}) {
   );
 
   const image = isCoreSupported() ? readImage(opts.imageRoot) : null;
-  let config = {
+  const defaultAuto = process.env.AMADEUS_HUB_URL
+    ? (normalizeAutoUpdate(process.env.AMADEUS_HUB_CHANNEL) || "stable")
+    : "off";
+  const defaultConfig = {
     url: process.env.AMADEUS_HUB_URL || official,
-    channel: normalizeHubChannel(process.env.AMADEUS_HUB_CHANNEL),
-    enabled: !!process.env.AMADEUS_HUB_URL, web: true, core: true, autoCore: false, native: true, catalog: true,
+    autoUpdate: defaultAuto,
+    updateMode: normalizeUpdateMode(process.env.AMADEUS_UPDATE_MODE) || "normal",
   };
+  let config = { ...defaultConfig };
   const key = process.env.AMADEUS_HUB_KEY || officialKey;
   let index, controller, error = "", timer, active;
   let preparingCore = false;
-  let onCoreUpdateAvailable = typeof opts.onCoreUpdateAvailable === "function" ? opts.onCoreUpdateAvailable : null;
+  let onUpdate = typeof opts.onUpdate === "function" ? opts.onUpdate : null;
   const file = name => path.join(dir, name);
   function atomic(name, data) {
     fs.writeFileSync(file(name + ".tmp"), data, { mode: 0o600 });
     fs.renameSync(file(name + ".tmp"), file(name));
   }
   function readReleaseState() {
-    if (!releaseStatePath || !fs.existsSync(releaseStatePath)) {
-      return { good: 0, next: 0, trial: 0, previous: 0, lastError: "", lastUpdatedAt: 0, notifiedVersion: 0 };
-    }
+    const defaults = { good: 0, next: 0, trial: 0, previous: 0, lastError: "", lastUpdatedAt: 0, notifiedVersion: 0 };
+    if (!releaseStatePath || !fs.existsSync(releaseStatePath)) return defaults;
     try {
-      return {
-        good: 0, next: 0, trial: 0, previous: 0, lastError: "", lastUpdatedAt: 0, notifiedVersion: 0,
-        ...JSON.parse(fs.readFileSync(releaseStatePath, "utf8")),
-      };
+      return { ...defaults, ...JSON.parse(fs.readFileSync(releaseStatePath, "utf8")) };
     } catch {
-      return { good: 0, next: 0, trial: 0, previous: 0, lastError: "", lastUpdatedAt: 0, notifiedVersion: 0 };
+      return defaults;
     }
   }
   function writeReleaseState(patch) {
@@ -129,19 +146,16 @@ export function createHub(dir, transport = fetch, opts = {}) {
   if (dir) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (fs.existsSync(file("config"))) {
-      const saved = JSON.parse(fs.readFileSync(file("config")));
-      config = {
-        core: true,
-        autoCore: false,
-        ...saved,
-        channel: normalizeHubChannel(saved?.channel ?? process.env.AMADEUS_HUB_CHANNEL),
-      };
+      try {
+        config = migrateStoredConfig(JSON.parse(fs.readFileSync(file("config"), "utf8")), defaultConfig);
+      } catch {}
     }
-    if (key && fs.existsSync(file("index"))) {
-      try { index = checkIndex(JSON.parse(fs.readFileSync(file("index"))), key, 0, config.channel); }
+    if (key && config.autoUpdate !== "off" && fs.existsSync(file("index"))) {
+      try { index = checkIndex(JSON.parse(fs.readFileSync(file("index"))), key, 0, config.autoUpdate); }
       catch (e) { error = e.message; }
     }
   }
+
   let cachedLocalWeb = { mtimeMs: -1, version: WEB_VERSION };
   let cachedLocalDesktop = { mtimeMs: -1, version: DESKTOP_LATEST_VERSION };
   function readLocalWebVersion() {
@@ -175,9 +189,12 @@ export function createHub(dir, transport = fetch, opts = {}) {
   function isHubDesktopStale() {
     return Boolean(index?.desktop && compareDesktopVersion(index.desktop, readLocalDesktopVersion()) < 0);
   }
-  const enabled = () => Boolean(dir && key && config.enabled);
+  const enabled = () => Boolean(dir && key && config.autoUpdate !== "off");
+  const coreNeedsUpdate = (manifest = index) => Boolean(
+    enabled() && isCoreSupported() && manifest?.core && manifest.core.version > currentCoreVersion
+  );
+
   async function get(name, limit, signal) {
-    // Only the operator can configure an internal mirror. Signatures remain mandatory.
     const origin = config.url === official && process.env.AMADEUS_HUB_MIRROR || config.url;
     const response = await transport(origin + "/v1/" + name, {
       redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
@@ -193,6 +210,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
     signal.throwIfAborted();
     return Buffer.concat(chunks);
   }
+
   const pending = new Map();
   async function blob(spec, signal) {
     const { sha256, size } = spec;
@@ -208,29 +226,39 @@ export function createHub(dir, transport = fetch, opts = {}) {
     }).finally(() => pending.delete(dest)));
     return pending.get(dest);
   }
-  function maybeNotifyCoreAvailable(nextCore) {
-    if (!isCoreSupported() || !config.core || !nextCore || nextCore.version <= currentCoreVersion || !onCoreUpdateAvailable) {
-      return;
-    }
+
+  function notifyListeners() {
+    if (!enabled() || !index || !onUpdate) return;
+    const needsCore = coreNeedsUpdate(index);
     const state = readReleaseState();
-    const alreadyNotified = (state.notifiedVersion || 0) >= nextCore.version;
-    if (alreadyNotified && !config.autoCore) return;
-    Promise.resolve(onCoreUpdateAvailable({
-      currentVersion: currentCoreVersion,
-      availableVersion: nextCore.version,
-      autoCore: Boolean(config.autoCore),
+    const coreVer = needsCore ? index.core.version : null;
+    const alreadyNotified = coreVer ? (state.notifiedVersion || 0) >= coreVer : false;
+    Promise.resolve(onUpdate({
+      channel: config.autoUpdate,
+      updateMode: config.updateMode,
+      coreNeedsUpdate: needsCore,
+      currentCoreVersion,
+      availableCoreVersion: coreVer,
       alreadyNotified,
+      nodeVersion: !needsCore && index.node ? index.node.version : null,
+      webVersion: !needsCore && index.web ? index.web.version : null,
     })).then(sent => {
-      if (sent && !alreadyNotified) writeReleaseState({ notifiedVersion: nextCore.version });
+      if (sent && coreVer && !alreadyNotified) writeReleaseState({ notifiedVersion: coreVer });
     }).catch(() => {});
   }
+
   async function sync(signal) {
-    const channel = normalizeHubChannel(config.channel);
+    const channel = config.autoUpdate;
+    if (channel === "off") return;
     const indexPath = channel === "beta" ? "beta/index.json" : "index.json";
     const raw = await get(indexPath, 1024 * 1024, signal);
     const next = checkIndex(JSON.parse(raw), key, index?.sequence, channel);
+    if (index && next.web.version < index.web.version) fail("web rollback");
+    if (index?.core && next.core && next.core.version < index.core.version) fail("core rollback");
+    // Core-first rule: only unpack & serve new web AFTER Core itself matches the bundle's CORE_VERSION.
+    const needsCore = isCoreSupported() && next.core && next.core.version > currentCoreVersion;
     const web = next.web;
-    if (config.web && web.version > readLocalWebVersion() && web.version >= (index?.web.version || 0)) {
+    if (!needsCore && web.version > readLocalWebVersion() && web.version >= (index?.web.version || 0)) {
       const dest = file("web-" + web.sha256);
       if (!validHash(web.sha256)) fail("invalid web digest");
       if (!fs.existsSync(dest)) {
@@ -252,13 +280,12 @@ export function createHub(dir, transport = fetch, opts = {}) {
       }
     }
     signal.throwIfAborted();
-    if (index && next.web.version < index.web.version) fail("web rollback");
-    if (index?.core && next.core && next.core.version < index.core.version) fail("core rollback");
     atomic("index", raw);
     index = next;
     error = "";
-    maybeNotifyCoreAvailable(next.core);
+    notifyListeners();
   }
+
   function refresh() {
     if (!enabled() || active) return active;
     controller ??= new AbortController();
@@ -282,21 +309,16 @@ export function createHub(dir, transport = fetch, opts = {}) {
     if (!dir) fail("hub storage unavailable");
     const url = URL.parse(input.url);
     if (!url || url.protocol !== "https:" || url.href !== url.origin + "/") fail("expected HTTPS origin");
-    if (input.enabled && !key) fail("missing AMADEUS_HUB_KEY");
-    const next = { url: url.origin };
-    for (const k of ["enabled", "web", "native", "catalog"]) {
-      if (typeof input[k] !== "boolean") fail("invalid hub settings");
-      next[k] = input[k];
-    }
-    if (input.core !== undefined && typeof input.core !== "boolean") fail("invalid hub settings");
-    if (input.autoCore !== undefined && typeof input.autoCore !== "boolean") fail("invalid hub settings");
-    if (input.channel !== undefined && input.channel !== "stable" && input.channel !== "beta") {
-      fail("invalid hub channel");
-    }
-    next.core = input.core === undefined ? Boolean(config.core ?? true) : input.core;
-    next.autoCore = input.autoCore === undefined ? Boolean(config.autoCore ?? false) : input.autoCore;
-    next.channel = input.channel === undefined ? normalizeHubChannel(config.channel) : input.channel;
-    const sourceChanged = next.channel !== normalizeHubChannel(config.channel) || next.url !== config.url;
+    const autoUpdate = normalizeAutoUpdate(input.autoUpdate);
+    if (!autoUpdate) fail("invalid autoUpdate setting — expected stable, beta, or off");
+    const updateMode = input.updateMode === undefined
+      ? config.updateMode
+      : normalizeUpdateMode(input.updateMode);
+    if (!updateMode) fail("invalid updateMode — expected normal, fast, or hard");
+    if (autoUpdate !== "off" && !key) fail("missing AMADEUS_HUB_KEY");
+
+    const next = { url: url.origin, autoUpdate, updateMode };
+    const sourceChanged = next.autoUpdate !== config.autoUpdate || next.url !== config.url;
     atomic("config", JSON.stringify(next));
     stop();
     if (sourceChanged) {
@@ -306,29 +328,45 @@ export function createHub(dir, transport = fetch, opts = {}) {
     }
     config = next;
     start();
+    if (!sourceChanged && enabled() && index) {
+      notifyListeners();
+    }
   }
+
   function webRoot() {
-    if (!enabled() || !config.web || !index || index.web.version <= readLocalWebVersion()) return null;
+    if (!enabled() || !index || coreNeedsUpdate() || index.web.version <= readLocalWebVersion()) return null;
     const dest = file("web-" + index.web.sha256);
     return fs.existsSync(dest) ? dest : null;
   }
   function catalog() {
-    return enabled() && config.catalog ? index?.packages || [] : [];
+    return enabled() ? index?.packages || [] : [];
   }
   async function artifact(name) {
     if (!enabled() || !index) return null;
-    const spec = validHash(name) ? catalog().find(p => p.sha256 === name) :
-      config.native && !isHubDesktopStale() && Object.hasOwn(index.native, name) && index.native[name];
-    return spec ? blob(spec, controller.signal) : null;
+    if (validHash(name)) {
+      const spec = catalog().find(p => p.sha256 === name);
+      return spec ? blob(spec, (controller ??= new AbortController()).signal) : null;
+    }
+    if (coreNeedsUpdate() || isHubDesktopStale()) return null;
+    const spec = Object.hasOwn(index.native || {}, name) && index.native[name];
+    return spec ? blob(spec, (controller ??= new AbortController()).signal) : null;
   }
+  async function nodeRelease() {
+    if (!enabled() || !index || coreNeedsUpdate() || !index.node) return null;
+    controller ??= new AbortController();
+    const src = await blob(index.node, controller.signal);
+    return { version: index.node.version, bytes: fs.readFileSync(src) };
+  }
+
   function coreStatus() {
     const state = readReleaseState();
     const latestVersion = enabled() && index?.core ? index.core.version : null;
-    const availableVersion = enabled() && config.core && latestVersion && latestVersion > currentCoreVersion
+    const availableVersion = enabled() && latestVersion && latestVersion > currentCoreVersion
       ? latestVersion : null;
     return {
       supported: isCoreSupported(),
-      channel: normalizeHubChannel(config.channel),
+      channel: config.autoUpdate,
+      updateMode: config.updateMode,
       image,
       commit: index?.commit || null,
       build: Number.isSafeInteger(index?.build) ? index.build : null,
@@ -336,16 +374,18 @@ export function createHub(dir, transport = fetch, opts = {}) {
       currentVersion: currentCoreVersion,
       latestVersion,
       availableVersion,
+      nodeVersion: enabled() && index?.node ? index.node.version : null,
+      desktopVersion: enabled() && index?.desktop ? index.desktop : null,
       updating: Boolean(preparingCore),
       pendingNext: state.next || 0,
       lastError: state.lastError || "",
       lastUpdatedAt: state.lastUpdatedAt || 0,
     };
   }
+
   async function prepareCoreUpdate() {
     if (!isCoreSupported()) fail("core self-update is only available in managed Core containers");
-    if (!enabled()) fail("hub is disabled");
-    if (!config.core) fail("core updates are disabled in hub settings");
+    if (!enabled()) fail("hub auto-update is off");
     if (preparingCore) fail("core update is already in progress");
     preparingCore = true;
     try {
@@ -404,18 +444,35 @@ export function createHub(dir, transport = fetch, opts = {}) {
     if (!isCoreSupported()) return null;
     return writeReleaseState({ restartRequestedAt: Date.now() });
   }
-  function setCoreUpdateListener(fn) {
-    onCoreUpdateAvailable = typeof fn === "function" ? fn : null;
-    if (index?.core) maybeNotifyCoreAvailable(index.core);
+  function setUpdateListener(fn) {
+    onUpdate = typeof fn === "function" ? fn : null;
+    if (enabled() && index) notifyListeners();
   }
+
   return {
-    start, stop, configure, webRoot, artifact, catalog, refresh,
-    coreStatus, prepareCoreUpdate, cancelCoreUpdate, requestRestartMarker, setCoreUpdateListener,
-    release: () => enabled() && index ? { web: config.web ? index.web.version : null,
-      core: config.core && index.core ? index.core.version : null,
-      desktop: config.native ? index.desktop : null, changelog: index.changelog } : null,
-    status: () => ({ ...config, ready: Boolean(dir && key), error, sequence: index?.sequence, coreUpdate: coreStatus() }),
-    desktop: () => enabled() && config.native && !isHubDesktopStale() && index?.desktop || null,
+    start, stop, configure, webRoot, artifact, catalog, refresh, nodeRelease,
+    coreStatus, coreNeedsUpdate, prepareCoreUpdate, cancelCoreUpdate, requestRestartMarker, setUpdateListener,
+    updateMode: () => config.updateMode,
+    autoUpdate: () => config.autoUpdate,
+    release: () => enabled() && index && !coreNeedsUpdate()
+      ? {
+          web: index.web.version,
+          core: index.core ? index.core.version : null,
+          node: index.node ? index.node.version : null,
+          desktop: index.desktop || null,
+          changelog: index.changelog,
+        }
+      : null,
+    status: () => ({
+      url: config.url,
+      autoUpdate: config.autoUpdate,
+      updateMode: config.updateMode,
+      ready: Boolean(dir && key),
+      error,
+      sequence: index?.sequence,
+      coreUpdate: coreStatus(),
+    }),
+    desktop: () => enabled() && !coreNeedsUpdate() && !isHubDesktopStale() && index?.desktop || null,
   };
 }
 

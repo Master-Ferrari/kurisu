@@ -65,12 +65,21 @@ export async function start(version, request) {
     try { return await run(); }
     finally { active--; }
   }
-  async function update({ action, target, force }) {
-    if (action === "check") return request("check");
+  async function update({ action, target, bundle, force }) {
+    if (action === "stage") {
+      if (!Number.isSafeInteger(target) || typeof bundle !== "string" || !bundle || switching) {
+        throw Error("invalid stage update");
+      }
+      return request("stage " + target + " " + bundle);
+    }
     if (action !== "apply" || !Number.isSafeInteger(target) || switching) throw Error("invalid update");
     if (active && force !== true) return "busy";
     switching = true;
     try {
+      if (typeof bundle === "string" && bundle) {
+        const staged = await request("stage " + target + " " + bundle);
+        if (staged !== target) throw Error("stage rejected");
+      }
       await request("apply " + target);
       // Allow the reply to flush. Closing link also interrupts stuck RPCs.
       setTimeout(() => stop(0), 300);

@@ -2602,7 +2602,23 @@ function listMenu(id, key, labels, text) {
 
 const HUB_DOMAIN_RE_UI = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$/;
 const HUB_LOCAL_SUFFIX_RE_UI = /\.(?:local|lan|home\.arpa|internal|localhost)$/;
-const HUB_TOGGLE_FIELDS = ['enabled', 'web', 'core', 'autoCore', 'native', 'catalog'];
+const HUB_AUTO_OPTIONS = [
+  { value: 'stable', label: 'stable' },
+  { value: 'beta', label: 'beta' },
+  { value: 'off', label: 'выкл' },
+];
+
+function normalizeUiAutoUpdate(data) {
+  if (data?.autoUpdate === 'stable' || data?.autoUpdate === 'beta' || data?.autoUpdate === 'off') {
+    return data.autoUpdate;
+  }
+  if (data?.enabled === false) return 'off';
+  return data?.channel === 'beta' ? 'beta' : 'stable';
+}
+
+function normalizeUiUpdateMode(raw) {
+  return raw === 'fast' || raw === 'hard' ? raw : 'normal';
+}
 
 function applyCoreSettingsToModal(m, s) {
   const prevSafeRestart = m.settings?.safeRestart || null;
@@ -2620,22 +2636,23 @@ function applyHubStatusToModal(m, data, { preserveHubFields = false } = {}) {
   if (data?.safeRestart && m.settings) {
     m.settings = { ...m.settings, safeRestart: data.safeRestart };
   }
+  const autoUpdate = normalizeUiAutoUpdate(data);
+  const updateMode = normalizeUiUpdateMode(data?.updateMode);
   if (!preserveHubFields) {
     m.hub = {
       url: data.url || '',
-      channel: data.channel === 'beta' ? 'beta' : 'stable',
-      enabled: data.enabled !== false && Boolean(data.enabled),
-      web: data.web !== false && Boolean(data.web),
-      core: data.core !== false && Boolean(data.core),
-      autoCore: Boolean(data.autoCore),
-      native: data.native !== false && Boolean(data.native),
-      catalog: data.catalog !== false && Boolean(data.catalog),
+      autoUpdate,
+      updateMode,
     };
+    m.restartMode = updateMode;
   }
-  const ch = data.channel === 'beta' ? 'beta' : 'stable';
-  m.hubSummary = !data.ready
-    ? 'ключ хаба не настроен'
-    : data.error || (data.sequence ? `${ch} · релиз от ` + formatDateTime(data.sequence) : `${ch} · нет релизов`);
+  if (!data.ready) {
+    m.hubSummary = 'ключ хаба не настроен';
+  } else if (autoUpdate === 'off') {
+    m.hubSummary = 'автообновление выключено';
+  } else {
+    m.hubSummary = data.error || (data.sequence ? `${autoUpdate} · релиз от ` + formatDateTime(data.sequence) : `${autoUpdate} · нет релизов`);
+  }
 }
 
 function tryAddPendingHubDomain(m, target = 'domain') {
@@ -2725,7 +2742,7 @@ function getHubCoreUpdateInfo(m) {
   const cu = m.cfg?.coreUpdate;
   if (!cu?.supported) return null;
   const rs = getModalSafeRestart(m);
-  const ch = cu.channel === 'beta' ? 'beta' : 'stable';
+  const autoUpdate = normalizeUiAutoUpdate(m.cfg);
   if (m.coreUpdateNote) {
     return { text: m.coreUpdateNote, canUpdate: false, restart: rs };
   }
@@ -2737,15 +2754,17 @@ function getHubCoreUpdateInfo(m) {
       restart: rs,
     };
   }
+  if (autoUpdate === 'off') {
+    return { text: 'автообновление выключено', canUpdate: false, restart: rs };
+  }
   if (cu.availableVersion && !m.updateApplied) {
-    return { text: `core v${cu.currentVersion} · доступна v${cu.availableVersion} (${ch})`, canUpdate: true, restart: rs };
+    return { text: `доступно обновление core v${cu.availableVersion} (${autoUpdate})`, canUpdate: true, restart: rs };
   }
   if (cu.lastError) {
-    return { text: `core v${cu.currentVersion} · ${cu.lastError}`, canUpdate: false, restart: rs };
+    return { text: `ошибка · ${cu.lastError}`, canUpdate: false, restart: rs };
   }
-  const note = !cu.latestVersion ? `нет данных хаба (${ch})` :
-    cu.latestVersion > cu.currentVersion ? 'обновления отключены' : `актуально по хабу (${ch})`;
-  return { text: `core v${cu.currentVersion} · ${note}`, canUpdate: false, restart: rs };
+  const note = !cu.latestVersion ? `нет данных хаба (${autoUpdate})` : `актуально · ${autoUpdate}`;
+  return { text: note, canUpdate: false, restart: rs };
 }
 
 async function openHub() {
@@ -2764,7 +2783,7 @@ async function openHub() {
     lanNodes: false,
     botToken: '',
     poll: false,
-    hub: { enabled: false, url: '', channel: 'stable', web: false, core: false, autoCore: false, native: false, catalog: false },
+    hub: { url: '', autoUpdate: 'stable', updateMode: 'normal' },
     hubSummary: '',
     coreUpdateNote: '',
     updateApplied: false,
@@ -3126,8 +3145,11 @@ function hubSettingsModal(m) {
       draw();
       return;
     }
-    const hubBody = { url: hubUrl, channel: m.hub.channel === 'beta' ? 'beta' : 'stable' };
-    for (const k of HUB_TOGGLE_FIELDS) hubBody[k] = Boolean(m.hub[k]);
+    const hubBody = {
+      url: hubUrl,
+      autoUpdate: m.hub.autoUpdate === 'beta' ? 'beta' : (m.hub.autoUpdate === 'off' ? 'off' : 'stable'),
+      updateMode: normalizeUiUpdateMode(m.hub.updateMode),
+    };
 
     m.busy = 'save';
     setStatus('сохранение…', 'muted');
@@ -3497,11 +3519,6 @@ function hubSettingsModal(m) {
       draw();
     });
   } else if (tab === 'hub') {
-    pushToggle('hs-hub-en', 'связь с хабом', m.hub.enabled, () => {
-      m.hub.enabled = !m.hub.enabled;
-      draw();
-    });
-    r++;
     pushText('hs-hub-url-lbl', 'адрес хаба', PALETTE.muted);
     rows.push({
       id: 'hs-hub-url',
@@ -3517,102 +3534,67 @@ function hubSettingsModal(m) {
       onSubmit: save,
     });
     r++;
-    const chVal = m.hub.channel === 'beta' ? 'beta' : 'stable';
-    const chBtnText = `[${chVal}]`;
-    const chBtnW = textWidth(chBtnText);
-    const chBtnX = lx + inner - chBtnW;
-    const chLblMax = Math.max(6, inner - chBtnW - 2);
-    const chLines = wrapWords('канал хаба', chLblMax);
-    const chBaseY = r;
-    chLines.forEach((line, idx) => {
-      rows.push({
-        id: `hs-hub-ch-lbl-${idx}`,
-        type: 'text',
-        x: lx,
-        y: chBaseY + idx,
-        width: chLblMax,
-        text: line,
-        color: PALETTE.foreground,
-      });
-    });
-    rows.push(action('hs-hub-channel', chBtnX, chBaseY, chBtnText, () => {
-      m.hub.channel = m.hub.channel === 'beta' ? 'stable' : 'beta';
-      draw();
-    }, {
-      label: `канал хаба · ${chVal}`,
-      disabled: busy,
-      color: chVal === 'beta' ? PALETTE.positive : PALETTE.muted,
-    }));
-    r += Math.max(1, chLines.length);
+    pushText('hs-hub-auto-lbl', 'автообновление', PALETTE.muted);
+    pushButtonWrap(
+      HUB_AUTO_OPTIONS.map((opt) => ({
+        id: 'hs-hub-auto-' + opt.value,
+        text: `[${opt.label}]`,
+        color: m.hub.autoUpdate === opt.value ? PALETTE.positive : PALETTE.muted,
+        disabled: busy,
+        label: `автообновление · ${opt.label}`,
+        onActivate: () => {
+          m.hub.autoUpdate = opt.value;
+          draw();
+        },
+      })),
+      1
+    );
     r++;
-    pushToggle('hs-hub-web', 'автообновление веба', m.hub.web, () => {
-      m.hub.web = !m.hub.web;
-      draw();
-    });
-    r++;
-    pushToggle('hs-hub-core', 'проверять обновления core', m.hub.core, () => {
-      m.hub.core = !m.hub.core;
-      draw();
-    });
-    r++;
-    pushToggle('hs-hub-autocore', 'автообновление core', m.hub.autoCore, () => {
-      m.hub.autoCore = !m.hub.autoCore;
-      draw();
-    });
-    r++;
-    pushToggle('hs-hub-native', 'нативные клиенты', m.hub.native, () => {
-      m.hub.native = !m.hub.native;
-      draw();
-    });
-    r++;
-    pushToggle('hs-hub-catalog', 'глобальный каталог', m.hub.catalog, () => {
-      m.hub.catalog = !m.hub.catalog;
-      draw();
-    });
+    pushText('hs-hub-mode-lbl', 'режим обновления', PALETTE.muted);
+    pushButtonWrap(
+      RESTART_MODE_ORDER.map((modeOpt) => ({
+        id: 'hs-hub-mode-' + modeOpt,
+        text: `[${modeOpt}]`,
+        color: m.hub.updateMode === modeOpt ? PALETTE.positive : PALETTE.muted,
+        disabled: busy,
+        label: `режим обновления · ${modeOpt}`,
+        onActivate: () => {
+          m.hub.updateMode = modeOpt;
+          m.restartMode = modeOpt;
+          draw();
+        },
+      })),
+      1
+    );
 
     const coreUpd = getHubCoreUpdateInfo(m);
     if (coreUpd) {
       r++;
       pushDivider('hs-div-upd');
       r++;
-      const { image, currentVersion, webVersion } = m.cfg.coreUpdate;
-      if (image) {
-        const release = m.cfg.githubRelease;
-        const label = info => `№${info.build ?? '?'} · ${info.commit?.slice(0, 10) || 'коммит неизвестен'}`;
-        pushText('hs-image', `образ ${label(image)}`, PALETTE.foreground);
-        if (release) {
-          pushText('hs-github', `github ${label(release)}`);
-          const known = image.build && image.commit;
-          const same = known && image.build === release.build && image.commit === release.commit;
-          pushText('hs-match', !known ? 'нет данных для сравнения' :
-            same ? 'образ совпадает с релизом' : 'образ отличается от релиза',
-            known && !same ? PALETTE.amber : PALETTE.muted);
-        } else {
-          pushText('hs-github', release === null ? 'github недоступен' : 'github · нажми «проверить»');
-        }
-        for (const [name, base, active] of [['core', image.core, currentVersion], ['веб', image.web, webVersion]]) {
-          const differs = base != null && base !== active;
-          pushText('hs-version-' + name, `${name} · образ ${base ?? '?'} · запущено ${active}${differs ? ' · расхождение' : ''}`,
-            differs ? PALETTE.amber : PALETTE.foreground);
-        }
-        r++;
+      const cu = m.cfg.coreUpdate;
+      const verParts = [`core v${cu.currentVersion}`, `веб /${cu.webVersion}`];
+      if (cu.nodeVersion) verParts.push(`ноды v${cu.nodeVersion}`);
+      pushText('hs-upd-vers', verParts.join(' · '), PALETTE.foreground);
+      if (cu.image?.build && cu.image?.commit) {
+        pushText('hs-image', `образ №${cu.image.build} · ${cu.image.commit.slice(0, 10)}`, PALETTE.muted);
       }
-      pushText('hs-upd-hdr', 'обновление core', PALETTE.muted);
-      pushText('hs-upd-st', coreUpd.text, PALETTE.foreground);
+      pushText('hs-upd-st', coreUpd.text, PALETTE.muted);
       r++;
       const rs = coreUpd.restart;
       const rsState = rs?.state || 'idle';
-      const updBtns = [
-        {
+      const updBtns = [];
+      if (normalizeUiAutoUpdate(m.cfg) !== 'off') {
+        updBtns.push({
           id: 'hs-upd-check',
           text: m.busy === 'check-update' ? '[проверка…]' : '[проверить]',
           disabled: busy,
-          label: 'проверить обновления core',
+          label: 'проверить обновления',
           onActivate: checkCoreUpdate,
-        },
-      ];
+        });
+      }
       if (rsState === 'waiting' || rsState === 'draining' || rsState === 'drained') {
-        const isCoreUpdateRestart = String(rs?.reason || '').startsWith('core-') || Boolean(m.cfg?.coreUpdate?.pendingNext);
+        const isCoreUpdateRestart = String(rs?.reason || '').startsWith('core-') || Boolean(cu.pendingNext);
         if (rsState === 'waiting') {
           updBtns.push({
             id: 'hs-upd-fast',
@@ -3640,17 +3622,7 @@ function hubSettingsModal(m) {
           onActivate: () => cancelCoreRestart(isCoreUpdateRestart ? 'update' : 'restart'),
         });
       } else if (coreUpd.canUpdate) {
-        const curMode = m.restartMode || 'normal';
-        updBtns.push({
-          id: 'hs-upd-mode',
-          text: `[режим: ${curMode}]`,
-          disabled: busy,
-          label: `режим перезапуска: ${curMode}`,
-          onActivate: () => {
-            m.restartMode = nextRestartMode(curMode);
-            draw();
-          },
-        });
+        const curMode = normalizeUiUpdateMode(m.hub.updateMode);
         updBtns.push({
           id: 'hs-upd-apply',
           text: m.busy === 'apply-update' ? '[обновление…]' : '[обновить core]',
@@ -3660,7 +3632,7 @@ function hubSettingsModal(m) {
           onActivate: () => applyCoreUpdate(curMode),
         });
       }
-      pushButtonWrap(updBtns);
+      if (updBtns.length) pushButtonWrap(updBtns);
     }
   } else {
     // tab === 'service'
@@ -4128,6 +4100,7 @@ function planNodeSettingsLayout(w, node) {
     { shortDel: true, defLabel: 'умолч.', spacedLimits: false, engGap: 1, shortEng: true, shortInf: true },
   ];
 
+  const hasAutoUpdateRow = Boolean(node && node.id !== 'nd1');
   for (const t of tiers) {
     const leftMinW = mine ? (t.shortDel ? shortDelW : fullDelW) : ownerMinW;
     const rightValOffset = textWidth(t.defLabel) + 1;
@@ -4139,7 +4112,7 @@ function planNodeSettingsLayout(w, node) {
       const col2Rel = Math.max(minCol2Rel, Math.min(maxCol2Rel, Math.floor(inner / 2)));
       return {
         twoCols: true,
-        rows: 2,
+        rows: 2 + (hasAutoUpdateRow ? 1 : 0),
         ...t,
         leftMinW,
         leftAvail: col2Rel - 2,
@@ -4152,7 +4125,7 @@ function planNodeSettingsLayout(w, node) {
   const tight = w < 46;
   return {
     twoCols: false,
-    rows: mine ? 4 : 3,
+    rows: (mine ? 4 : 3) + (hasAutoUpdateRow ? 1 : 0),
     shortDel: inner < fullDelW,
     defLabel: tight ? 'умолч.' : (inner < 36 ? 'по умолч.' : 'по умолчанию'),
     spacedLimits: !tight,
@@ -4399,6 +4372,42 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
     }
   }
 
+  if (node.id !== 'nd1') {
+    const updY = hintY - 1;
+    const autoOn = node.autoUpdate !== false;
+    const updLbl = w < 40 ? 'обновл.' : 'автообновление';
+    const updLblW = textWidth(updLbl);
+    const btnText = autoOn ? '[вкл]' : '[выкл]';
+    const btnW = textWidth(btnText);
+    items.push(
+      caption('cfg-node-upd-lbl', ix, updY, updLblW, updLbl, PALETTE.muted),
+      action('node-auto-update', ix + updLblW + 1, updY, btnText,
+        () => changeAccess(m, { action: 'auto-update', enabled: !autoOn }), {
+          color: autoOn ? PALETTE.positive : PALETTE.muted,
+          disabled: m.busy,
+          label: `автообновление ноды · ${autoOn ? 'вкл' : 'выкл'}`,
+        })
+    );
+    const us = node.updateStatus;
+    const infoX = ix + updLblW + 1 + btnW + 1;
+    if (us && infoX < rightEdge - 4) {
+      const phaseMap = {
+        waiting: `ожидание (${us.mode || 'normal'})`,
+        draining: `дрейн (${us.mode || 'fast'})`,
+        switching: 'переключение…',
+        updated: us.version ? `v${us.version}` : 'обновлена',
+        'rolled-back': 'откат',
+      };
+      const tag = phaseMap[us.phase] || (us.version ? `v${us.version}` : '');
+      if (tag) {
+        const noteStr = `· ${tag}`;
+        items.push(caption('cfg-node-upd-st', infoX, updY, rightEdge - infoX,
+          fitText(noteStr, rightEdge - infoX, true),
+          us.phase === 'rolled-back' ? PALETTE.amber : PALETTE.muted));
+      }
+    }
+  }
+
   const hint = getNodeHint(m, node);
   if (hint) {
     items.push(caption('cfg-hint', ix, hintY, inner, hint.text, hint.color));
@@ -4409,6 +4418,7 @@ function getNodeHint(m, node) {
   if (!m || !node) return null;
   if (m.nameError) return { text: m.nameError, color: PALETTE.amber };
   if (m.nameSaved) return { text: node.name ? 'имя сохранено' : 'имя сброшено', color: PALETTE.positive };
+  if (node.updateStatus?.error) return { text: `обновление: ${node.updateStatus.error}`, color: PALETTE.amber };
   if (node.upgrade) return { text: 'для гостей обнови docker', color: PALETTE.amber };
   if (node.ownerOnly) return { text: 'гостям нужен bubblewrap', color: PALETTE.amber };
   if (!node.online) return { text: 'нода не в сети', color: PALETTE.muted };

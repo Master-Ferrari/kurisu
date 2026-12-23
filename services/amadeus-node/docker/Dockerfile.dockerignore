@@ -14,6 +14,7 @@
 !amadeus-chat-api/public/modules/mcp-descriptions.js
 !amadeus-chat-api/public/modules/prompt-templates.js
 !amadeus-node/worker.mjs
+!amadeus-node/node-version.mjs
 !amadeus-node/docker/link.mjs
 !amadeus-node/docker/engine.mjs
 !amadeus-node/docker/login.sh

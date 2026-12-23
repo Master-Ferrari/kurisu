@@ -6,6 +6,7 @@ on:
     paths:
       - "services/amadeus-core/**"
       - "services/amadeus-chat-api/**"
+      - "services/amadeus-node/**"
       - "services/kurisu-relay/**"
       - ".github/workflows/core-docker.yml"
 permissions:

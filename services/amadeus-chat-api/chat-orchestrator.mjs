@@ -1713,6 +1713,39 @@ export function createChatOrchestrator(opts) {
     return first ? queuedTurns.change(sess.key, owner, first.id, "cancel") : false;
   }
 
+  function abortNodeRuns(nodeId) {
+    const targetNode = String(nodeId || "").trim();
+    if (!targetNode) return 0;
+    let count = 0;
+    for (const [sessionKey, run] of [...activeRuns.entries()]) {
+      if (String(run.nodeId || "nd1") !== targetNode) continue;
+      count += 1;
+      const waitSet = callerWaitAborts.get(sessionKey);
+      if (waitSet) {
+        for (const ac of [...waitSet]) {
+          try { ac.abort(); } catch {}
+        }
+      }
+      run.abortRequested = true;
+      const sess = db.getSession(sessionKey, run.owner);
+      if (sess) {
+        try {
+          Promise.resolve(getEngine(sess).abortTurn?.(sess.key)).catch(() => {});
+        } catch {}
+      }
+    }
+    return count;
+  }
+
+  function pendingQueuedCountForNode(nodeId) {
+    const targetNode = String(nodeId || "").trim();
+    if (!targetNode || typeof queuedTurns?.pendingCountWhere !== "function") return 0;
+    return queuedTurns.pendingCountWhere((req) => {
+      const sess = db.getSession(req.sessionKey, req.owner);
+      return String(sess?.nodeId || "nd1") === targetNode;
+    });
+  }
+
   function abortAllRuns() {
     const runs = [...activeRuns.entries()];
     for (const [sessionKey, run] of runs) {
@@ -2276,6 +2309,8 @@ export function createChatOrchestrator(opts) {
     startTurn,
     waitForSession,
     abortTurn,
+    abortNodeRuns,
+    pendingQueuedCountForNode,
     abortAllRuns,
     answerQuestion,
     recordMcpDecision,

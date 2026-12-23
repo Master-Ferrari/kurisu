@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { hub, checkImageRelease } from "../hub.mjs";
+import { hub } from "../hub.mjs";
 import { normalizeRestartMode } from "../safe-restart.mjs";
 import {
   isLanEnabled,
@@ -309,6 +309,7 @@ export async function handleAdminRoutes({
         if (req.headers["content-type"]?.split(";")[0] !== "application/json")
           return sendJson(res, 415, { error: "expected json" }), true;
         hub.configure(await readJsonBody(req, 2048));
+        void nodes.updates?.syncFromHub?.();
       }
       sendJson(res, 200, {
         ...hub.status(),
@@ -324,16 +325,15 @@ export async function handleAdminRoutes({
       const body = (await readJsonBody(req, 2048)) || {};
       const action = body.action || "apply";
       if (action === "check") {
-        const [, githubRelease] = await Promise.all([hub.refresh(), checkImageRelease()]);
+        await hub.refresh();
         sendJson(res, 200, {
           ...hub.status(),
-          githubRelease,
           safeRestart: safeRestart ? safeRestart.status() : null,
         });
         return true;
       }
       if (action === "apply") {
-        const mode = normalizeRestartMode(body.mode);
+        const mode = normalizeRestartMode(body.mode ?? hub.updateMode());
         if (!mode) {
           sendJson(res, 400, { error: "invalid restart mode — expected normal, fast, or hard" });
           return true;
@@ -682,7 +682,7 @@ export async function handleAdminRoutes({
         });
         return true;
       }
-      const mode = normalizeRestartMode(body.mode ?? "normal");
+      const mode = normalizeRestartMode(body.mode ?? hub.updateMode());
       if (!mode) {
         sendJson(res, 400, { error: "invalid restart mode — expected normal, fast, or hard" });
         return true;

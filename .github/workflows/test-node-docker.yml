@@ -64,13 +64,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - name: Sign tested application bundle
-        env:
-          SIGNING_KEY: ${{ secrets.AMADEUS_NODE_SIGNING_KEY }}
-        run: node services/amadeus-node/docker/pack.mjs
       - uses: actions/download-artifact@v4
         with:
           pattern: node-*
@@ -98,17 +91,18 @@ jobs:
             gh release upload "$tag" --clobber node-*.tar.gz
           fi
           echo "$GITHUB_SHA $GITHUB_RUN_NUMBER $(sha256sum node-amd64.tar.gz | cut -d' ' -f1) $(sha256sum node-arm64.tar.gz | cut -d' ' -f1)" > image.txt
-      - name: Publish signed release without rewriting history
+      - name: Publish base image pointer without rewriting history
         run: |
           set -euo pipefail
           ref=refs/heads/amadeus-node-releases
           parents=()
           if git ls-remote --exit-code origin "$ref" >/dev/null; then
             git fetch --depth=1 origin "$ref"
-            test "$(git show FETCH_HEAD:version.txt)" -lt "$GITHUB_RUN_NUMBER" || exit 0
+            prev=$(git show FETCH_HEAD:image.txt 2>/dev/null | cut -d' ' -f2 || echo 0)
+            test "$prev" -lt "$GITHUB_RUN_NUMBER" || exit 0
             parents=(-p "$(git rev-parse FETCH_HEAD)")
           fi
           export GIT_INDEX_FILE="$RUNNER_TEMP/release-index"
-          git add -f latest.json version.txt image.txt
-          commit=$(git -c user.name=github-actions -c user.email=github-actions@github.com commit-tree "$(git write-tree)" "${parents[@]}" -m "Node $GITHUB_RUN_NUMBER from $GITHUB_SHA")
+          git add -f image.txt
+          commit=$(git -c user.name=github-actions -c user.email=github-actions@github.com commit-tree "$(git write-tree)" "${parents[@]}" -m "Node image $GITHUB_RUN_NUMBER from $GITHUB_SHA")
           git push origin "$commit:$ref"

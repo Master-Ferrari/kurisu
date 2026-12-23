@@ -19,6 +19,15 @@ export function createQueuedTurns({ db, reserve, start, describe, describeReason
     return count;
   }
 
+  function pendingCountWhere(predicate) {
+    if (typeof predicate !== "function") return pendingCount();
+    let count = 0;
+    for (const r of waiting.values()) {
+      if (!r.error && predicate(r.request, r.item)) count += 1;
+    }
+    return count;
+  }
+
   function notifyIdleIfEmpty() {
     if (pendingCount() === 0) {
       try { onIdle?.(); } catch {}
@@ -268,6 +277,7 @@ export function createQueuedTurns({ db, reserve, start, describe, describeReason
     isPaused: () => paused,
     count: () => waiting.size,
     pendingCount,
+    pendingCountWhere,
     findByClientMessageId,
     stop() { stopped = true; },
   };

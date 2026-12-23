@@ -47,20 +47,24 @@ try {
   assert.ok(fs.existsSync(dir + "/paired"));
   const updates = registry.updates;
   const status = () => updates.status("nd2");
-  assert.equal(status().version, 1);
-  const publish = n => fs.copyFileSync(dir + "/fixtures/" + n, dir + "/fixtures/latest");
-  for (const n of [2, 3, 4]) {
-    publish(n);
-    updates.request("nd2", n === 4);
+  assert.equal(status().version, 100);
+  let activeFixture = null;
+  updates.configure({
+    getHubRelease: async () => activeFixture,
+    getUpdateMode: () => "fast",
+    isNodeAutoUpdateEnabled: () => true,
+  });
+  for (const [n, mode] of [[101, "fast"], [102, "fast"], [103, "hard"]]) {
+    activeFixture = { version: n, bytes: fs.readFileSync(dir + "/fixtures/" + n) };
+    updates.request("nd2", mode);
     for (let i = 0; i < 300 && !["updated", "rolled-back", "failed"].includes(status().phase); i++) await delay(200);
     console.log("update result", status());
-    assert.equal(status().phase, n === 3 ? "rolled-back" : "updated");
-    assert.equal(status().version, n === 3 ? 2 : n);
+    assert.equal(status().phase, n === 102 ? "rolled-back" : "updated");
+    assert.equal(status().version, n === 102 ? 101 : n);
   }
-  publish(5);
   fs.writeFileSync(dir + "/ready", "1");
-  for (let i = 0; i < 300 && status().version !== 5; i++) await delay(200);
-  assert.equal(status().version, 5);
+  for (let i = 0; i < 300 && !registry.lookup(owner, "nd2").online; i++) await delay(200);
+  assert.equal(status().version, 103);
   console.log("engine crash recovery passed");
 } finally {
   registry.close();

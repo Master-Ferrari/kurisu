@@ -86,21 +86,50 @@ const skipCoreFile = (name) => {
   return base === "rules.mjs" || base === "pilot-files";
 };
 
+function packNodeBundle(servicesRoot, nodeVersion, commit, key) {
+  const ignorePath = path.join(servicesRoot, "amadeus-node/docker/Dockerfile.dockerignore");
+  if (!fs.existsSync(ignorePath)) return null;
+  const files = {};
+  for (const line of fs.readFileSync(ignorePath, "utf8").split(/\r?\n/)) {
+    if (!line.startsWith("!") || (!line.endsWith(".js") && !line.endsWith(".mjs"))) continue;
+    if (/\/(bootstrap|release)\.mjs$/.test(line)) continue;
+    const rel = line.slice(1);
+    const full = path.join(servicesRoot, rel);
+    if (!fs.existsSync(full)) throw Error(`missing node file: ${rel}`);
+    files[rel] = fs.readFileSync(full, "utf8");
+  }
+  const safeCommit = /^[a-f0-9]{40}$/.test(String(commit || "")) ? commit : "0".repeat(40);
+  const payload = gzipSync(JSON.stringify({
+    format: 1,
+    layout: "unified",
+    version: nodeVersion,
+    commit: safeCommit,
+    files,
+  }));
+  return Buffer.from(JSON.stringify({
+    data: payload.toString("base64"),
+    signature: sign(null, payload, key).toString("base64"),
+  }));
+}
+
 export function publishRelease({
   keyPath,
   root,
   api,
   relay = null,
+  node = null,
   dist = null,
   catalog = null,
   installer = null,
-  channel = "stable",
+  channel = "beta",
   commit = null,
   build = null,
   requireAllNative = false,
 }) {
   const ch = normalizeChannel(channel);
-  const relayDir = relay || path.resolve(api, "../kurisu-relay");
+  const servicesRoot = path.resolve(api, "..");
+  const relayDir = relay || path.join(servicesRoot, "kurisu-relay");
+  const nodeDir = node || path.join(servicesRoot, "amadeus-node");
   const key = loadSigningKey(keyPath);
   const pubKey = createPublicKey(key);
   const dir = path.join(root, "v1");
@@ -132,6 +161,27 @@ export function publishRelease({
   if (!Number.isSafeInteger(coreVersion) || coreVersion < 1) throw Error("invalid CORE_VERSION");
   const core = { version: coreVersion, minContainerProtocol: 1, ...blob(gzipSync(JSON.stringify(coreFiles))) };
 
+  const normalizedCommit = typeof commit === "string" && /^[a-f0-9]{40}$/.test(commit.trim())
+    ? commit.trim()
+    : null;
+  const normalizedBuild = Number.isSafeInteger(Number(build)) && Number(build) > 0
+    ? Number(build)
+    : null;
+
+  let nodeSpec = prevManifest?.node || null;
+  let nodeVersion = nodeSpec?.version || null;
+  const nodeVersionPath = path.join(nodeDir, "node-version.mjs");
+  if (fs.existsSync(nodeVersionPath)) {
+    const m = /NODE_VERSION\s*=\s*(\d+)/.exec(fs.readFileSync(nodeVersionPath, "utf8"));
+    const parsedNodeVer = m ? Number(m[1]) : 0;
+    if (!Number.isSafeInteger(parsedNodeVer) || parsedNodeVer < 1) throw Error("invalid NODE_VERSION");
+    const nodeBytes = packNodeBundle(servicesRoot, parsedNodeVer, normalizedCommit, key);
+    if (nodeBytes) {
+      nodeVersion = parsedNodeVer;
+      nodeSpec = { version: nodeVersion, format: 1, ...blob(nodeBytes) };
+    }
+  }
+
   const prevNative = prevManifest?.native && typeof prevManifest.native === "object" ? prevManifest.native : {};
   const native = { ...prevNative };
   let updatedNativeCount = 0;
@@ -161,13 +211,6 @@ export function publishRelease({
     packages = prevManifest.packages;
   }
 
-  const normalizedCommit = typeof commit === "string" && /^[a-f0-9]{40}$/.test(commit.trim())
-    ? commit.trim()
-    : null;
-  const normalizedBuild = Number.isSafeInteger(Number(build)) && Number(build) > 0
-    ? Number(build)
-    : null;
-
   const manifest = {
     schema: 1,
     channel: ch,
@@ -176,6 +219,7 @@ export function publishRelease({
     ...(normalizedBuild ? { build: normalizedBuild } : {}),
     web,
     core,
+    ...(nodeSpec ? { node: nodeSpec } : {}),
     desktop,
     native,
     packages,
@@ -196,6 +240,7 @@ export function publishRelease({
     build: normalizedBuild,
     version,
     coreVersion,
+    nodeVersion,
     desktop,
     packages: packages.length,
     native: Object.keys(native).length,
@@ -232,6 +277,7 @@ export function promoteChannel({ keyPath, root, from = "beta", to = "stable" }) 
   const src = raw.manifest;
   verifyBlobOnDisk(dir, src.web, "web");
   if (src.core) verifyBlobOnDisk(dir, src.core, "core");
+  if (src.node) verifyBlobOnDisk(dir, src.node, "node");
   for (const [name, spec] of Object.entries(src.native || {})) {
     verifyBlobOnDisk(dir, spec, `native:${name}`);
   }
@@ -263,6 +309,7 @@ export function promoteChannel({ keyPath, root, from = "beta", to = "stable" }) 
     build: manifest.build || null,
     version: manifest.web?.version || null,
     coreVersion: manifest.core?.version || null,
+    nodeVersion: manifest.node?.version || null,
     desktop: manifest.desktop || null,
   };
 }

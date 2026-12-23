@@ -1,15 +1,14 @@
 # Amadeus Hub
 
-Hub раздаёт подписанные Ed25519 релизы веба, серверного кода Core (`api/` + `relay/`), нативных клиентов, каталога плагинов и установщика Core по двум каналам:
+Единый сервер подписанных Ed25519 бандлов Amadeus (`core` + `node` + `web` + `client` + `catalog` + установщик).
 
-- **`stable`** (по умолчанию): `/v1/index.json` и `/core/install.sh` — стабильный канал для всех серверов.
-- **`beta`**: `/v1/beta/index.json` и `/core/beta/install.sh` — автоматический канал с каждого зелёного CI `core-docker.yml` в `main`.
+Все новые сборки публикуются в канал **`beta`** (`/v1/beta/index.json`). Когда текущее состояние всего бандла проверено, оно одной командой объявляется **`stable`** (`/v1/index.json`).
 
 Неизменяемые артефакты `/v1/<sha256>` и публичный ключ `/v1/public.pem` общие для обоих каналов.
 
 ## Автопубликация `beta` из зелёного CI
 
-На хосте Hub закрытый ключ хранится локально вне контейнера и каталога публикаций (например `/opt/amadeus-hub/keys/release.pem`). Скрипт `sync-beta.mjs` проверяет `amadeus-core-releases/image.txt` (обновляется только после успешного `core-docker.yml`), сверяет контрольную сумму CLI-скрипта, пакует `web` + `core` + `catalog` (сохраняя существующие нативные сборки или обновляя присутствующие в `DIST`) и атомарно публикует `/v1/beta/index.json`:
+На хосте Hub закрытый ключ хранится локально вне контейнера (`/opt/amadeus-hub/keys/release.pem`). Скрипт `sync-beta.mjs` проверяет `amadeus-core-releases/image.txt`, сверяет контрольную сумму CLI, пакует единый бандл (`core` + `node` + `web` + `native` + `catalog` + `install.sh`) и подписывает `/v1/beta/index.json`:
 
 ```sh
 node services/amadeus-hub/sync-beta.mjs \
@@ -18,11 +17,7 @@ node services/amadeus-hub/sync-beta.mjs \
   --dist /opt/kurisu-connect/dist
 ```
 
-Запускайте его по systemd-таймеру раз в 2 минуты от владельца ключа. Если коммит и номер сборки уже опубликованы в `beta`, скрипт завершается сразу без записи на диск.
-
-## Продвижение `beta` → `stable`
-
-После проверки `beta` на тестовом/основном Core стабильный канал обновляется одной командой (проверяются подпись `beta` и SHA-256 всех блобов, атомарно обновляются `/v1/index.json` и `/core/install.sh`):
+## Объявление текущего `beta`-бандла как `stable`
 
 ```sh
 node services/amadeus-hub/publish.mjs --promote \
@@ -30,21 +25,9 @@ node services/amadeus-hub/publish.mjs --promote \
   --root /opt/amadeus-hub/releases
 ```
 
-## Прямая публикация
+Проверяются подпись `beta` и SHA-256 всех блобов (`core`, `node`, `web`, `native`, `packages`), после чего весь снимок атомарно публикуется в `/v1/index.json` и `/core/install.sh`.
 
-```sh
-node services/amadeus-hub/publish.mjs \
-  --key "$KEY" --root "$RELEASES" \
-  --api services/amadeus-chat-api \
-  --dist "$DIST" \
-  --catalog services/amadeus-hub/catalog.json \
-  --installer services/amadeus-core/install.sh \
-  --channel stable
-```
-
-Если `--dist` не указан или содержит только часть платформ, `publish.mjs` сохраняет ранее опубликованные нативные артефакты из текущего индекса.
-
-## Запуск контейнера Hub
+## Контейнер Hub
 
 ```sh
 podman build -t amadeus-hub services/amadeus-hub
