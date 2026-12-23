@@ -12,5 +12,28 @@
         "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-android-12/Amadeus-Android.apk"
       }
     }
+  },
+  "desktop": {
+    "version": "3.11.8",
+    "commit": "76a05b502daae78adbdce4583716f3544394d153",
+    "build": 64,
+    "tag": "amadeus-desktop-64",
+    "files": {
+      "KurisuConnect.exe": {
+        "sha256": "da2b872d15b5d96e50af6cfb3241f19ab0abf9a9235a7c492b6b562acfd436ac",
+        "size": 13949440,
+        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-desktop-64/KurisuConnect.exe"
+      },
+      "Amadeus-macOS-arm64.dmg": {
+        "sha256": "af7520245005d9b96a387a53097d4b176c3350f3859268ebd1ffd658bd7b6bbc",
+        "size": 4969958,
+        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-desktop-64/Amadeus-macOS-arm64.dmg"
+      },
+      "Amadeus-macOS-x86_64.dmg": {
+        "sha256": "066d3ea761bf0b7604790a361bc909dfa704ea6b87275a2435f1cc069fb559cb",
+        "size": 5505149,
+        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-desktop-64/Amadeus-macOS-x86_64.dmg"
+      }
+    }
   }
 }
