@@ -4730,7 +4730,7 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     assert.ok(meScroll && meScroll.y > box.dividers[1]);
     const chartButtons = overlay.items.filter((it) => it.type === "button" && it.y === box.dividers[0]);
     assert.deepEqual(chartButtons.map((b) => b.id), ["lm-eng-toggle"]);
-    assert.equal(chartButtons[0].text, "[движок: codex]");
+    assert.equal(chartButtons[0].text, "[график: codex]");
     assert.equal(overlay.items.some((it) => it.id === "lm-ch-chart-legend"), false, "legend next to toggle must be hidden");
     const svgSrc = chartScroll.items.find((it) => it.id === "ch-svg")?.src || "";
     const decodedSvg = decodeURIComponent(svgSrc.slice("data:image/svg+xml;charset=utf-8,".length));
@@ -4757,7 +4757,7 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     chartButtons[0].onActivate();
     const afterToggle = buildModalOverlay({ state, getNative: () => null, draw() {}, loadLimits() {} });
     const agyToggleBtn = afterToggle.items.find((it) => it.id === "lm-eng-toggle");
-    assert.equal(agyToggleBtn?.text, "[движок: agy]");
+    assert.equal(agyToggleBtn?.text, "[график: agy]");
     const afterSvg = decodeURIComponent(
       afterToggle.items.find((it) => it.id === "lm-chart-scroll").items.find((it) => it.id === "ch-svg").src.slice("data:image/svg+xml;charset=utf-8,".length)
     );

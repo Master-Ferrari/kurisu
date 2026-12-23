@@ -606,7 +606,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
     let cx = 2;
     if (allChartEngines.length > 1) {
       const activeEng = m.chartEngine || allChartEngines[0];
-      const fullText = `[движок: ${activeEng}]`;
+      const fullText = `[график: ${activeEng}]`;
       const shortText = `[${poolDisplayLabel(activeEng, true)}]`;
       const text = textWidth(fullText) + 4 <= w ? fullText : shortText;
       const btnW = textWidth(text);
