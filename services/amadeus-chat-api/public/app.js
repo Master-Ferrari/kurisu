@@ -122,7 +122,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.92';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.93';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -131,7 +131,7 @@ import {
   makeClientMessageId,
 } from './sdk/amadeus-client.js';
 import { createClientsStore } from './modules/clients-store.js?v=1.0.2';
-import { loadNodeLimits } from './modules/limits.js?v=1.0.7';
+import { loadNodeLimits } from './modules/limits.js?v=1.0.8';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=media1';

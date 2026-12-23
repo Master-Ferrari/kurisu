@@ -524,14 +524,14 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
   const allChartEngines = !restricted && !isGroqNode && !lim.discovering && node?.online !== false
     ? ['codex', 'agy'].filter(e => (e === 'codex' ? codexEnabled : agyEnabled))
     : [];
-  if (!m.chartEngines || m._chartEnginesNodeId !== activeNodeId) {
+  if (m._chartEnginesNodeId !== activeNodeId || !allChartEngines.includes(m.chartEngine)) {
     m._chartEnginesNodeId = activeNodeId;
-    m.chartEngines = {};
+    const activeSessEngine = state.sessions?.find(s => s.key === state.activeKey)?.engine;
+    m.chartEngine = allChartEngines.includes(activeSessEngine)
+      ? activeSessEngine
+      : (allChartEngines[0] || '');
   }
-  for (const e of allChartEngines) {
-    if (m.chartEngines[e] === undefined) m.chartEngines[e] = true;
-  }
-  const activeChartEngines = allChartEngines.filter(e => m.chartEngines[e] !== false);
+  const activeChartEngines = m.chartEngine ? [m.chartEngine] : [];
 
   const maxH = Math.max(12, state.rows - 4);
   const plotRows = maxH >= 24 ? 5 : maxH >= 19 ? 4 : maxH >= 16 ? 3 : 0;
@@ -587,30 +587,30 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
   if (hasChart) {
     let cx = 2;
     if (allChartEngines.length > 1) {
-      const tightEng = w < 48;
-      for (const eng of allChartEngines) {
-        const on = m.chartEngines[eng] !== false;
-        const lbl = poolDisplayLabel(eng, tightEng);
-        const text = (on ? '[● ' : '[○ ') + lbl + ']';
-        const btnW = textWidth(text);
-        if (cx + btnW <= w - 2) {
-          chartItems.push({
-            id: 'lm-eng-' + eng,
-            type: 'button',
-            x: cx,
-            y: chartTopDivY,
-            width: btnW,
-            text,
-            color: on ? PALETTE.positive : PALETTE.muted,
-            bg: PALETTE.background,
-            label: 'график ' + lbl + (on ? ' · вкл' : ' · выкл'),
-            onActivate: () => {
-              m.chartEngines = { ...(m.chartEngines || {}), [eng]: !on };
-              draw();
-            },
-          });
-          cx += btnW + 1;
-        }
+      const activeEng = m.chartEngine || allChartEngines[0];
+      const fullText = `[движок: ${activeEng}]`;
+      const shortText = `[${poolDisplayLabel(activeEng, true)}]`;
+      const text = textWidth(fullText) + 4 <= w ? fullText : shortText;
+      const btnW = textWidth(text);
+      if (cx + btnW <= w - 2) {
+        chartItems.push({
+          id: 'lm-eng-toggle',
+          type: 'button',
+          x: cx,
+          y: chartTopDivY,
+          width: btnW,
+          text,
+          color: PALETTE.muted,
+          bg: PALETTE.background,
+          label: 'переключить движок графика',
+          onActivate: () => {
+            const idx = allChartEngines.indexOf(activeEng);
+            m.chartEngine = allChartEngines[(idx + 1) % allChartEngines.length];
+            m._lastChartScrollKey = '';
+            draw();
+          },
+        });
+        cx += btnW + 1;
       }
     } else {
       const lbl = 'график';
@@ -639,7 +639,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
       w,
       plotRows,
       engines: activeChartEngines,
-      allEngines: allChartEngines,
+      allEngines: activeChartEngines,
       history: d?.history || null,
       legendRight: w - 2,
       legendMinX,
@@ -652,7 +652,7 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
       palette: PALETTE,
       cellMetrics: metrics,
       emptyMessage: srcState.history === 'loading' ? 'загрузка графика…' : null,
-      scrollKeyPrefix: activeNodeId || '',
+      scrollKeyPrefix: `${activeNodeId || ''}:${m.chartEngine || ''}`,
       onScrollKey: (key) => {
         m._desiredChartScrollKey = key;
       },

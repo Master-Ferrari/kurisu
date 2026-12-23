@@ -4715,37 +4715,40 @@ test("limits modal renders unified 4-column table with burn rate", async (t) => 
     assert.equal(chartScroll.y + chartScroll.height - 1, box.dividers[1]);
     assert.ok(meScroll && meScroll.y > box.dividers[1]);
     const chartButtons = overlay.items.filter((it) => it.type === "button" && it.y === box.dividers[0]);
-    assert.deepEqual(chartButtons.map((b) => b.id), ["lm-eng-codex", "lm-eng-agy"]);
+    assert.deepEqual(chartButtons.map((b) => b.id), ["lm-eng-toggle"]);
+    assert.equal(chartButtons[0].text, "[движок: codex]");
     const svgSrc = chartScroll.items.find((it) => it.id === "ch-svg")?.src || "";
     const decodedSvg = decodeURIComponent(svgSrc.slice("data:image/svg+xml;charset=utf-8,".length));
     assert.ok(!decodedSvg.includes("agy_claude") && !decodedSvg.includes("opus"));
     const remLabels = [...decodedSvg.matchAll(/<text[^>]*data-kind="remaining-label"[^>]*>([^<]+)<\/text>/g)].map((m) => m[1]);
-    assert.ok(remLabels.some((t) => t.includes("общий·cdx 58%")), `missing codex remaining label: ${remLabels}`);
-    assert.ok(remLabels.some((t) => t.includes("общий·agy 89%")), `missing agy remaining label: ${remLabels}`);
+    assert.deepEqual(remLabels, ["общий 58%"]);
     const userLines = [...decodedSvg.matchAll(/<polyline[^>]*data-kind="user-line"[^>]*>/g)];
     assert.equal(userLines.length, 2, "expected self + anonymous other curve without opus");
     assert.ok(userLines.some((m) => m[0].includes('data-series="self"')));
     assert.ok(userLines.some((m) => m[0].includes('data-series="u1"')));
     const userLabels = [...decodedSvg.matchAll(/<text[^>]*data-kind="user-label"[^>]*>([^<]+)<\/text>/g)].map((m) => m[1]);
     assert.equal(userLabels.length, 1, "only self curve should be labeled");
-    assert.match(userLabels[0], /^я·cdx 22%$/);
+    assert.match(userLabels[0], /^я 22%$/);
     assert.ok(!decodedSvg.includes(">u1"));
     const resetLines = [...decodedSvg.matchAll(/<line[^>]*data-kind="reset-line"[^>]*>/g)];
-    assert.equal(resetLines.length, 2, "expected reset lines for codex & agy");
+    assert.equal(resetLines.length, 1, "expected reset line for selected engine");
     const resetLabels = [...decodedSvg.matchAll(/<text[^>]*data-kind="reset-label"[^>]*>([^<]+)<\/text>/g)].map((m) => m[1]);
-    assert.equal(resetLabels.length, 2);
-    // Toggling AGY off leaves only Codex curves & labels
-    chartButtons[1].onActivate();
+    assert.equal(resetLabels.length, 1);
+    assert.match(resetLabels[0], /^сброс /);
+    // Toggling engine switches cleanly to AGY
+    chartButtons[0].onActivate();
     const afterToggle = buildModalOverlay({ state, getNative: () => null, draw() {}, loadLimits() {} });
+    const agyToggleBtn = afterToggle.items.find((it) => it.id === "lm-eng-toggle");
+    assert.equal(agyToggleBtn?.text, "[движок: agy]");
     const afterSvg = decodeURIComponent(
       afterToggle.items.find((it) => it.id === "lm-chart-scroll").items.find((it) => it.id === "ch-svg").src.slice("data:image/svg+xml;charset=utf-8,".length)
     );
     assert.equal([...afterSvg.matchAll(/<line[^>]*data-kind="reset-line"[^>]*>/g)].length, 1);
-    assert.ok(afterSvg.includes(">общий 58%<"));
-    assert.ok(afterSvg.includes(">я 22%<"));
+    assert.ok(afterSvg.includes(">общий 89%<"));
     assert.ok(afterSvg.includes(">сброс "));
-    // Re-enable AGY for subsequent assertions
-    afterToggle.items.find((it) => it.id === "lm-eng-agy").onActivate();
+    assert.ok(!afterSvg.includes("общий 58%"));
+    // Toggle back to Codex
+    agyToggleBtn.onActivate();
     const allItems = [...scroll.items, ...meScroll.items];
     const rowText = (id) => {
       const it = allItems.find((x) => x.id === id);
