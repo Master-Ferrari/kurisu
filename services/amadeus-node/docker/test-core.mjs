@@ -63,6 +63,8 @@ try {
     assert.equal(status().version, n === 102 ? 101 : n);
   }
   fs.writeFileSync(dir + "/ready", "1");
+  for (let i = 0; i < 150 && !fs.existsSync(dir + "/crashed"); i++) await delay(200);
+  await delay(500);
   for (let i = 0; i < 300 && !registry.lookup(owner, "nd2").online; i++) await delay(200);
   assert.equal(status().version, 103);
   console.log("engine crash recovery passed");

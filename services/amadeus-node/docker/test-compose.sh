@@ -166,6 +166,7 @@ docker compose exec -T -u node node node -e '
   }
   throw Error("engine process not found");
 ' || test "$?" = 137
+touch "$AMADEUS_PKI/crashed"
 wait "$core"
 test "$(docker inspect -f '{{.RestartCount}}' "$engine")" -gt "$before"
 core=
