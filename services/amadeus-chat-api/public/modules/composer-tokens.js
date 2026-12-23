@@ -8,6 +8,7 @@ import {
   matchBareLink,
   normalizeMarkdownLinkUrl,
   stripOuterLinkParens,
+  webRefLabel,
 } from './markdown.js?v=3.0.12';
 import { formatQuoteButtonText, parseQuoteLabel } from './message-quotes.js';
 
@@ -18,14 +19,17 @@ const SPACE_CHAR_RE = /[ \t]/;
 function buildComposerToken({ raw, url, label, start, end, isImage = false }) {
   const chatLabel = isImage ? null : chatRefLabel(url);
   const quoteText = chatLabel !== null ? parseQuoteLabel(label) : null;
+  const isWeb = /^https?:\/\//i.test(url);
   const bareFileLabel = !isImage && chatLabel === null && label === url ? fileRefLabel(url) : null;
+  const strippedLabel = stripOuterLinkParens(label);
+  const webLabel = !isImage && isWeb && /^(?:https?:\/\/|www\.)/i.test(strippedLabel) ? webRefLabel(strippedLabel) : null;
   const cleanLabel = isImage
-    ? stripOuterLinkParens(label) || fileRefLabel(url) || 'изображение'
+    ? strippedLabel || fileRefLabel(url) || 'изображение'
     : quoteText
       ? `«${quoteText}»`
       : chatLabel !== null
         ? chatLabel
-        : bareFileLabel || stripOuterLinkParens(label) || String(url || '').trim();
+        : bareFileLabel || webLabel || strippedLabel || String(url || '').trim();
   const display = quoteText
     ? formatQuoteButtonText(quoteText)
     : chatLabel ?? formatLinkButtonText(cleanLabel);
@@ -769,10 +773,6 @@ export function createRichComposerController(
     span.dataset.fmHref = seg.href;
     span.dataset.fmLabel = seg.label;
     span.textContent = seg.display;
-    const tip = seg.tokenType === 'quote'
-      ? `${seg.label} · ctrl+клик: перейти`
-      : `${seg.href} · ctrl+клик: открыть`;
-    span.title = tip;
     return span;
   };
 

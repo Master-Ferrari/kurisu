@@ -27,7 +27,7 @@ test('parseComposerSegments renders quotes, chat refs, files, markdown links and
   });
 
   const raw =
-    'смотри [«важная фраза»](amadeus://chat/abc/12) и amadeus://chat/abc/5 и file:///repo/uploads/photo.png и [доки](https://example.com/docs) и https://amadeus.dev/test';
+    'смотри [«важная фраза»](amadeus://chat/abc/12) и amadeus://chat/abc/5 и file:///repo/uploads/photo.png и [доки](https://example.com/docs) и https://www.amadeus.dev/test';
   const segs = parseComposerSegments(raw);
   const tokens = segs.filter((s) => s.kind === 'token');
 
@@ -39,7 +39,7 @@ test('parseComposerSegments renders quotes, chat refs, files, markdown links and
       ['chat', '(курису #5)', 'muted'],
       ['file', '(photo.png)', 'link'],
       ['link', '(доки)', 'link'],
-      ['link', '(https://amadeus.dev/test)', 'link'],
+      ['link', '(amadeus.dev/test)', 'link'],
     ]
   );
 
@@ -47,7 +47,7 @@ test('parseComposerSegments renders quotes, chat refs, files, markdown links and
   assert.equal(segs.map((s) => s.raw).join(''), raw);
   assert.equal(
     composerDisplayText(raw),
-    'смотри («важная фраза») и (курису #5) и (photo.png) и (доки) и (https://amadeus.dev/test)'
+    'смотри («важная фраза») и (курису #5) и (photo.png) и (доки) и (amadeus.dev/test)'
   );
 });
 
@@ -68,7 +68,7 @@ test('parseComposerSegments respects code fences, plain inline code, and backtic
   assert.deepEqual(
     tokens.map((t) => [t.tokenType, t.display, t.raw]),
     [
-      ['link', '(https://a.test)', 'https://a.test'],
+      ['link', '(a.test)', 'https://a.test'],
       ['chat', '(чат #3)', '`amadeus://chat/x/3`'],
       ['file', '(app.js)', '`file:///repo/app.js`'],
     ]
@@ -90,7 +90,7 @@ test('parseComposerSegments keeps bare link as plain text while typingCaret touc
   const segsDone = parseComposerSegments(withSpace, { typingCaret: withSpace.length });
   const tokens = segsDone.filter((s) => s.kind === 'token');
   assert.equal(tokens.length, 1);
-  assert.equal(tokens[0].display, '(https://example.com)');
+  assert.equal(tokens[0].display, '(example.com)');
 
   // Closed markdown link [label](url) becomes a button immediately even when caret is right at its end
   const md = 'тут [сайт](https://example.com)';
@@ -190,6 +190,24 @@ test('RichUndoHistory coalesces plain typing and steps cleanly across undo/redo'
   const r2 = hist.redo();
   assert.equal(r2.raw, 'ab https://x.test');
   assert.equal(hist.redo(), null);
+});
+
+test('quote buttons stay compact and http/https link buttons strip protocol and www.', (t) => {
+  t.after(() => setMarkdownUiHandlers({}));
+  setMarkdownUiHandlers({ getChatTitle: () => 'чат' });
+
+  const longQuote = '[«очень длинный фрагмент текста из сообщения который должен аккуратно сократиться в кнопке»](amadeus://chat/abc/9)';
+  const segs = parseComposerSegments(
+    `${longQuote} https://www.youtube.com/watch?v=1 http://www.example.com/ [https://www.site.org/doc](https://www.site.org/doc)`
+  );
+  const tokens = segs.filter((s) => s.kind === 'token');
+  assert.equal(tokens.length, 4);
+  assert.equal(tokens[0].display.startsWith('(«'), true);
+  assert.equal(tokens[0].display.endsWith('…»)'), true);
+  assert.equal(tokens[0].display.length <= 28, true);
+  assert.equal(tokens[1].display, '(youtube.com/watch?v=1)');
+  assert.equal(tokens[2].display, '(example.com)');
+  assert.equal(tokens[3].display, '(site.org/doc)');
 });
 
 test('composer-lines helpers integrate with rich composer insertRichText and setRangeText', () => {

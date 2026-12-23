@@ -4157,7 +4157,7 @@ export class FrameMono {
       } else {
         b.append(prefEl, lblEl);
       }
-      if (textWidth(buttonText(option.text, false, true)) > listW - 2) b.title = option.text;
+      // Native HTML tooltips are intentionally omitted across FrameMono UI.
       b.setAttribute('aria-label', option.text);
       b.setAttribute('role', 'menuitem');
       b.disabled = !!option.disabled;

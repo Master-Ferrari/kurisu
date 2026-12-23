@@ -2,7 +2,7 @@ import { fitText, textWidth } from '../framemono/grid.js';
 
 export const QUOTE_HIGHLIGHT_MS = 1500;
 export const QUOTE_MAX_SNIPPET_CHARS = 400;
-export const QUOTE_BUTTON_MAX_LABEL_WIDTH = 54;
+export const QUOTE_BUTTON_MAX_LABEL_WIDTH = 24;
 
 export function unescapeQuoteLabel(raw = '') {
   return String(raw || '').replace(/\\([\[\]\\])/g, '$1');

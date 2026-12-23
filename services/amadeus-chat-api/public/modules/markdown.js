@@ -411,6 +411,15 @@ export function stripOuterLinkParens(rawLabel) {
   return clean;
 }
 
+export function webRefLabel(rawLabel) {
+  let s = String(rawLabel ?? '').trim();
+  if (!s) return '';
+  s = s.replace(/^https?:\/\//i, '');
+  s = s.replace(/^www\./i, '');
+  if (/^[^/?#]+\/$/.test(s)) s = s.slice(0, -1);
+  return s || String(rawLabel ?? '').trim();
+}
+
 export function formatLinkButtonText(rawLabel) {
   const clean = String(rawLabel ?? '').trim();
   const inner = stripOuterLinkParens(clean);
@@ -456,11 +465,13 @@ export function parseInlineMarkdown(raw, baseStyle = {}, linksOut = null) {
     const quoteText = chatLabel !== null ? parseQuoteLabel(label) : null;
     const isWeb = /^https?:\/\//i.test(url);
     const bareFileLabel = chatLabel === null && label === url ? fileRefLabel(url) : null;
+    const strippedLabel = stripOuterLinkParens(label);
+    const webLabel = isWeb && /^(?:https?:\/\/|www\.)/i.test(strippedLabel) ? webRefLabel(strippedLabel) : null;
     const rawLabel = quoteText
       ? `«${quoteText}»`
       : chatLabel !== null
         ? chatLabel
-        : bareFileLabel || stripOuterLinkParens(label) || String(url || '').trim();
+        : bareFileLabel || webLabel || strippedLabel || String(url || '').trim();
     const text = quoteText
       ? formatQuoteButtonText(quoteText)
       : chatLabel ?? formatLinkButtonText(rawLabel);

@@ -89,7 +89,7 @@ test('inline links always render in (parentheses) without underline and add (↗
     const hrefRuns = runs.filter((r) => r.href);
     assert.deepEqual(
       hrefRuns.map((r) => r.text),
-      ['(Unscriptum)', '(Already)', '(foo (bar))', '(notes.md)', '(https://bare.example)']
+      ['(Unscriptum)', '(Already)', '(foo (bar))', '(notes.md)', '(bare.example)']
     );
     for (const r of hrefRuns) {
       assert.equal(r.underline, false);
@@ -98,7 +98,7 @@ test('inline links always render in (parentheses) without underline and add (↗
     }
     assert.deepEqual(
       linksOut.map((l) => l.label),
-      ['Unscriptum', 'Already', 'foo (bar)', 'notes.md', 'https://bare.example']
+      ['Unscriptum', 'Already', 'foo (bar)', 'notes.md', 'bare.example']
     );
 
     // 2. With active browser plugin opener
@@ -361,12 +361,12 @@ test('parses short http://, localhost, IPv4/IPv6, www, app URIs and attachment f
     );
     const links = runs.filter((r) => r.href).map((r) => [r.text, r.href]);
     assert.deepEqual(links, [
-      ['(http://a.b)', 'http://a.b'],
-      ['(http://localhost:3000)', 'http://localhost:3000'],
+      ['(a.b)', 'http://a.b'],
+      ['(localhost:3000)', 'http://localhost:3000'],
       ['(localhost:5173/app)', 'http://localhost:5173/app'],
       ['(127.0.0.1:8080/api)', 'http://127.0.0.1:8080/api'],
       ['([::1]:8000/v1)', 'http://[::1]:8000/v1'],
-      ['(www.example.com/docs)', 'https://www.example.com/docs'],
+      ['(example.com/docs)', 'https://www.example.com/docs'],
       ['(steam://run/570)', 'steam://run/570'],
       ['(tg://resolve?domain=durov)', 'tg://resolve?domain=durov'],
       ['(vscode://file/c:/repo/app.js:10)', 'vscode://file/c:/repo/app.js:10'],
@@ -497,7 +497,8 @@ test('message text quotes format cleanly for agent, parse as inline buttons, and
   const hrefRuns = runs.filter((r) => r.href);
   assert.equal(hrefRuns.length, 3);
   assert.equal(hrefRuns[0].href, 'amadeus://chat/1369d88dd8f54be7/4');
-  assert.equal(hrefRuns[0].text, '(«выделенный текст с arr[0] и "кавычками"»)');
+  assert.equal(hrefRuns[0].text, quotes.formatQuoteButtonText('выделенный текст с arr[0] и "кавычками"'));
+  assert.ok(textWidth(hrefRuns[0].text) <= quotes.QUOTE_BUTTON_MAX_LABEL_WIDTH + 4);
   assert.equal(hrefRuns[0].linkLabel, '«выделенный текст с arr[0] и "кавычками"»');
   assert.equal(hrefRuns[1].href, 'amadeus://self/notes/2');
   assert.equal(hrefRuns[1].text, '(«заметка»)');
