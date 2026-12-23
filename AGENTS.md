@@ -27,12 +27,16 @@
 
 Этот журнал читается встроенным MCP `clients` (`read_client_changelog`), чтобы агенты могли точно и без потерь дообновлять альтернативные веб-клиенты.
 
-## Всегда увеличивать версию Amadeus Desktop при правках
-При любых правках в `apps/amadeus-desktop/` **обязательно** увеличивать semver-версию десктопного клиента (иначе у пользователей не появится кнопка `(обновить)` в заголовке окна):
+## Всегда увеличивать версию Amadeus при правках (единый релиз через Hub)
+Все компоненты (`core`, `node`, `web`, `desktop`, `android`, `ios`) доставляются единым подписанным бандлом через Hub (`beta` — автоматически после зелёного CI в `main`, `stable` — ручным `--promote`). Чтобы обновление подхватилось автоматически, поднимай версию изменённого компонента в том же коммите:
 
-1. Перед пушем правок в `apps/amadeus-desktop/` поднять версию в обоих файлах:
+1. **Веб / SDK / `/app/api/*`**: `WEB_VERSION` (и `OFFICIAL_CLIENT_VERSION`) в `services/amadeus-chat-api/public/sdk/version.js` + запись в `services/amadeus-chat-api/CLIENT_CHANGELOG.md`.
+2. **Сервер Core / Relay** (`services/amadeus-chat-api/`, `services/kurisu-relay/`): `CORE_VERSION` в `services/amadeus-chat-api/core-version.mjs`.
+3. **Docker-нода** (`services/amadeus-node/`, движки и песочница): `NODE_VERSION` в `services/amadeus-node/node-version.mjs`.
+4. **Amadeus Desktop** (`apps/amadeus-desktop/`): обязательно увеличить `X.Y.Z` в обоих файлах (иначе в шапке не появится кнопка `(обновить)`):
    - `apps/amadeus-desktop/app.go` (`const appVersion = "X.Y.Z"`)
    - `apps/amadeus-desktop/wails.json` (`"productVersion": "X.Y.Z"`)
-2. Запушить в `main` и дождаться зелёной сборки `.github/workflows/build-amadeus.yml`.
-3. Выложить собранные артефакты (`KurisuConnect.exe`, `Amadeus-macOS-arm64.dmg`, `Amadeus-macOS-x86_64.dmg`) на `minebot` в `/opt/kurisu-connect/dist/`.
-4. Обновить `DESKTOP_LATEST_VERSION` до `"X.Y.Z"` в `services/amadeus-chat-api/public/modules/desktop-release.js`, горячо выложить файл на `minebot` (`/home/nv1c56f5f39540/.local/share/amadeus-chat-api/public/modules/desktop-release.js`), закоммитить и запушить.
+   - синхронно обновить `DESKTOP_LATEST_VERSION` в `services/amadeus-chat-api/public/modules/desktop-release.js` (для fallback в браузере).
+5. **Android / iOS**: `versionName` (+ `versionCode`) в `apps/amadeus-android/app/build.gradle.kts` и `MARKETING_VERSION` (+ `CURRENT_PROJECT_VERSION`) в `apps/amadeus-ios/project.yml`.
+
+После пуша в `main` дождись зелёного CI (`core-docker.yml`, а при правках клиентов — `build-amadeus.yml` / `build-android.yml` / `build-ios.yml`): `amadeus-hub-sync.timer` сам заберёт проверенные артефакты и обновит канал `beta`. Ручное копирование файлов на сервер не требуется.
