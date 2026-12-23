@@ -13,7 +13,7 @@ import {
   quotaBudgetColor,
   quotaColor,
 } from './formatters.js?v=3.0.7';
-import { buildLimitChartPlot, poolDisplayLabel } from './limit-chart.js?v=1.0.0';
+import { buildLimitChartPlot, poolDisplayLabel } from './limit-chart.js?v=1.0.1';
 import { actionButton } from './ui-actions.js';
 
 export const GROQ_NODE_ID = 'groq';
@@ -628,6 +628,11 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
       cx += lblW + 1;
     }
     const legendMinX = Math.max(4, cx + 1);
+    const rawSelfNick = String(state.me?.username || state.me?.owner || '').trim().replace(/^@+/, '');
+    const selfNick = rawSelfNick
+      ? (rawSelfNick.length > 14 ? rawSelfNick.slice(0, 13) + '…' : rawSelfNick)
+      : 'я';
+    const otherPalette = [PALETTE.muted, PALETTE.placeholder || PALETTE.dim, PALETTE.dim].filter(Boolean);
     const metrics = typeof getCellMetrics === 'function'
       ? getCellMetrics()
       : { cellWidth: 10, cellHeight: 15, fontSize: 14 };
@@ -643,12 +648,17 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
       history: d?.history || null,
       legendRight: w - 2,
       legendMinX,
+      showLegend: false,
       showRemaining: true,
       labelRemaining: true,
+      remainingLabelPrefix: 'лимит',
+      remainingColor: PALETTE.foreground,
+      selfColor: PALETTE.light || PALETTE.positive || PALETTE.green,
+      otherColors: otherPalette,
       showResetLabels: true,
       resetAtFallback: extractLiveResetAt(d),
       userSeries: Array.isArray(d?.history?.userSeries) ? d.history.userSeries : [],
-      userLabelFor: (_key, series) => (series?.self ? 'я' : null),
+      userLabelFor: (_key, series) => (series?.self ? selfNick : null),
       palette: PALETTE,
       cellMetrics: metrics,
       emptyMessage: srcState.history === 'loading' ? 'загрузка графика…' : null,

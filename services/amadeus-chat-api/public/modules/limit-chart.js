@@ -57,8 +57,13 @@ export function buildLimitChartPlot(
     history,
     legendRight,
     legendMinX = x + 20,
+    showLegend = true,
     showRemaining = true,
     labelRemaining = false,
+    remainingLabelPrefix = 'лимит',
+    remainingColor = null,
+    selfColor = null,
+    otherColors = null,
     showResetLabels = false,
     resetAtFallback = null,
     userSeries = [],
@@ -84,10 +89,10 @@ export function buildLimitChartPlot(
   );
 
   const engineColors = {
-    codex: palette.green,
-    agy: palette.light || palette.amber,
+    codex: remainingColor || palette.green,
+    agy: remainingColor || palette.light || palette.amber,
   };
-  const legendEngines = showRemaining ? activeEngines : [];
+  const legendEngines = showLegend && showRemaining ? activeEngines : [];
 
   // Colored legend in top border / divider
   const legendRuns = [];
@@ -308,9 +313,14 @@ export function buildLimitChartPlot(
   let anonColorIdx = 0;
   const colorForSeries = (key, isSelf) => {
     if (ownerColors?.has(key)) return ownerColors.get(key);
-    if (isSelf === true) return NODE_STATS_USER_COLORS[0];
+    if (isSelf === true) return selfColor || NODE_STATS_USER_COLORS[0];
     if (!fallbackColorMap.has(key)) {
-      const pool = isSelf === false ? NODE_STATS_USER_COLORS.slice(1) : NODE_STATS_USER_COLORS;
+      const pool =
+        isSelf === false && Array.isArray(otherColors) && otherColors.length
+          ? otherColors
+          : isSelf === false
+            ? NODE_STATS_USER_COLORS.slice(1)
+            : NODE_STATS_USER_COLORS;
       fallbackColorMap.set(key, pool[anonColorIdx % pool.length]);
       anonColorIdx++;
     }
@@ -447,7 +457,7 @@ export function buildLimitChartPlot(
           x: lastDrawn.x,
           y: lastDrawn.y,
           color,
-          text: `общий${engTag} ${Math.round(lastDrawn.pct)}%`,
+          text: `${remainingLabelPrefix}${engTag} ${Math.round(lastDrawn.pct)}%`,
         });
       }
     }
