@@ -14,6 +14,14 @@ export function normalizeRestartMode(raw) {
   return null;
 }
 
+export function normalizeRestartAction(raw) {
+  if (raw === undefined || raw === null || raw === "") return "recycle";
+  const s = String(raw).trim().toLowerCase();
+  if (s === "recycle" || s === "restart") return "recycle";
+  if (s === "hold" || s === "drain-stop" || s === "stop") return "hold";
+  return null;
+}
+
 function clampMs(val, fallback, min = 0, max = 30_000) {
   if (val === undefined || val === null || val === "") return fallback;
   const n = Number(val);
@@ -25,19 +33,25 @@ export function createSafeRestartController({
   chatOrchestrator,
   telegramPoller = null,
   onExecuteRestart,
+  onCancel = null,
   defaultGraceMs = 1500,
   defaultIdleDelayMs = 2000,
   defaultHardDelayMs = 150,
+  defaultHoldTimeoutMs = 60_000,
   clock = () => Date.now(),
   serverStartedAt = Date.now(),
 } = {}) {
-  let state = "idle"; // "idle" | "waiting" | "draining" | "restarting"
+  let state = "idle"; // "idle" | "waiting" | "draining" | "drained" | "restarting"
   let mode = null; // null | "normal" | "fast" | "hard"
+  let action = null; // null | "recycle" | "hold"
   let requestedAt = null;
   let reason = "";
   let scheduledExitAt = null;
+  let holdExpiresAt = null;
   let activeGraceMs = defaultGraceMs;
+  let activeHoldTimeoutMs = defaultHoldTimeoutMs;
   let exitTimer = null;
+  let holdTimer = null;
   let unsubIdle = null;
   let unsubBusy = null;
   let wasPollerRunning = false;
@@ -49,6 +63,14 @@ export function createSafeRestartController({
       exitTimer = null;
     }
     scheduledExitAt = null;
+  }
+
+  function clearHoldTimer() {
+    if (holdTimer) {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+    holdExpiresAt = null;
   }
 
   function clearListeners() {
@@ -95,18 +117,40 @@ export function createSafeRestartController({
       ok: true,
       state,
       mode,
+      action,
       draining: Boolean(chatOrchestrator.isDraining?.()),
       pid: process.pid,
       serverStartedAt,
       requestedAt,
       reason,
       scheduledExitAt,
+      holdExpiresAt,
       activeRuns,
       totalActive: activeRuns.length,
       busy: chatOrchestrator.hasBusyRuns(),
       queuedCount: chatOrchestrator.queuedTurns?.count?.() ?? 0,
       pendingQueuedCount: pendingQueued,
     };
+  }
+
+  function enterDrainedHold() {
+    clearExitTimer();
+    clearListeners();
+    state = "drained";
+    if (!chatOrchestrator.isDraining?.()) {
+      chatOrchestrator.setDraining(true);
+    }
+    stopTelegramPollerOnce();
+    clearHoldTimer();
+    const timeoutMs = clampMs(activeHoldTimeoutMs, defaultHoldTimeoutMs, 1000, 600_000);
+    holdExpiresAt = clock() + timeoutMs;
+    holdTimer = setTimeout(() => {
+      holdTimer = null;
+      if (state === "drained") {
+        cancel();
+      }
+    }, timeoutMs);
+    holdTimer.unref?.();
   }
 
   function executeNow() {
@@ -116,14 +160,20 @@ export function createSafeRestartController({
       return;
     }
     const execMode = mode || "fast";
+    const execAction = action || "recycle";
+    if (execAction === "hold") {
+      enterDrainedHold();
+      return;
+    }
     state = "restarting";
     clearListeners();
+    clearHoldTimer();
     if (!chatOrchestrator.isDraining?.()) {
       chatOrchestrator.setDraining(true);
     }
     stopTelegramPollerOnce();
     if (typeof onExecuteRestart === "function") {
-      onExecuteRestart({ mode: execMode, reason, requestedAt, abortedCount: 0 });
+      onExecuteRestart({ mode: execMode, action: execAction, reason, requestedAt, abortedCount: 0 });
     }
   }
 
@@ -135,6 +185,10 @@ export function createSafeRestartController({
     }
     clearExitTimer();
     const waitMs = Math.max(0, Math.floor(Number(delayMs) || 0));
+    if (action === "hold" && waitMs === 0) {
+      executeNow();
+      return;
+    }
     scheduledExitAt = clock() + waitMs;
     exitTimer = setTimeout(() => {
       exitTimer = null;
@@ -152,9 +206,38 @@ export function createSafeRestartController({
         error: `Неизвестный режим перезапуска "${opts?.mode}". Используй: normal, fast или hard`,
       };
     }
+    const nextAction = normalizeRestartAction(opts?.action);
+    if (!nextAction) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Неизвестное действие перезапуска "${opts?.action}". Используй: recycle или hold`,
+      };
+    }
 
     if (state === "restarting") {
       return { ...status(), alreadyScheduled: true };
+    }
+
+    if (state === "drained") {
+      if (opts?.holdTimeoutMs !== undefined) {
+        activeHoldTimeoutMs = clampMs(opts.holdTimeoutMs, defaultHoldTimeoutMs, 1000, 600_000);
+      }
+      if (nextAction === "hold") {
+        enterDrainedHold();
+        return { ...status(), alreadyScheduled: true };
+      }
+      const prevAction = action;
+      action = "recycle";
+      mode = nextMode;
+      state = "restarting";
+      clearHoldTimer();
+      clearExitTimer();
+      clearListeners();
+      if (typeof onExecuteRestart === "function") {
+        onExecuteRestart({ mode: nextMode, action: "recycle", reason, requestedAt, abortedCount: 0 });
+      }
+      return { ...status(), alreadyScheduled: false, escalated: true, previousAction: prevAction };
     }
 
     let escalated = false;
@@ -162,31 +245,38 @@ export function createSafeRestartController({
     if (state !== "idle") {
       const currentRank = MODE_RANK[mode] || 0;
       const nextRank = MODE_RANK[nextMode] || 0;
-      if (nextRank <= currentRank) {
+      const upgradingAction = action === "recycle" && nextAction === "hold";
+      if (nextRank <= currentRank && !upgradingAction) {
         return { ...status(), alreadyScheduled: true };
       }
-      escalated = true;
+      escalated = nextRank > currentRank || upgradingAction;
       previousMode = mode;
     }
 
     if (!requestedAt) {
       requestedAt = clock();
     }
+    action = nextAction;
     const nextReason = String(opts?.reason || "").trim().slice(0, 200);
     if (nextReason || !escalated) {
       reason = nextReason;
     }
+    const fallbackGrace = nextAction === "hold" ? Math.min(defaultGraceMs, 300) : defaultGraceMs;
+    const fallbackIdle = nextAction === "hold" ? 0 : defaultIdleDelayMs;
     if (opts?.graceMs !== undefined || !escalated) {
-      activeGraceMs = clampMs(opts?.graceMs, defaultGraceMs);
+      activeGraceMs = clampMs(opts?.graceMs, fallbackGrace);
     }
-    const idleDelayMs = clampMs(opts?.idleDelayMs ?? opts?.delayMs, defaultIdleDelayMs);
+    if (opts?.holdTimeoutMs !== undefined || !escalated) {
+      activeHoldTimeoutMs = clampMs(opts?.holdTimeoutMs, defaultHoldTimeoutMs, 1000, 600_000);
+    }
+    const idleDelayMs = clampMs(opts?.idleDelayMs ?? opts?.delayMs, fallbackIdle);
     const hardDelayMs = clampMs(opts?.hardDelayMs ?? opts?.delayMs ?? opts?.idleDelayMs, defaultHardDelayMs, 0, 5_000);
 
     if (nextMode === "hard") {
       clearExitTimer();
+      clearHoldTimer();
       clearListeners();
       mode = "hard";
-      state = "restarting";
       if (!chatOrchestrator.isDraining?.()) {
         chatOrchestrator.setDraining(true);
       }
@@ -194,11 +284,21 @@ export function createSafeRestartController({
       const abortedCount = typeof chatOrchestrator.abortAllRuns === "function"
         ? chatOrchestrator.abortAllRuns()
         : 0;
+      if (nextAction === "hold") {
+        enterDrainedHold();
+        return {
+          ...status(),
+          alreadyScheduled: false,
+          abortedCount,
+          ...(escalated ? { escalated: true, previousMode } : {}),
+        };
+      }
+      state = "restarting";
       scheduledExitAt = clock() + hardDelayMs;
       exitTimer = setTimeout(() => {
         exitTimer = null;
         if (typeof onExecuteRestart === "function") {
-          onExecuteRestart({ mode: "hard", reason, requestedAt, abortedCount });
+          onExecuteRestart({ mode: "hard", action: "recycle", reason, requestedAt, abortedCount });
         }
       }, hardDelayMs);
       exitTimer.unref?.();
@@ -212,6 +312,7 @@ export function createSafeRestartController({
 
     if (nextMode === "fast") {
       clearExitTimer();
+      clearHoldTimer();
       clearListeners();
       mode = "fast";
       state = "draining";
@@ -234,6 +335,7 @@ export function createSafeRestartController({
 
     // nextMode === "normal": wait passively without draining or blocking new requests
     clearExitTimer();
+    clearHoldTimer();
     clearListeners();
     mode = "normal";
     state = "waiting";
@@ -265,11 +367,14 @@ export function createSafeRestartController({
         error: "Перезапуск уже выполняется и не может быть отменён",
       };
     }
-    const wasDraining = state === "draining";
+    const prev = { state, mode, action, reason };
+    const wasDraining = state === "draining" || state === "drained";
     clearExitTimer();
+    clearHoldTimer();
     clearListeners();
     state = "idle";
     mode = null;
+    action = null;
     requestedAt = null;
     reason = "";
     if (wasDraining) {
@@ -282,24 +387,36 @@ export function createSafeRestartController({
     }
     wasPollerRunning = false;
     pollerStopped = false;
+    if (typeof onCancel === "function") {
+      try { onCancel(prev); } catch {}
+    }
     return { ...status(), cancelled: true };
   }
 
   function dispose() {
     clearExitTimer();
+    clearHoldTimer();
     clearListeners();
   }
 
   return { status, request, cancel, dispose };
 }
 
+function resolveDefaultKeyPath() {
+  if (process.env.AMADEUS_CHAT_KEY_PATH) return process.env.AMADEUS_CHAT_KEY_PATH;
+  if (fs.existsSync("/data/chat_api_key")) return "/data/chat_api_key";
+  return "/home/nv1c56f5f39540/.config/amadeus-chat-api.key";
+}
+
 async function runCli(argv) {
   const args = argv.slice(2);
-  let action = "request";
+  let cliOp = "request";
   let restartMode = null;
+  let restartAction = "recycle";
   let reason = "";
   let graceMs;
   let delayMs;
+  let holdTimeoutMs;
   let wait = false;
 
   const setRestartMode = (next) => {
@@ -311,9 +428,10 @@ async function runCli(argv) {
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === "--status" || a === "-s") action = "status";
-    else if (a === "--cancel" || a === "-c") action = "cancel";
+    if (a === "--status" || a === "-s") cliOp = "status";
+    else if (a === "--cancel" || a === "-c") cliOp = "cancel";
     else if (a === "--wait" || a === "-w") wait = true;
+    else if (a === "--hold") restartAction = "hold";
     else if (a === "--normal") setRestartMode("normal");
     else if (a === "--fast" || a === "--drain") setRestartMode("fast");
     else if (a === "--hard" || a === "--force") setRestartMode("hard");
@@ -325,21 +443,24 @@ async function runCli(argv) {
     } else if (a === "--reason" && i + 1 < args.length) reason = args[++i];
     else if (a === "--grace-ms" && i + 1 < args.length) graceMs = Number(args[++i]);
     else if (a === "--delay-ms" && i + 1 < args.length) delayMs = Number(args[++i]);
+    else if (a === "--hold-timeout-ms" && i + 1 < args.length) holdTimeoutMs = Number(args[++i]);
     else if (a === "--help" || a === "-h") {
       console.log(
         [
           "Usage: node safe-restart.mjs [options]",
-          "  (default)         Normal restart: wait until all dialogs naturally go idle (does not pause/queue new requests)",
-          "  --normal          Explicit normal restart (default)",
-          "  --fast, --drain   Accelerated restart: drain active dialogs, queue new requests in SQLite, restart once idle",
-          "  --hard, --force   Hard restart: abort active dialogs immediately and restart now",
-          "  --mode MODE, -m   Explicit mode: normal | fast | hard",
-          "  --status, -s      Inspect current restart status",
-          "  --cancel, -c      Cancel a pending normal/fast restart",
-          "  --reason TEXT     Attach a short reason string",
-          "  --grace-ms MS     Delay after last active dialog finishes (default 1500; normal/fast)",
-          "  --delay-ms MS     Delay when already idle (default 2000; or flush delay for hard, default 150)",
-          "  --wait, -w        Wait until the restarted process comes back online",
+          "  (default)             Normal restart: wait until all dialogs naturally go idle (does not pause/queue new requests)",
+          "  --normal              Explicit normal restart (default)",
+          "  --fast, --drain       Accelerated restart: drain active dialogs, queue new requests in SQLite, restart once idle",
+          "  --hard, --force       Hard restart: abort active dialogs immediately and restart now",
+          "  --hold                Drain and hold in paused state for external container stop/update instead of exiting",
+          "  --hold-timeout-ms MS  Auto-cancel hold state if container is not stopped in time (default 60000)",
+          "  --mode MODE, -m       Explicit mode: normal | fast | hard",
+          "  --status, -s          Inspect current restart status",
+          "  --cancel, -c          Cancel a pending normal/fast restart or hold",
+          "  --reason TEXT         Attach a short reason string",
+          "  --grace-ms MS         Delay after last active dialog finishes (default 1500; normal/fast)",
+          "  --delay-ms MS         Delay when already idle (default 2000; 0 for --hold; 150 for hard)",
+          "  --wait, -w            Wait until restart completes (or until drained when --hold is set)",
         ].join("\n"),
       );
       process.exit(0);
@@ -351,7 +472,7 @@ async function runCli(argv) {
   const host = process.env.AMADEUS_CHAT_HOST || "127.0.0.1";
   const port = Number(process.env.AMADEUS_CHAT_PORT || 24785);
   const baseUrl = (process.env.AMADEUS_CHAT_URL || `http://${host}:${port}`).replace(/\/+$/, "");
-  const keyPath = process.env.AMADEUS_CHAT_KEY_PATH || "/home/nv1c56f5f39540/.config/amadeus-chat-api.key";
+  const keyPath = resolveDefaultKeyPath();
   const key = fs.readFileSync(keyPath, "utf8").trim();
 
   async function callApi(method, endpoint, body = null) {
@@ -372,27 +493,52 @@ async function runCli(argv) {
   }
 
   let result;
-  if (action === "status") {
+  if (cliOp === "status") {
     result = await callApi("GET", "/internal/safe-restart");
-  } else if (action === "cancel") {
+  } else if (cliOp === "cancel") {
     result = await callApi("POST", "/internal/safe-restart/cancel", {});
   } else {
     const effectiveMode = restartMode || "normal";
     const payload = {
       mode: effectiveMode,
+      action: restartAction,
       ...(reason ? { reason } : {}),
       ...(Number.isFinite(graceMs) ? { graceMs } : {}),
       ...(Number.isFinite(delayMs) ? { delayMs, idleDelayMs: delayMs } : {}),
+      ...(Number.isFinite(holdTimeoutMs) ? { holdTimeoutMs } : {}),
     };
     result = await callApi("POST", "/internal/safe-restart", payload);
   }
 
   console.log(JSON.stringify(result, null, 2));
 
-  if (action === "request" && wait) {
+  if (cliOp === "request" && wait) {
     const oldPid = result.pid;
     const oldStart = result.serverStartedAt;
     const deadline = Date.now() + 30 * 60 * 1000;
+    let lastNotice = "";
+
+    if (restartAction === "hold") {
+      if (result.state === "drained") return;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 500));
+        const cur = await callApi("GET", "/internal/safe-restart");
+        if (cur.state === "drained") {
+          console.log(JSON.stringify({ drained: true, pid: cur.pid, mode: cur.mode, holdExpiresAt: cur.holdExpiresAt }));
+          return;
+        }
+        if (cur.state === "idle") {
+          throw new Error("Safe drain was cancelled");
+        }
+        const notice = `[safe-restart] ${cur.state} (${cur.mode || restartMode || "normal"}) · active=${cur.totalActive} · queued=${cur.pendingQueuedCount ?? cur.queuedCount ?? 0}`;
+        if (notice !== lastNotice) {
+          console.error(notice);
+          lastNotice = notice;
+        }
+      }
+      throw new Error("Timed out waiting for active dialogs to drain");
+    }
+
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 1000));
       try {
@@ -401,8 +547,17 @@ async function runCli(argv) {
           console.log(JSON.stringify({ restarted: true, pid: cur.pid, serverStartedAt: cur.serverStartedAt }));
           return;
         }
-      } catch {
-        // Expected briefly while systemd swaps processes.
+        if (cur.state === "idle") {
+          throw new Error("Safe restart was cancelled");
+        }
+        const notice = `[safe-restart] ${cur.state} (${cur.mode || restartMode || "normal"}) · active=${cur.totalActive} · queued=${cur.pendingQueuedCount ?? cur.queuedCount ?? 0}`;
+        if (notice !== lastNotice) {
+          console.error(notice);
+          lastNotice = notice;
+        }
+      } catch (err) {
+        if (err?.message === "Safe restart was cancelled") throw err;
+        // Expected briefly while supervisor swaps processes.
       }
     }
     throw new Error("Timed out waiting for server restart");

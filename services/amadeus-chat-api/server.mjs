@@ -148,6 +148,7 @@ export function createChatApiServer({
   transcribeAudio = undefined,
   pollerOpts = {},
   onSafeRestart = null,
+  onSafeRestartCancel = null,
   safeRestartOpts = {},
 }) {
   const expectedKeyDigest = digest(internalKey);
@@ -391,6 +392,11 @@ export function createChatApiServer({
     onExecuteRestart: (info) => {
       if (typeof onSafeRestart === "function") {
         onSafeRestart(info);
+      }
+    },
+    onCancel: (info) => {
+      if (typeof onSafeRestartCancel === "function") {
+        onSafeRestartCancel(info);
       }
     },
     ...safeRestartOpts,
@@ -971,6 +977,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
 
   let triggerSafeRestartExit = () => {};
+  let handleSafeRestartCancel = () => {};
   const { server, shutdown, nodes, safeRestart } = createChatApiServer({
     baseOwner: process.env.AMADEUS_BASE_NODE_OWNER || null,
     nodeConfig: process.env.AMADEUS_NODES ? JSON.parse(fs.readFileSync(process.env.AMADEUS_NODES, "utf8")) : null,
@@ -989,6 +996,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     artifactsPath: path.join(dataDir, "artifacts.json"),
     internalKey,
     onSafeRestart: (info) => triggerSafeRestartExit(info),
+    onSafeRestartCancel: (info) => handleSafeRestartCancel(info),
   });
 
   if (coreOnly) {
@@ -1011,6 +1019,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       }
     };
     let autoUpdateTriggered = 0;
+    let autoUpdatePending = false;
+    handleSafeRestartCancel = (info) => {
+      if (String(info?.reason || "").startsWith("core-")) {
+        hub.cancelCoreUpdate();
+      }
+    };
     hub.setCoreUpdateListener(async ({ currentVersion, availableVersion, autoCore, alreadyNotified }) => {
       let sent = Boolean(alreadyNotified);
       if (!alreadyNotified) {
@@ -1021,18 +1035,24 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
           `${coreOrigin}/app/admin/`,
         ].join("\n"));
       }
-      if (autoCore && autoUpdateTriggered < availableVersion) {
-        autoUpdateTriggered = availableVersion;
+      if (autoCore && !autoUpdatePending && autoUpdateTriggered < availableVersion) {
+        autoUpdatePending = true;
         try {
           const prep = await hub.prepareCoreUpdate();
-          await sendCoreAlert([
-            `Amadeus Core auto-update started: v${prep.currentVersion} -> v${prep.targetVersion}.`,
-            "",
-            `Admin panel: ${coreOrigin}/app/admin/`,
-          ].join("\n"));
-          safeRestart?.request({ mode: "fast", reason: `core-auto-update-v${prep.targetVersion}` });
+          const res = safeRestart?.request({ mode: "normal", reason: `core-auto-update-v${prep.targetVersion}` });
+          if (res?.ok !== false) {
+            autoUpdateTriggered = availableVersion;
+            await sendCoreAlert([
+              `Amadeus Core auto-update scheduled (normal): v${prep.currentVersion} -> v${prep.targetVersion}.`,
+              "Waiting until active dialogs finish without pausing new messages.",
+              "",
+              `Admin panel: ${coreOrigin}/app/admin/`,
+            ].join("\n"));
+          }
         } catch (err) {
           console.error("[amadeus-core] auto-update failed:", err?.message || err);
+        } finally {
+          autoUpdatePending = false;
         }
       }
       return sent;
@@ -1054,9 +1074,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     setTimeout(() => process.exit(0), 2000).unref?.();
   };
   triggerSafeRestartExit = ({ mode, reason, abortedCount } = {}) => {
+    if (coreOnly) {
+      hub.requestRestartMarker();
+    }
     const modeLabel = mode || "fast";
     const extra = [reason, abortedCount ? `aborted=${abortedCount}` : ""].filter(Boolean).join(", ");
-    console.log(`[amadeus-v4] safe-restart (${modeLabel})${extra ? ` [${extra}]` : ""}, exiting for systemd restart…`);
+    console.log(`[amadeus-v4] safe-restart (${modeLabel})${extra ? ` [${extra}]` : ""}, exiting for supervisor restart…`);
     handleSignal("SAFE_RESTART");
   };
   process.on("SIGTERM", () => handleSignal("SIGTERM"));

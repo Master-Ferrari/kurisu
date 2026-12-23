@@ -449,6 +449,7 @@ async function supervise() {
     if (state.good > 0 && bundledVersion > 0 && state.good <= bundledVersion) {
       state.good = 0;
       writeState(state);
+      pruneReleases([state.next, state.previous]);
     }
     if (state.trial > 0) {
       const failed = state.trial;

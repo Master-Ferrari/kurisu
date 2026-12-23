@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { hub, checkImageRelease } from "../hub.mjs";
+import { normalizeRestartMode } from "../safe-restart.mjs";
 import {
   isLanEnabled,
   isLanNodesEnabled,
@@ -332,21 +333,40 @@ export async function handleAdminRoutes({
         return true;
       }
       if (action === "apply") {
+        const mode = normalizeRestartMode(body.mode);
+        if (!mode) {
+          sendJson(res, 400, { error: "invalid restart mode — expected normal, fast, or hard" });
+          return true;
+        }
         const prep = await hub.prepareCoreUpdate();
-        if (typeof notifyCoreAdmin === "function") {
+        const restart = safeRestart
+          ? safeRestart.request({ mode, reason: `core-update-v${prep.targetVersion}` })
+          : null;
+        if (restart?.ok === false) {
+          sendJson(res, restart.status || 400, restart);
+          return true;
+        }
+        if (typeof notifyCoreAdmin === "function" && (!prep.alreadyStaged || restart?.escalated)) {
           const origin = publicOrigin();
           await notifyCoreAdmin([
-            `Amadeus Core update started: v${prep.currentVersion} -> v${prep.targetVersion}.`,
+            `Amadeus Core update started (${mode}): v${prep.currentVersion} -> v${prep.targetVersion}.`,
             "",
             `Admin panel: ${origin}/app/admin/`,
           ].join("\n")).catch(() => {});
         }
-        const restart = safeRestart
-          ? safeRestart.request({ mode: "fast", reason: `core-update-v${prep.targetVersion}` })
-          : null;
         sendJson(res, 200, {
           ok: true,
           ...prep,
+          restart,
+          hub: hub.status(),
+        });
+        return true;
+      }
+      if (action === "cancel") {
+        hub.cancelCoreUpdate();
+        const restart = safeRestart ? safeRestart.cancel() : null;
+        sendJson(res, restart?.ok === false ? 409 : 200, {
+          ok: restart?.ok !== false,
           restart,
           hub: hub.status(),
         });
@@ -641,14 +661,39 @@ export async function handleAdminRoutes({
       });
       return true;
     }
-    if (req.method === "POST" && pathname === "/admin/api/core/restart") {
+    if (req.method === "POST" && (pathname === "/admin/api/core/restart" || pathname === "/admin/api/core/restart/cancel")) {
       if (process.env.AMADEUS_CORE_ONLY !== "1") {
         sendJson(res, 400, { error: "core restart is only available in managed Core containers" });
         return true;
       }
+      const body = req.headers["content-type"]?.split(";")[0] === "application/json"
+        ? ((await readJsonBody(req, 2048)) || {})
+        : {};
+      if (pathname === "/admin/api/core/restart/cancel" || body.action === "cancel") {
+        const prevReason = String(safeRestart?.status?.()?.reason || "");
+        if (prevReason.startsWith("core-")) {
+          hub.cancelCoreUpdate();
+        }
+        const restart = safeRestart ? safeRestart.cancel() : null;
+        sendJson(res, restart?.ok === false ? 409 : 200, {
+          ok: restart?.ok !== false,
+          restart,
+          hub: hub.status(),
+        });
+        return true;
+      }
+      const mode = normalizeRestartMode(body.mode ?? "normal");
+      if (!mode) {
+        sendJson(res, 400, { error: "invalid restart mode — expected normal, fast, or hard" });
+        return true;
+      }
       hub.requestRestartMarker();
-      const restart = safeRestart ? safeRestart.request({ mode: "fast", reason: "admin-restart" }) : null;
-      sendJson(res, 200, { ok: true, restart });
+      const restart = safeRestart ? safeRestart.request({ mode, reason: "admin-restart" }) : null;
+      sendJson(res, restart?.ok === false ? (restart.status || 400) : 200, {
+        ok: restart?.ok !== false,
+        restart,
+        hub: hub.status(),
+      });
       return true;
     }
     if (req.method === "GET" && pathname === "/admin/api/core/logs") {

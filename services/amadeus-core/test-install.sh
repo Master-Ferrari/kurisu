@@ -35,12 +35,14 @@ stopped_menu=$(printf '9\n0\n' | bash "$src/install.sh")
 grep -Fq '1  start' <<<"$stopped_menu"
 ! grep -Fq '1  stop' <<<"$stopped_menu"
 bash "$cli" start
+bash "$cli" restart --normal
+curl -fsS http://127.0.0.1:24993/app/ -o /dev/null
 "$ENGINE" tag "$image" "localhost/$NAME:next"
-bash "$cli" deploy "localhost/$NAME:next"
+bash "$cli" deploy "localhost/$NAME:next" --fast
 test "$(key)" = "$initial"
 curl -fsS http://127.0.0.1:24993/app/admin/ -o /dev/null
 printf '0\n' | bash "$src/install.sh"
-bash "$cli" stop
+bash "$cli" stop --fast
 
 # LAN-only interactive install (no domain, private/local address validation)
 printf '1\n123456789\n24994\n\n8.8.8.8:24994\n0x08080808:24994\n010.010.010.010:24994\n127.0.0.1:24994\n' | \

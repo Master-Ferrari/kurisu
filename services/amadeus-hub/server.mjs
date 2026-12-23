@@ -3,11 +3,17 @@ import { open } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 
 const dir = process.env.HUB_ROOT || "/releases";
+const ALLOWED_FILES = new Set([
+  "/v1/index.json",
+  "/v1/beta/index.json",
+  "/v1/public.pem",
+  "/core/install.sh",
+  "/core/beta/install.sh",
+]);
 http.createServer(async (req, res) => {
   const immutable = /^\/v1\/[a-f0-9]{64}$/.test(req.url);
   const file = req.url === "/" ? "/v1/index.json" : req.url;
-  if (!["HEAD", "GET"].includes(req.method) ||
-      (!immutable && !["/v1/index.json", "/v1/public.pem", "/core/install.sh"].includes(file))) {
+  if (!["HEAD", "GET"].includes(req.method) || (!immutable && !ALLOWED_FILES.has(file))) {
     res.writeHead(404).end();
     return;
   }

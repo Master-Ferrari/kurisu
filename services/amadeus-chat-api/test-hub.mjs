@@ -195,3 +195,201 @@ test("hub does not override newer local desktop release or native installer with
   assert.equal(currentHub.desktop(), "3.10.8");
   assert.deepEqual(fs.readFileSync(await currentHub.artifact("KurisuConnect.exe")), exeBytes);
 });
+
+test("hub supports stable/beta channels, idempotent staging, cancelCoreUpdate, publishRelease and promoteChannel", async t => {
+  const { publishRelease, promoteChannel } = await import("../amadeus-hub/publish.mjs");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-channels-test-"));
+  const oldKey = process.env.AMADEUS_HUB_KEY;
+  process.env.AMADEUS_HUB_KEY = key;
+  t.after(() => {
+    if (oldKey) process.env.AMADEUS_HUB_KEY = oldKey;
+    else delete process.env.AMADEUS_HUB_KEY;
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  const keyPath = path.join(baseDir, "release.pem");
+  fs.writeFileSync(keyPath, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  const releasesRoot = path.join(baseDir, "releases");
+  const apiDir = path.join(baseDir, "api");
+  const relayDir = path.join(baseDir, "relay");
+  const distDir = path.join(baseDir, "dist");
+  const installerPath = path.join(baseDir, "install.sh");
+  fs.mkdirSync(path.join(apiDir, "public/sdk"), { recursive: true });
+  fs.mkdirSync(path.join(apiDir, "public/modules"), { recursive: true });
+  fs.mkdirSync(relayDir, { recursive: true });
+  fs.mkdirSync(distDir, { recursive: true });
+
+  fs.writeFileSync(path.join(apiDir, "server.mjs"), "console.log('api');\n");
+  fs.writeFileSync(path.join(apiDir, "core-version.mjs"), "export const CORE_VERSION = 10;\n");
+  fs.writeFileSync(path.join(apiDir, "CLIENT_CHANGELOG.md"), "# changelog\n");
+  fs.writeFileSync(path.join(apiDir, "public/index.html"), "<html></html>");
+  fs.writeFileSync(path.join(apiDir, "public/app.js"), "console.log('web');");
+  fs.writeFileSync(path.join(apiDir, "public/sdk/version.js"), "export const WEB_VERSION = 600;\n");
+  fs.writeFileSync(path.join(apiDir, "public/modules/desktop-release.js"), 'export const DESKTOP_LATEST_VERSION = "3.12.0";\n');
+  fs.writeFileSync(path.join(relayDir, "relay.mjs"), "console.log('relay');\n");
+  fs.writeFileSync(installerPath, "#!/usr/bin/env bash\necho stable-installer\n");
+  for (const name of ["KurisuConnect.exe", "Amadeus-macOS-arm64.dmg", "Amadeus-macOS-x86_64.dmg", "Amadeus-Android.apk", "Amadeus-iOS.ipa"]) {
+    fs.writeFileSync(path.join(distDir, name), "bin-" + name);
+  }
+
+  // 1. Publish initial stable with native binaries
+  const stRes = publishRelease({
+    keyPath, root: releasesRoot, api: apiDir, relay: relayDir, dist: distDir, installer: installerPath,
+    channel: "stable", commit: "1".repeat(40), build: 50,
+  });
+  assert.equal(stRes.channel, "stable");
+  assert.equal(stRes.coreVersion, 10);
+  assert.equal(stRes.native, 5);
+
+  // 2. Bump core & web and publish beta WITHOUT dist -> must preserve existing native binaries
+  fs.writeFileSync(path.join(apiDir, "core-version.mjs"), "export const CORE_VERSION = 11;\n");
+  fs.writeFileSync(path.join(apiDir, "public/sdk/version.js"), "export const WEB_VERSION = 601;\n");
+  fs.writeFileSync(installerPath, "#!/usr/bin/env bash\necho beta-installer\n");
+  const betaRes = publishRelease({
+    keyPath, root: releasesRoot, api: apiDir, relay: relayDir, installer: installerPath,
+    channel: "beta", commit: "2".repeat(40), build: 51,
+  });
+  assert.equal(betaRes.channel, "beta");
+  assert.equal(betaRes.coreVersion, 11);
+  assert.equal(betaRes.version, 601);
+  assert.equal(betaRes.native, 5);
+  assert.ok(fs.existsSync(path.join(releasesRoot, "v1/beta/index.json")));
+  assert.match(fs.readFileSync(path.join(releasesRoot, "core/beta/install.sh"), "utf8"), /beta-installer/);
+
+  // 3. Test createHub switching between stable and beta
+  const hubDir = path.join(baseDir, "client-hub");
+  const coreReleasesDir = path.join(baseDir, "core-releases");
+  const statePath = path.join(baseDir, "core-release.json");
+  const transport = async (url) => {
+    const u = new URL(url);
+    const localPath = path.join(releasesRoot, u.pathname.replace(/^\/+/, ""));
+    if (!fs.existsSync(localPath)) return new Response("not found", { status: 404 });
+    return new Response(fs.readFileSync(localPath));
+  };
+  const h = createHub(hubDir, transport, {
+    currentCoreVersion: 10,
+    localWebVersion: 600,
+    coreSupported: true,
+    releasesDir: coreReleasesDir,
+    releaseStatePath: statePath,
+  });
+  t.after(() => h.stop());
+
+  // On stable: core v10 == current -> no update
+  h.configure({ enabled: true, url: "https://hub.example", channel: "stable", web: true, core: true, native: true, catalog: true });
+  while (!h.status().sequence && !h.status().error) await new Promise(r => setTimeout(r, 5));
+  assert.equal(h.status().error, "");
+  assert.equal(h.status().coreUpdate.channel, "stable");
+  assert.equal(h.status().coreUpdate.availableVersion, null);
+
+  // Switch to beta -> sees core v11 and web 601
+  h.configure({ enabled: true, url: "https://hub.example", channel: "beta", web: true, core: true, native: true, catalog: true });
+  while (!h.status().sequence && !h.status().error) await new Promise(r => setTimeout(r, 5));
+  assert.equal(h.status().error, "");
+  assert.equal(h.status().coreUpdate.channel, "beta");
+  assert.equal(h.status().coreUpdate.availableVersion, 11);
+  assert.equal(h.status().coreUpdate.webVersion, 601);
+
+  // Prepare core update is idempotent and cancelCoreUpdate clears pendingNext
+  const prep1 = await h.prepareCoreUpdate();
+  assert.equal(prep1.targetVersion, 11);
+  assert.equal(h.status().coreUpdate.pendingNext, 11);
+  const prep2 = await h.prepareCoreUpdate();
+  assert.equal(prep2.alreadyStaged, true);
+  h.cancelCoreUpdate();
+  assert.equal(h.status().coreUpdate.pendingNext, 0);
+
+  // Switch back to stable (older sequence than beta) works cleanly without stale error
+  h.configure({ enabled: true, url: "https://hub.example", channel: "stable", web: true, core: true, native: true, catalog: true });
+  while (!h.status().sequence && !h.status().error) await new Promise(r => setTimeout(r, 5));
+  assert.equal(h.status().error, "");
+  assert.equal(h.status().coreUpdate.channel, "stable");
+  assert.equal(h.status().coreUpdate.availableVersion, null);
+
+  // 4. Promote beta -> stable
+  const promo = promoteChannel({ keyPath, root: releasesRoot, from: "beta", to: "stable" });
+  assert.equal(promo.promoted, true);
+  assert.equal(promo.coreVersion, 11);
+  assert.equal(promo.version, 601);
+  assert.match(fs.readFileSync(path.join(releasesRoot, "core/install.sh"), "utf8"), /beta-installer/);
+
+  // Stable client now sees v11 on refresh!
+  await h.refresh();
+  assert.equal(h.status().error, "");
+  assert.equal(h.status().coreUpdate.availableVersion, 11);
+});
+
+test("syncBetaFromCi verifies cli checksum, publishes beta once, and skips when up-to-date", async t => {
+  const { execFileSync } = await import("node:child_process");
+  const { syncBetaFromCi } = await import("../amadeus-hub/sync-beta.mjs");
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-sync-beta-test-"));
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const keyPath = path.join(baseDir, "release.pem");
+  fs.writeFileSync(keyPath, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  const releasesRoot = path.join(baseDir, "releases");
+  const repoTree = path.join(baseDir, "kurisu-abc");
+  fs.mkdirSync(path.join(repoTree, "services/amadeus-chat-api/public/sdk"), { recursive: true });
+  fs.mkdirSync(path.join(repoTree, "services/amadeus-chat-api/public/modules"), { recursive: true });
+  fs.mkdirSync(path.join(repoTree, "services/kurisu-relay"), { recursive: true });
+  fs.mkdirSync(path.join(repoTree, "services/amadeus-core"), { recursive: true });
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/server.mjs"), "console.log('api');\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/core-version.mjs"), "export const CORE_VERSION = 12;\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/CLIENT_CHANGELOG.md"), "# changelog\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/public/index.html"), "<html></html>");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/public/app.js"), "console.log('web');");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/public/sdk/version.js"), "export const WEB_VERSION = 610;\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/public/modules/desktop-release.js"), 'export const DESKTOP_LATEST_VERSION = "3.12.0";\n');
+  fs.writeFileSync(path.join(repoTree, "services/kurisu-relay/relay.mjs"), "console.log('relay');\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-core/amadeus"), "#!/usr/bin/env bash\necho cli\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-core/install.sh"), "#!/usr/bin/env bash\necho inst\n");
+
+  const cliSha = createHash("sha256").update(fs.readFileSync(path.join(repoTree, "services/amadeus-core/amadeus"))).digest("hex");
+  const tarPath = path.join(baseDir, "archive.tar.gz");
+  execFileSync("tar", ["-czf", tarPath, "-C", baseDir, "kurisu-abc"]);
+  const tarBytes = fs.readFileSync(tarPath);
+
+  const commit = "a".repeat(40);
+  const badImageTxt = `${commit} 77 ${"b".repeat(64)} ${"c".repeat(64)} ${"0".repeat(64)}\n`;
+  const goodImageTxt = `${commit} 77 ${"b".repeat(64)} ${"c".repeat(64)} ${cliSha}\n`;
+
+  // Mismatched CLI sha must reject
+  await assert.rejects(
+    syncBetaFromCi({
+      keyPath,
+      root: releasesRoot,
+      fetchImpl: async (url) => Buffer.from(url.endsWith("image.txt") ? badImageTxt : tarBytes),
+    }),
+    /cli checksum mismatch/
+  );
+
+  // Matching CLI sha publishes beta
+  const res1 = await syncBetaFromCi({
+    keyPath,
+    root: releasesRoot,
+    fetchImpl: async (url) => Buffer.from(url.endsWith("image.txt") ? goodImageTxt : tarBytes),
+  });
+  assert.equal(res1.published, true);
+  assert.equal(res1.channel, "beta");
+  assert.equal(res1.commit, commit);
+  assert.equal(res1.build, 77);
+  assert.equal(res1.coreVersion, 12);
+  assert.equal(res1.version, 610);
+
+  // Second run skips without downloading archive
+  let fetchedArchive = false;
+  const res2 = await syncBetaFromCi({
+    keyPath,
+    root: releasesRoot,
+    fetchImpl: async (url) => {
+      if (!url.endsWith("image.txt")) fetchedArchive = true;
+      return Buffer.from(goodImageTxt);
+    },
+  });
+  assert.equal(res2.skipped, true);
+  assert.equal(res2.reason, "up-to-date");
+  assert.equal(fetchedArchive, false);
+});

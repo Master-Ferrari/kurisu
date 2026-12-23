@@ -2617,9 +2617,13 @@ function applyCoreSettingsToModal(m, s) {
 
 function applyHubStatusToModal(m, data, { preserveHubFields = false } = {}) {
   m.cfg = data;
+  if (data?.safeRestart && m.settings) {
+    m.settings = { ...m.settings, safeRestart: data.safeRestart };
+  }
   if (!preserveHubFields) {
     m.hub = {
       url: data.url || '',
+      channel: data.channel === 'beta' ? 'beta' : 'stable',
       enabled: data.enabled !== false && Boolean(data.enabled),
       web: data.web !== false && Boolean(data.web),
       core: data.core !== false && Boolean(data.core),
@@ -2628,9 +2632,10 @@ function applyHubStatusToModal(m, data, { preserveHubFields = false } = {}) {
       catalog: data.catalog !== false && Boolean(data.catalog),
     };
   }
+  const ch = data.channel === 'beta' ? 'beta' : 'stable';
   m.hubSummary = !data.ready
     ? 'ключ хаба не настроен'
-    : data.error || (data.sequence ? 'релиз от ' + formatDateTime(data.sequence) : 'нет релизов');
+    : data.error || (data.sequence ? `${ch} · релиз от ` + formatDateTime(data.sequence) : `${ch} · нет релизов`);
 }
 
 function tryAddPendingHubDomain(m, target = 'domain') {
@@ -2690,25 +2695,57 @@ function getHubLanSuggestions(m) {
   return suggestions;
 }
 
+const RESTART_MODE_ORDER = ['normal', 'fast', 'hard'];
+
+function nextRestartMode(cur) {
+  const idx = RESTART_MODE_ORDER.indexOf(cur);
+  return RESTART_MODE_ORDER[(idx + 1) % RESTART_MODE_ORDER.length];
+}
+
+function getModalSafeRestart(m) {
+  return m.cfg?.safeRestart || m.settings?.safeRestart || null;
+}
+
+function formatSafeRestartLine(rs) {
+  if (!rs || !rs.state || rs.state === 'idle') return '';
+  const active = Number(rs.totalActive) || 0;
+  const queued = Number(rs.pendingQueuedCount ?? rs.queuedCount) || 0;
+  const counts = [];
+  if (active > 0) counts.push(`активных: ${active}`);
+  if (queued > 0) counts.push(`очередь: ${queued}`);
+  const tail = counts.length ? ` · ${counts.join(' · ')}` : '';
+  if (rs.state === 'waiting') return `ожидание тишины · normal${tail}`;
+  if (rs.state === 'draining') return `дрейн · fast${tail}`;
+  if (rs.state === 'drained') return 'на паузе для замены контейнера';
+  if (rs.state === 'restarting') return 'перезапуск core…';
+  return `${rs.state}${tail}`;
+}
+
 function getHubCoreUpdateInfo(m) {
   const cu = m.cfg?.coreUpdate;
   if (!cu?.supported) return null;
-  const rs = m.cfg?.safeRestart?.state || m.settings?.safeRestart?.state;
+  const rs = getModalSafeRestart(m);
+  const ch = cu.channel === 'beta' ? 'beta' : 'stable';
   if (m.coreUpdateNote) {
-    return { text: m.coreUpdateNote, canUpdate: false };
+    return { text: m.coreUpdateNote, canUpdate: false, restart: rs };
   }
-  if (rs && rs !== 'idle') {
-    return { text: `core v${cu.currentVersion} · обновление запущено · ${rs}`, canUpdate: false };
+  if (rs && rs.state && rs.state !== 'idle') {
+    const target = cu.pendingNext ? ` → v${cu.pendingNext}` : '';
+    return {
+      text: `core v${cu.currentVersion}${target} · ${formatSafeRestartLine(rs)}`,
+      canUpdate: false,
+      restart: rs,
+    };
   }
   if (cu.availableVersion && !m.updateApplied) {
-    return { text: `core v${cu.currentVersion} · доступна v${cu.availableVersion}`, canUpdate: true };
+    return { text: `core v${cu.currentVersion} · доступна v${cu.availableVersion} (${ch})`, canUpdate: true, restart: rs };
   }
   if (cu.lastError) {
-    return { text: `core v${cu.currentVersion} · ${cu.lastError}`, canUpdate: false };
+    return { text: `core v${cu.currentVersion} · ${cu.lastError}`, canUpdate: false, restart: rs };
   }
-  const note = !cu.latestVersion ? 'нет данных хаба' :
-    cu.latestVersion > cu.currentVersion ? 'обновления отключены' : 'актуально по хабу';
-  return { text: `core v${cu.currentVersion} · ${note}`, canUpdate: false };
+  const note = !cu.latestVersion ? `нет данных хаба (${ch})` :
+    cu.latestVersion > cu.currentVersion ? 'обновления отключены' : `актуально по хабу (${ch})`;
+  return { text: `core v${cu.currentVersion} · ${note}`, canUpdate: false, restart: rs };
 }
 
 async function openHub() {
@@ -2727,10 +2764,11 @@ async function openHub() {
     lanNodes: false,
     botToken: '',
     poll: false,
-    hub: { enabled: false, url: '', web: false, core: false, autoCore: false, native: false, catalog: false },
+    hub: { enabled: false, url: '', channel: 'stable', web: false, core: false, autoCore: false, native: false, catalog: false },
     hubSummary: '',
     coreUpdateNote: '',
     updateApplied: false,
+    restartMode: 'normal',
     statusText: '',
     statusTone: 'muted',
     busy: '',
@@ -2893,19 +2931,20 @@ function hubSettingsModal(m) {
     }
   };
 
-  const applyCoreUpdate = async () => {
+  const applyCoreUpdate = async (explicitMode = null) => {
     if (busy) return;
+    const mode = explicitMode || m.restartMode || 'normal';
     m.busy = 'apply-update';
-    m.coreUpdateNote = 'загрузка и запуск обновления core…';
+    m.coreUpdateNote = `загрузка и запуск обновления core (${mode})…`;
     draw();
     try {
       const res = await api('/admin/api/core/update', {
         method: 'POST',
-        body: JSON.stringify({ action: 'apply' }),
+        body: JSON.stringify({ action: 'apply', mode }),
       });
       if (state.modal !== m) return;
       m.updateApplied = true;
-      m.coreUpdateNote = `core v${res.currentVersion} → v${res.targetVersion} · перезапуск…`;
+      m.coreUpdateNote = '';
       if (res.hub) {
         applyHubStatusToModal(
           m,
@@ -2913,11 +2952,48 @@ function hubSettingsModal(m) {
           { preserveHubFields: true }
         );
       }
-      setStatus(`обновление core до v${res.targetVersion} запущено`, 'positive');
+      setStatus(`обновление core до v${res.targetVersion} (${mode}) запланировано`, 'positive');
     } catch (err) {
       if (state.modal !== m) return;
       m.coreUpdateNote = '';
       setStatus(err?.message || 'ошибка обновления core', 'amber');
+    } finally {
+      if (state.modal === m) {
+        m.busy = '';
+        draw();
+      }
+    }
+  };
+
+  const cancelCoreRestart = async (source = 'restart') => {
+    if (busy) return;
+    m.busy = 'cancel-restart';
+    setStatus('отмена перезапуска…', 'muted');
+    draw();
+    try {
+      const endpoint = source === 'update' ? '/admin/api/core/update' : '/admin/api/core/restart';
+      const res = await api(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'cancel' }),
+      });
+      if (state.modal !== m) return;
+      m.updateApplied = false;
+      m.restarting = false;
+      m.coreUpdateNote = '';
+      if (res.hub) {
+        applyHubStatusToModal(
+          m,
+          { ...res.hub, safeRestart: res.restart || { state: 'idle' } },
+          { preserveHubFields: true }
+        );
+      } else if (m.settings) {
+        m.settings = { ...m.settings, safeRestart: res.restart || { state: 'idle' } };
+        if (m.cfg) m.cfg = { ...m.cfg, safeRestart: res.restart || { state: 'idle' } };
+      }
+      setStatus('перезапуск отменён', 'positive');
+    } catch (err) {
+      if (state.modal !== m) return;
+      setStatus(err?.message || 'не удалось отменить перезапуск', 'amber');
     } finally {
       if (state.modal === m) {
         m.busy = '';
@@ -2988,16 +3064,36 @@ function hubSettingsModal(m) {
     }
   };
 
-  const restartCore = async () => {
-    if (busy || m.restarting) return;
+  const restartCore = async (explicitMode = null) => {
+    if (busy) return;
+    const mode = explicitMode || m.restartMode || 'normal';
     m.busy = 'restart';
-    setStatus('перезапуск core…', 'muted');
+    setStatus(`перезапуск core (${mode})…`, 'muted');
     draw();
     try {
-      await api('/admin/api/core/restart', { method: 'POST', body: '{}' });
+      const res = await api('/admin/api/core/restart', {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
+      });
       if (state.modal !== m) return;
-      m.restarting = true;
-      setStatus('core перезапускается…', 'positive');
+      const rs = res.restart || null;
+      m.restarting = rs?.state === 'restarting';
+      if (res.hub) {
+        applyHubStatusToModal(
+          m,
+          { ...res.hub, safeRestart: rs || m.settings?.safeRestart || null },
+          { preserveHubFields: true }
+        );
+      } else if (rs && m.settings) {
+        m.settings = { ...m.settings, safeRestart: rs };
+        if (m.cfg) m.cfg = { ...m.cfg, safeRestart: rs };
+      }
+      setStatus(
+        rs?.state === 'restarting'
+          ? 'core перезапускается…'
+          : `перезапуск core (${mode}) запланирован`,
+        'positive'
+      );
     } catch (err) {
       if (state.modal === m) setStatus(err?.message || 'ошибка перезапуска core', 'amber');
     } finally {
@@ -3030,7 +3126,7 @@ function hubSettingsModal(m) {
       draw();
       return;
     }
-    const hubBody = { url: hubUrl };
+    const hubBody = { url: hubUrl, channel: m.hub.channel === 'beta' ? 'beta' : 'stable' };
     for (const k of HUB_TOGGLE_FIELDS) hubBody[k] = Boolean(m.hub[k]);
 
     m.busy = 'save';
@@ -3421,6 +3517,34 @@ function hubSettingsModal(m) {
       onSubmit: save,
     });
     r++;
+    const chVal = m.hub.channel === 'beta' ? 'beta' : 'stable';
+    const chBtnText = `[${chVal}]`;
+    const chBtnW = textWidth(chBtnText);
+    const chBtnX = lx + inner - chBtnW;
+    const chLblMax = Math.max(6, inner - chBtnW - 2);
+    const chLines = wrapWords('канал хаба', chLblMax);
+    const chBaseY = r;
+    chLines.forEach((line, idx) => {
+      rows.push({
+        id: `hs-hub-ch-lbl-${idx}`,
+        type: 'text',
+        x: lx,
+        y: chBaseY + idx,
+        width: chLblMax,
+        text: line,
+        color: PALETTE.foreground,
+      });
+    });
+    rows.push(action('hs-hub-channel', chBtnX, chBaseY, chBtnText, () => {
+      m.hub.channel = m.hub.channel === 'beta' ? 'stable' : 'beta';
+      draw();
+    }, {
+      label: `канал хаба · ${chVal}`,
+      disabled: busy,
+      color: chVal === 'beta' ? PALETTE.positive : PALETTE.muted,
+    }));
+    r += Math.max(1, chLines.length);
+    r++;
     pushToggle('hs-hub-web', 'автообновление веба', m.hub.web, () => {
       m.hub.web = !m.hub.web;
       draw();
@@ -3476,6 +3600,8 @@ function hubSettingsModal(m) {
       pushText('hs-upd-hdr', 'обновление core', PALETTE.muted);
       pushText('hs-upd-st', coreUpd.text, PALETTE.foreground);
       r++;
+      const rs = coreUpd.restart;
+      const rsState = rs?.state || 'idle';
       const updBtns = [
         {
           id: 'hs-upd-check',
@@ -3485,14 +3611,53 @@ function hubSettingsModal(m) {
           onActivate: checkCoreUpdate,
         },
       ];
-      if (coreUpd.canUpdate) {
+      if (rsState === 'waiting' || rsState === 'draining' || rsState === 'drained') {
+        const isCoreUpdateRestart = String(rs?.reason || '').startsWith('core-') || Boolean(m.cfg?.coreUpdate?.pendingNext);
+        if (rsState === 'waiting') {
+          updBtns.push({
+            id: 'hs-upd-fast',
+            text: '[fast]',
+            color: PALETTE.positive,
+            disabled: busy,
+            label: 'ускорить перезапуск (drain + очередь)',
+            onActivate: () => (isCoreUpdateRestart ? applyCoreUpdate('fast') : restartCore('fast')),
+          });
+        }
+        if (rsState === 'waiting' || rsState === 'draining') {
+          updBtns.push({
+            id: 'hs-upd-hard',
+            text: '[hard]',
+            disabled: busy,
+            label: 'принудительный перезапуск сейчас',
+            onActivate: () => (isCoreUpdateRestart ? applyCoreUpdate('hard') : restartCore('hard')),
+          });
+        }
+        updBtns.push({
+          id: 'hs-upd-cancel',
+          text: m.busy === 'cancel-restart' ? '[отмена…]' : '[отменить]',
+          disabled: busy,
+          label: 'отменить запланированное обновление',
+          onActivate: () => cancelCoreRestart(isCoreUpdateRestart ? 'update' : 'restart'),
+        });
+      } else if (coreUpd.canUpdate) {
+        const curMode = m.restartMode || 'normal';
+        updBtns.push({
+          id: 'hs-upd-mode',
+          text: `[режим: ${curMode}]`,
+          disabled: busy,
+          label: `режим перезапуска: ${curMode}`,
+          onActivate: () => {
+            m.restartMode = nextRestartMode(curMode);
+            draw();
+          },
+        });
         updBtns.push({
           id: 'hs-upd-apply',
           text: m.busy === 'apply-update' ? '[обновление…]' : '[обновить core]',
           color: PALETTE.positive,
           disabled: busy,
-          label: 'загрузить и установить обновление core',
-          onActivate: applyCoreUpdate,
+          label: `загрузить и установить обновление core (${curMode})`,
+          onActivate: () => applyCoreUpdate(curMode),
         });
       }
       pushButtonWrap(updBtns);
@@ -3516,8 +3681,13 @@ function hubSettingsModal(m) {
       pushDivider('hs-div-srv');
       r++;
       pushText('hs-srv-core-hdr', 'управление core', PALETTE.muted);
+      const rs = getModalSafeRestart(m);
+      const rsState = rs?.state || 'idle';
+      if (rsState !== 'idle') {
+        pushText('hs-srv-rs-st', formatSafeRestartLine(rs), PALETTE.foreground);
+      }
       r++;
-      pushButtonWrap([
+      const srvBtns = [
         {
           id: 'hs-core-logs',
           text: m.busy === 'logs'
@@ -3527,14 +3697,55 @@ function hubSettingsModal(m) {
           label: 'показать журнал core',
           onActivate: loadCoreLogs,
         },
-        {
-          id: 'hs-core-restart',
-          text: m.busy === 'restart' || m.restarting ? '[перезапуск…]' : '[перезапустить core]',
+      ];
+      if (rsState === 'waiting' || rsState === 'draining' || rsState === 'drained') {
+        if (rsState === 'waiting') {
+          srvBtns.push({
+            id: 'hs-core-fast',
+            text: '[fast]',
+            color: PALETTE.positive,
+            disabled: busy,
+            label: 'ускорить перезапуск (drain + очередь)',
+            onActivate: () => restartCore('fast'),
+          });
+        }
+        if (rsState === 'waiting' || rsState === 'draining') {
+          srvBtns.push({
+            id: 'hs-core-hard',
+            text: '[hard]',
+            disabled: busy,
+            label: 'принудительный перезапуск сейчас',
+            onActivate: () => restartCore('hard'),
+          });
+        }
+        srvBtns.push({
+          id: 'hs-core-cancel',
+          text: m.busy === 'cancel-restart' ? '[отмена…]' : '[отменить]',
+          disabled: busy,
+          label: 'отменить запланированный перезапуск',
+          onActivate: () => cancelCoreRestart('restart'),
+        });
+      } else {
+        const curMode = m.restartMode || 'normal';
+        srvBtns.push({
+          id: 'hs-core-mode',
+          text: `[режим: ${curMode}]`,
           disabled: busy || m.restarting,
-          label: 'перезапустить core',
-          onActivate: restartCore,
-        },
-      ]);
+          label: `режим перезапуска: ${curMode}`,
+          onActivate: () => {
+            m.restartMode = nextRestartMode(curMode);
+            draw();
+          },
+        });
+        srvBtns.push({
+          id: 'hs-core-restart',
+          text: m.busy === 'restart' || m.restarting ? '[перезапуск…]' : '[перезапустить]',
+          disabled: busy || m.restarting,
+          label: `перезапустить core (${curMode})`,
+          onActivate: () => restartCore(curMode),
+        });
+      }
+      pushButtonWrap(srvBtns);
 
       if (m.logsText !== null) {
         r++;

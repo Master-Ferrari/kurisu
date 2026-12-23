@@ -1,24 +1,53 @@
 # Amadeus Hub
 
-Для раздачи установщика Core после успешной сборки Amadeus Core Docker обновите файл на хосте Hub из того же коммита. Из корня checkout выполните
+Hub раздаёт подписанные Ed25519 релизы веба, серверного кода Core (`api/` + `relay/`), нативных клиентов, каталога плагинов и установщика Core по двум каналам:
+
+- **`stable`** (по умолчанию): `/v1/index.json` и `/core/install.sh` — стабильный канал для всех серверов.
+- **`beta`**: `/v1/beta/index.json` и `/core/beta/install.sh` — автоматический канал с каждого зелёного CI `core-docker.yml` в `main`.
+
+Неизменяемые артефакты `/v1/<sha256>` и публичный ключ `/v1/public.pem` общие для обоих каналов.
+
+## Автопубликация `beta` из зелёного CI
+
+На хосте Hub закрытый ключ хранится локально вне контейнера и каталога публикаций (например `/opt/amadeus-hub/keys/release.pem`). Скрипт `sync-beta.mjs` проверяет `amadeus-core-releases/image.txt` (обновляется только после успешного `core-docker.yml`), сверяет контрольную сумму CLI-скрипта, пакует `web` + `core` + `catalog` (сохраняя существующие нативные сборки или обновляя присутствующие в `DIST`) и атомарно публикует `/v1/beta/index.json`:
 
 ```sh
-install -d -m 755 "$RELEASES/core"
-install -m 644 services/amadeus-core/install.sh "$RELEASES/core/install.sh.new"
-mv "$RELEASES/core/install.sh.new" "$RELEASES/core/install.sh"
+node services/amadeus-hub/sync-beta.mjs \
+  --key /opt/amadeus-hub/keys/release.pem \
+  --root /opt/amadeus-hub/releases \
+  --dist /opt/kurisu-connect/dist
 ```
 
-Контейнер отдаёт только /core/install.sh из этого каталога. Сам установщик получает номер сборки, ревизию и контрольные суммы из ветки amadeus-core-releases.
+Запускайте его по systemd-таймеру раз в 2 минуты от владельца ключа. Если коммит и номер сборки уже опубликованы в `beta`, скрипт завершается сразу без записи на диск.
 
-Публикация из корня чистого checkout на Linux с Node 24. Закрытый ключ хранится вне образа и каталога публикации. Создайте его один раз через openssl genpkey -algorithm ed25519 в защищённой папке. Передайте публичный ключ Core по независимому каналу.
+## Продвижение `beta` → `stable`
+
+После проверки `beta` на тестовом/основном Core стабильный канал обновляется одной командой (проверяются подпись `beta` и SHA-256 всех блобов, атомарно обновляются `/v1/index.json` и `/core/install.sh`):
 
 ```sh
-openssl pkey -in "$KEY" -pubout -outform DER | base64 -w0
-node services/amadeus-hub/publish.mjs "$KEY" "$RELEASES" services/amadeus-chat-api "$DIST" services/amadeus-hub/catalog.json
-docker build -t amadeus-hub services/amadeus-hub
-docker run -d --name amadeus-hub --restart unless-stopped -p 127.0.0.1:24880:8080 -v "$RELEASES:/releases:ro" amadeus-hub
+node services/amadeus-hub/publish.mjs --promote \
+  --key /opt/amadeus-hub/keys/release.pem \
+  --root /opt/amadeus-hub/releases
 ```
 
-DIST содержит пять файлов из CI. Список имён задан в publish.mjs. В catalog.json можно указать пакеты plugin и client с путём относительно каталога. Используйте проверенные артефакты. Публичного API загрузки нет. Для каждого веб-релиза повышайте WEB_VERSION. После публикации индекс /v1/index.json заменяется атомарно. Оставляйте предыдущие объекты для клиентов с закэшированным индексом.
+## Прямая публикация
 
-Core опрашивает индекс раз в 15 минут, проверяет подпись Ed25519 и SHA-256 файлов. Архив веба содержит сжатую gzip JSON-карту путей и base64. Нативные файлы и пакеты кэшируются по первому запросу. Для авторизованных клиентов доступны GET /app/api/hub/catalog, GET /app/api/hub/<sha256> и /app/api/desktop-installer?platform=windows|darwin-arm64|darwin-x64|android|ios. Установка пакетов из глобального каталога в сеть выполняется отдельно.
+```sh
+node services/amadeus-hub/publish.mjs \
+  --key "$KEY" --root "$RELEASES" \
+  --api services/amadeus-chat-api \
+  --dist "$DIST" \
+  --catalog services/amadeus-hub/catalog.json \
+  --installer services/amadeus-core/install.sh \
+  --channel stable
+```
+
+Если `--dist` не указан или содержит только часть платформ, `publish.mjs` сохраняет ранее опубликованные нативные артефакты из текущего индекса.
+
+## Запуск контейнера Hub
+
+```sh
+podman build -t amadeus-hub services/amadeus-hub
+podman run -d --name amadeus-hub --restart unless-stopped \
+  -p 127.0.0.1:24880:8080 -v "$RELEASES:/releases:ro" amadeus-hub
+```

@@ -29,7 +29,11 @@ export function compareDesktopVersion(a, b) {
   return 0;
 }
 
-export function checkIndex({ manifest, signature }, key, floor = 0) {
+export function normalizeHubChannel(raw) {
+  return String(raw || "").trim().toLowerCase() === "beta" ? "beta" : "stable";
+}
+
+export function checkIndex({ manifest, signature }, key, floor = 0, expectedChannel = null) {
   const pub = createPublicKey({ key: Buffer.from(key, "base64"), type: "spki", format: "der" });
   if (pub.asymmetricKeyType !== "ed25519" ||
       !verify(null, Buffer.from(JSON.stringify(manifest)), pub, Buffer.from(signature, "base64")))
@@ -37,6 +41,9 @@ export function checkIndex({ manifest, signature }, key, floor = 0) {
   if (manifest.schema !== 1 || !Number.isSafeInteger(manifest.sequence) || manifest.sequence < floor ||
       !Number.isSafeInteger(manifest.web.version) || manifest.web.minCoreProtocol !== 1)
     fail("unsupported or stale hub release");
+  if (expectedChannel && manifest.channel !== undefined && manifest.channel !== null) {
+    if (manifest.channel !== expectedChannel) fail("hub channel mismatch");
+  }
   if (manifest.core !== undefined && manifest.core !== null) {
     const c = manifest.core;
     if (!Number.isSafeInteger(c.version) || c.version < 1 || c.minContainerProtocol !== 1 ||
@@ -86,6 +93,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
   const image = isCoreSupported() ? readImage(opts.imageRoot) : null;
   let config = {
     url: process.env.AMADEUS_HUB_URL || official,
+    channel: normalizeHubChannel(process.env.AMADEUS_HUB_CHANNEL),
     enabled: !!process.env.AMADEUS_HUB_URL, web: true, core: true, autoCore: false, native: true, catalog: true,
   };
   const key = process.env.AMADEUS_HUB_KEY || officialKey;
@@ -121,10 +129,16 @@ export function createHub(dir, transport = fetch, opts = {}) {
   if (dir) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (fs.existsSync(file("config"))) {
-      config = { core: true, autoCore: false, ...JSON.parse(fs.readFileSync(file("config"))) };
+      const saved = JSON.parse(fs.readFileSync(file("config")));
+      config = {
+        core: true,
+        autoCore: false,
+        ...saved,
+        channel: normalizeHubChannel(saved?.channel ?? process.env.AMADEUS_HUB_CHANNEL),
+      };
     }
     if (key && fs.existsSync(file("index"))) {
-      try { index = checkIndex(JSON.parse(fs.readFileSync(file("index"))), key); }
+      try { index = checkIndex(JSON.parse(fs.readFileSync(file("index"))), key, 0, config.channel); }
       catch (e) { error = e.message; }
     }
   }
@@ -211,8 +225,10 @@ export function createHub(dir, transport = fetch, opts = {}) {
     }).catch(() => {});
   }
   async function sync(signal) {
-    const raw = await get("index.json", 1024 * 1024, signal);
-    const next = checkIndex(JSON.parse(raw), key, index?.sequence);
+    const channel = normalizeHubChannel(config.channel);
+    const indexPath = channel === "beta" ? "beta/index.json" : "index.json";
+    const raw = await get(indexPath, 1024 * 1024, signal);
+    const next = checkIndex(JSON.parse(raw), key, index?.sequence, channel);
     const web = next.web;
     if (config.web && web.version > readLocalWebVersion() && web.version >= (index?.web.version || 0)) {
       const dest = file("web-" + web.sha256);
@@ -274,10 +290,20 @@ export function createHub(dir, transport = fetch, opts = {}) {
     }
     if (input.core !== undefined && typeof input.core !== "boolean") fail("invalid hub settings");
     if (input.autoCore !== undefined && typeof input.autoCore !== "boolean") fail("invalid hub settings");
+    if (input.channel !== undefined && input.channel !== "stable" && input.channel !== "beta") {
+      fail("invalid hub channel");
+    }
     next.core = input.core === undefined ? Boolean(config.core ?? true) : input.core;
     next.autoCore = input.autoCore === undefined ? Boolean(config.autoCore ?? false) : input.autoCore;
+    next.channel = input.channel === undefined ? normalizeHubChannel(config.channel) : input.channel;
+    const sourceChanged = next.channel !== normalizeHubChannel(config.channel) || next.url !== config.url;
     atomic("config", JSON.stringify(next));
     stop();
+    if (sourceChanged) {
+      index = null;
+      error = "";
+      try { fs.rmSync(file("index"), { force: true }); } catch {}
+    }
     config = next;
     start();
   }
@@ -302,7 +328,10 @@ export function createHub(dir, transport = fetch, opts = {}) {
       ? latestVersion : null;
     return {
       supported: isCoreSupported(),
+      channel: normalizeHubChannel(config.channel),
       image,
+      commit: index?.commit || null,
+      build: Number.isSafeInteger(index?.build) ? index.build : null,
       webVersion: webRoot() ? index.web.version : readLocalWebVersion(),
       currentVersion: currentCoreVersion,
       latestVersion,
@@ -328,6 +357,13 @@ export function createHub(dir, transport = fetch, opts = {}) {
       const spec = index?.core;
       if (!spec || spec.version <= currentCoreVersion) fail("core is already up to date");
       if (spec.minContainerProtocol !== 1) fail("core update requires a newer container image");
+      const dest = path.join(releasesDir, "v" + spec.version);
+      const currentState = readReleaseState();
+      if (currentState.next === spec.version &&
+          fs.existsSync(path.join(dest, "api/server.mjs")) &&
+          fs.existsSync(path.join(dest, "relay/relay.mjs"))) {
+        return { ok: true, currentVersion: currentCoreVersion, targetVersion: spec.version, alreadyStaged: true };
+      }
       const src = await blob(spec, signal);
       const files = JSON.parse(gunzipSync(fs.readFileSync(src), { maxOutputLength: 128 * 1024 ** 2 }));
       if (!files["api/server.mjs"] || !files["relay/relay.mjs"] || !files["api/core-version.mjs"] ||
@@ -335,7 +371,6 @@ export function createHub(dir, transport = fetch, opts = {}) {
         fail("inconsistent core release");
       }
       fs.mkdirSync(releasesDir, { recursive: true, mode: 0o700 });
-      const dest = path.join(releasesDir, "v" + spec.version);
       const tmp = fs.mkdtempSync(path.join(releasesDir, "staging-"));
       try {
         for (const [name, data] of Object.entries(files)) {
@@ -359,6 +394,12 @@ export function createHub(dir, transport = fetch, opts = {}) {
       preparingCore = false;
     }
   }
+  function cancelCoreUpdate() {
+    if (!isCoreSupported()) return null;
+    const state = readReleaseState();
+    if (!state.next) return state;
+    return writeReleaseState({ next: 0 });
+  }
   function requestRestartMarker() {
     if (!isCoreSupported()) return null;
     return writeReleaseState({ restartRequestedAt: Date.now() });
@@ -369,7 +410,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
   }
   return {
     start, stop, configure, webRoot, artifact, catalog, refresh,
-    coreStatus, prepareCoreUpdate, requestRestartMarker, setCoreUpdateListener,
+    coreStatus, prepareCoreUpdate, cancelCoreUpdate, requestRestartMarker, setCoreUpdateListener,
     release: () => enabled() && index ? { web: config.web ? index.web.version : null,
       core: config.core && index.core ? index.core.version : null,
       desktop: config.native ? index.desktop : null, changelog: index.changelog } : null,

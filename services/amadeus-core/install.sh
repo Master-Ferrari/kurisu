@@ -11,7 +11,16 @@ dest=$(cd "$dest" && pwd)
 if [[ -f "$dest/config" && -f "$dest/amadeus" && ${1:-} != update ]]; then
   case ${1:-} in
     install|--local|'') exec bash "$dest/amadeus" menu ;;
-    *) exec bash "$dest/amadeus" "$1" ;;
+    *) exec bash "$dest/amadeus" "$@" ;;
+  esac
+fi
+restart_mode=${AMADEUS_RESTART_MODE:-normal}
+if [[ ${1:-} == update && -n ${2:-} ]]; then
+  case "$2" in
+    --normal) restart_mode=normal ;;
+    --fast|--drain) restart_mode=fast ;;
+    --hard|--force) restart_mode=hard ;;
+    *) echo "unknown update flag: $2 (expected --normal, --fast, or --hard)" >&2; exit 2 ;;
   esac
 fi
 case ${1:-} in
@@ -65,8 +74,8 @@ else
 fi
 open_menu=0
 if [[ -t 0 && ${1:-} != update && ${NONINTERACTIVE:-0} != 1 ]]; then open_menu=1; fi
-export AMADEUS_CORE_DIR="$dest" ENGINE="$engine" AMADEUS_OPEN_MENU="$open_menu"
-bash "$tmp/amadeus" deploy "$image"
+export AMADEUS_CORE_DIR="$dest" ENGINE="$engine" AMADEUS_OPEN_MENU="$open_menu" AMADEUS_RESTART_MODE="$restart_mode"
+bash "$tmp/amadeus" deploy "$image" "--$restart_mode"
 chmod 700 "$tmp/amadeus"
 mv "$tmp/amadeus" "$dest/amadeus"
 if [[ $open_menu == 1 ]]; then

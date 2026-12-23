@@ -1520,16 +1520,26 @@ test("admin settings button opens FrameMono hub-settings modal without native HT
     }
   };
 
-  // Test all 3 tabs on wide and narrow viewports
-  for (const [cols, rows] of [[96, 34], [34, 22]]) {
-    state.cols = cols;
-    state.rows = rows;
-    for (const tab of ["access", "hub", "service"]) {
-      state.modal.tab = tab;
-      const ov = buildMainItems().find(i => i.id === "modal-overlay");
-      assertOverlayBounds(ov);
+  // Test all 3 tabs on wide and narrow viewports (both idle and active safe-restart states)
+  for (const rsState of [
+    { state: "idle" },
+    { state: "waiting", mode: "normal", totalActive: 2, pendingQueuedCount: 1, reason: "core-auto-update-v9" },
+    { state: "draining", mode: "fast", totalActive: 1, pendingQueuedCount: 3, reason: "admin-restart" },
+  ]) {
+    state.modal.cfg.safeRestart = rsState;
+    state.modal.settings.safeRestart = rsState;
+    for (const [cols, rows] of [[96, 34], [34, 22]]) {
+      state.cols = cols;
+      state.rows = rows;
+      for (const tab of ["access", "hub", "service"]) {
+        state.modal.tab = tab;
+        const ov = buildMainItems().find(i => i.id === "modal-overlay");
+        assertOverlayBounds(ov);
+      }
     }
   }
+  state.modal.cfg.safeRestart = { state: "idle" };
+  state.modal.settings.safeRestart = { state: "idle" };
 
   // Test domain add, logs load, and save
   state.cols = 96;

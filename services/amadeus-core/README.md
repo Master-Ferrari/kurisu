@@ -19,10 +19,13 @@ bash <(curl -fsSL https://amadeus-hub.master-ferrari.com/core/install.sh)
 ```bash
 bash ~/.amadeus-core/amadeus
 bash ~/.amadeus-core/amadeus status
-bash ~/.amadeus-core/amadeus update
+bash ~/.amadeus-core/amadeus restart [--normal|--fast|--hard|--recreate]
+bash ~/.amadeus-core/amadeus update [--normal|--fast|--hard]
+bash ~/.amadeus-core/amadeus stop [--normal|--fast|--hard]
+bash ~/.amadeus-core/amadeus cancel
 ```
 
-Повторный запуск установщика открывает меню. Доступны `start`, `stop`, `restart`, `logs`, `status`, `bot` и `update`. При обновлении сохраняется том, предыдущий контейнер удаляется после проверки ответа `/app/`. При ошибке запуска выполняется возврат предыдущего контейнера. Перед обновлением сделайте резервную копию тома `amadeus-core-data` и каталога `~/.amadeus-core`. Возврат контейнера не откатывает миграции базы.
+Повторный запуск установщика открывает меню. Доступны `start`, `stop`, `restart`, `cancel`, `logs`, `status`, `bot` и `update`. Все команды остановки, перезапуска и обновления используют встроенный механизм безопасного перезапуска (`safe-restart`): по умолчанию `update` и `restart` работают в режиме `--normal` (ждут естественного завершения активных диалогов без паузы для новых сообщений), `--fast` переводит Core в дрейн с очередью в SQLite, `--hard` принудительно прерывает активные ходы. `restart` выполняет безопасный рестарт процессов внутри контейнера без пересоздания (для пересоздания контейнера передайте `--recreate`). При `update` сохраняется том, предыдущий контейнер удаляется после проверки ответа `/app/`, а при ошибке запуска выполняется возврат предыдущего контейнера. Перед обновлением сделайте резервную копию тома `amadeus-core-data` и каталога `~/.amadeus-core`. Возврат контейнера не откатывает миграции базы.
 
 Для второй сети задайте отдельные `AMADEUS_CORE_DIR`, `NAME` и `PORT`. Для Podman укажите `ENGINE=podman`, при отключённом DNS контейнеров выберите внешний прокси.
 

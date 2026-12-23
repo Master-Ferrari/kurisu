@@ -12,6 +12,28 @@ permissions:
   contents: read
 
 jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Syntax check Core, API, Relay and Hub sources
+        run: |
+          find services/amadeus-chat-api services/kurisu-relay services/amadeus-hub services/amadeus-core -type f \( -name '*.mjs' -o -name '*.js' \) -print0 | xargs -0 -n1 node --check
+          bash -n services/amadeus-core/install.sh
+          bash -n services/amadeus-core/amadeus
+      - name: Run Core API, Hub and Safe-Restart tests
+        working-directory: services/amadeus-chat-api
+        run: |
+          AMADEUS_VM_USER_BASE="$RUNNER_TEMP/repos" node --test test.mjs
+          node --test test-hub.mjs
+      - name: Run Relay tests
+        run: node --test services/kurisu-relay/*.test.mjs
   test:
     strategy:
       matrix:
@@ -34,7 +56,7 @@ jobs:
           retention-days: 1
           compression-level: 0
   publish:
-    needs: test
+    needs: [test, unit-tests]
     if: github.ref == 'refs/heads/main' && github.repository_owner == 'Master-Ferrari'
     runs-on: ubuntu-latest
     permissions:

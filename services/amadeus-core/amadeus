@@ -662,6 +662,29 @@ status() {
   else
     printf '%-10s standalone\n' 'hub'
   fi
+  if [[ $state == running ]]; then
+    local rs_line=''
+    rs_line=$("$engine" exec "$name" node --input-type=module -e '
+      import fs from "node:fs";
+      if (!fs.existsSync("/data/chat_api_key")) process.exit(0);
+      const key = fs.readFileSync("/data/chat_api_key", "utf8").trim();
+      const res = await fetch("http://127.0.0.1:24785/internal/safe-restart", {
+        headers: { "x-amadeus-internal-key": key },
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!res.ok) process.exit(0);
+      const d = await res.json();
+      if (d && d.state && d.state !== "idle") {
+        const parts = [d.mode || "normal", "active: " + (d.totalActive || 0)];
+        if (d.pendingQueuedCount > 0) parts.push("queued: " + d.pendingQueuedCount);
+        console.log(d.state + " (" + parts.join(", ") + ")");
+      }
+    ' 2>/dev/null || true)
+    rs_line=${rs_line%$'\r'}
+    if [[ -n $rs_line ]]; then
+      printf '%-10s %s%s%s\n' 'restart' "$c_warn" "$rs_line" "$c_reset"
+    fi
+  fi
 }
 
 ready() {
@@ -670,6 +693,53 @@ ready() {
     sleep 1
   done
   return 1
+}
+
+parse_restart_mode() {
+  local raw=${1:-}
+  case "$raw" in
+    --normal|normal) printf 'normal' ;;
+    --fast|--drain|fast|drain) printf 'fast' ;;
+    --hard|--force|hard|force) printf 'hard' ;;
+    *) return 1 ;;
+  esac
+}
+
+core_supports_safe_restart() {
+  [[ $(container_state "$name") == running ]] || return 1
+  "$engine" exec "$name" test -f /srv/api/safe-restart.mjs -a -s /data/chat_api_key >/dev/null 2>&1
+}
+
+core_supports_safe_hold() {
+  core_supports_safe_restart || return 1
+  "$engine" exec "$name" node /srv/api/safe-restart.mjs --help 2>/dev/null | grep -Fq -- '--hold'
+}
+
+core_cancel_safe_restart() {
+  core_supports_safe_restart || return 0
+  "$engine" exec "$name" node /srv/api/safe-restart.mjs --cancel >/dev/null 2>&1 || true
+}
+
+safe_drain_container() {
+  local mode=${1:-normal} reason=${2:-cli-stop} rc=0
+  [[ $(container_state "$name") == running ]] || return 0
+  if ! core_supports_safe_hold; then
+    if [[ $mode != hard ]]; then
+      note 'running container predates unified safe-drain — stopping directly'
+    fi
+    return 0
+  fi
+  if [[ $mode == hard ]]; then
+    "$engine" exec "$name" node /srv/api/safe-restart.mjs --hold --hard --reason "$reason" >/dev/null 2>&1 || true
+    return 0
+  fi
+  note "draining active dialogs ($mode)..."
+  trap 'core_cancel_safe_restart; err "cancelled"; exit 130' INT TERM
+  "$engine" exec "$name" node /srv/api/safe-restart.mjs --hold --mode "$mode" --reason "$reason" --wait >/dev/null || rc=$?
+  trap - INT TERM
+  if [[ $rc != 0 ]]; then
+    die "safe drain ($mode) did not complete — container left running"
+  fi
 }
 
 run() {
@@ -739,11 +809,15 @@ run() {
 }
 
 deploy() {
-  local old=0
+  local old=0 target_image=$1 mode=${AMADEUS_RESTART_MODE:-normal}
+  if [[ -n ${2:-} ]]; then
+    mode=$(parse_restart_mode "$2") || die "invalid restart mode: $2 (expected --normal, --fast, or --hard)"
+  fi
   if exists "$name"; then
     [[ -f config ]] && owned "$name" || die "container $name is already in use"
-    if [[ "$image" == "$1" ]]; then start; return; fi
+    if [[ "$image" == "$target_image" ]]; then start; return; fi
     exists "$name-previous" && die "previous container $name-previous still exists — inspect containers first"
+    safe_drain_container "$mode" "cli-update"
     note 'stopping previous core container...'
     "$engine" stop "$name" >/dev/null
     "$engine" rename "$name" "$name-previous"
@@ -758,7 +832,7 @@ deploy() {
     bot 0
     save
   fi
-  image=$1
+  image=$target_image
   printf '\n'
   note 'starting core...'
   if ! run || ! ready; then
@@ -811,18 +885,69 @@ start() {
 }
 
 stop() {
+  local mode=${AMADEUS_RESTART_MODE:-fast}
+  if [[ ${AMADEUS_FORCE_STOP:-0} == 1 ]]; then
+    mode=hard
+  fi
+  if [[ -n ${1:-} ]]; then
+    mode=$(parse_restart_mode "$1") || die "invalid stop flag: $1 (expected --normal, --fast, or --hard)"
+  fi
+  if exists "$name" && owned "$name"; then
+    safe_drain_container "$mode" "cli-stop"
+  fi
   note 'stopping core...'
   if [[ $proxy == 1 ]] && exists "$name-caddy"; then owned "$name-caddy" && "$engine" stop "$name-caddy" >/dev/null; fi
   if exists "$name"; then owned "$name" && "$engine" stop "$name" >/dev/null; fi
 }
 
+restart_cmd() {
+  local mode=${AMADEUS_RESTART_MODE:-normal} recreate=0 arg rc=0
+  for arg in "$@"; do
+    case "$arg" in
+      --recreate) recreate=1 ;;
+      *) mode=$(parse_restart_mode "$arg") || die "invalid restart flag: $arg (expected --normal, --fast, --hard, or --recreate)" ;;
+    esac
+  done
+  if ! exists "$name" || [[ $(container_state "$name") != running ]]; then
+    start
+    return
+  fi
+  owned "$name" || die "container $name is not managed by this installation"
+  if [[ $recreate == 0 ]] && core_supports_safe_restart; then
+    note "restarting core safely ($mode)..."
+    trap 'core_cancel_safe_restart; err "cancelled"; exit 130' INT TERM
+    "$engine" exec "$name" node /srv/api/safe-restart.mjs --mode "$mode" --reason "cli-restart" --wait >/dev/null || rc=$?
+    trap - INT TERM
+    if [[ $rc != 0 ]]; then
+      die "safe restart ($mode) did not complete"
+    fi
+    ready || die 'core is not responding after restart'
+    if [[ ${AMADEUS_IN_MENU:-0} != 1 && ${AMADEUS_OPEN_MENU:-0} != 1 ]]; then
+      status
+    fi
+    return
+  fi
+  stop "--$mode"
+  start
+}
+
+cancel_cmd() {
+  if ! core_supports_safe_restart; then
+    die 'core is not running or does not support safe-restart'
+  fi
+  "$engine" exec "$name" node /srv/api/safe-restart.mjs --cancel
+}
+
 update() {
-  local script
+  local mode=${AMADEUS_RESTART_MODE:-normal} script
+  if [[ -n ${1:-} ]]; then
+    mode=$(parse_restart_mode "$1") || die "invalid update flag: $1 (expected --normal, --fast, or --hard)"
+  fi
   script=$(mktemp "$PWD/.update.XXXXXXXX")
   trap 'rm -f "$script"' RETURN
   note 'checking for core updates...'
   curl -fsS --retry 3 https://amadeus-hub.master-ferrari.com/core/install.sh > "$script"
-  bash "$script" update
+  AMADEUS_RESTART_MODE="$mode" bash "$script" update "--$mode"
 }
 
 menu() {
@@ -872,10 +997,13 @@ menu() {
 }
 
 case ${1:-menu} in
-  deploy) deploy "$2" ;;
+  deploy) deploy "$2" "${3:-}" ;;
   status) status; check_domain || : ;;
-  start|stop|update|menu) "$1" ;;
-  restart) stop; start ;;
+  start|menu) "$1" ;;
+  stop) shift; stop "$@" ;;
+  update) shift; update "$@" ;;
+  restart) shift; restart_cmd "$@" ;;
+  cancel) cancel_cmd ;;
   logs)
     printf '\n'
     "$engine" logs --tail 60 "$name" ;;
@@ -884,11 +1012,10 @@ case ${1:-menu} in
     bot 1 || rc=$?
     if [[ $rc == 0 ]]; then
       if [[ $(container_state "$name") == running ]]; then
-        stop
-        start
+        restart_cmd --fast
       fi
     elif [[ $rc != 2 ]]; then
       exit "$rc"
     fi ;;
-  *) die 'usage: amadeus [menu | start | stop | restart | status | logs | update | bot]' ;;
+  *) die 'usage: amadeus [menu | start | stop | restart | cancel | status | logs | update | bot]' ;;
 esac

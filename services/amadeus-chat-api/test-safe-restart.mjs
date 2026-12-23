@@ -635,3 +635,111 @@ test("safe-restart cancel unpauses queued turns and CLI safe-restart.mjs support
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("safe-restart --hold drains cleanly for container stop/update without exiting, supports cancel and hold timeout", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-safe-hold-"));
+  const keyPath = path.join(tmpDir, "key.txt");
+  fs.writeFileSync(keyPath, INTERNAL_KEY, "utf8");
+  const userBase = path.join(tmpDir, "users");
+  fs.mkdirSync(path.join(userBase, OWNER), { recursive: true });
+
+  const codex = makeControlledEngine("codex", { withReserve: false });
+  const agy = makeControlledEngine("agy", { withReserve: true });
+  let restartCount = 0;
+  const cancelledReasons = [];
+
+  const srv = createChatApiServer(makeServerConfig(tmpDir, userBase, {
+    codexEngine: codex,
+    agyEngine: agy,
+    safeRestartOpts: { defaultGraceMs: 40, defaultIdleDelayMs: 40, defaultHoldTimeoutMs: 1200 },
+    onSafeRestart: () => { restartCount += 1; },
+    onSafeRestartCancel: (info) => { cancelledReasons.push(info); },
+  }));
+
+  await new Promise((resolve) => srv.server.listen(0, "127.0.0.1", resolve));
+  const port = srv.server.address().port;
+  const env = {
+    ...process.env,
+    AMADEUS_CHAT_KEY_PATH: keyPath,
+    AMADEUS_CHAT_URL: `http://127.0.0.1:${port}`,
+  };
+
+  const gate = Promise.withResolvers();
+  try {
+    const c = await apiCall(port, "POST", "/app/api/sessions", {
+      body: { engine: "codex", title: "hold test" },
+    });
+    const sessionKey = c.data.session.key;
+
+    // Start an active turn
+    codex.setNextGate(gate);
+    const send1 = await apiCall(port, "POST", "/app/api/sessions/send", {
+      body: { sessionKey, message: "active before hold" },
+    });
+    assert.equal(send1.status, 200);
+    const startWait = Date.now() + 2000;
+    while (Date.now() < startWait && codex.started.length === 0) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(codex.started.length, 1);
+
+    // Run CLI --hold --fast --wait in background; it should wait for gate, then exit 0 once drained!
+    const holdProc = execFileAsync(
+      process.execPath,
+      [path.join(__dirname, "safe-restart.mjs"), "--hold", "--fast", "--reason", "cli-update", "--hold-timeout-ms", "1500", "--wait"],
+      { env }
+    );
+
+    const drainWait = Date.now() + 2000;
+    while (Date.now() < drainWait) {
+      const st = await apiCall(port, "GET", "/internal/safe-restart");
+      if (st.data.state === "draining" && st.data.action === "hold") break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const stDraining = await apiCall(port, "GET", "/internal/safe-restart");
+    assert.equal(stDraining.data.state, "draining");
+    assert.equal(stDraining.data.action, "hold");
+
+    // Release active turn -> enters drained state, CLI exits 0, onSafeRestart is NOT called
+    gate.resolve();
+    const holdOut = await holdProc;
+    assert.match(holdOut.stdout, /"drained":\s*true/);
+    assert.equal(restartCount, 0);
+
+    const stDrained = await apiCall(port, "GET", "/internal/safe-restart");
+    assert.equal(stDrained.data.state, "drained");
+    assert.equal(stDrained.data.draining, true);
+
+    // Cancel from drained releases draining and fires onCancel
+    const canc = await apiCall(port, "POST", "/internal/safe-restart/cancel", { includeOwner: false, body: {} });
+    assert.equal(canc.status, 200);
+    assert.equal(canc.data.cancelled, true);
+    assert.equal(canc.data.state, "idle");
+    assert.equal(canc.data.draining, false);
+    assert.equal(cancelledReasons.length, 1);
+    assert.equal(cancelledReasons[0].reason, "cli-update");
+
+    // Hold when already idle transitions to drained immediately and auto-releases on holdTimeoutMs
+    const immHold = await apiCall(port, "POST", "/internal/safe-restart", {
+      includeOwner: false,
+      body: { mode: "normal", action: "hold", reason: "timeout-test", holdTimeoutMs: 1000 },
+    });
+    assert.equal(immHold.status, 200);
+    assert.equal(immHold.data.state, "drained");
+    assert.equal(restartCount, 0);
+
+    const timeoutWait = Date.now() + 2500;
+    while (Date.now() < timeoutWait) {
+      const st = await apiCall(port, "GET", "/internal/safe-restart");
+      if (st.data.state === "idle") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const afterTimeout = await apiCall(port, "GET", "/internal/safe-restart");
+    assert.equal(afterTimeout.data.state, "idle");
+    assert.equal(afterTimeout.data.draining, false);
+  } finally {
+    try { gate.resolve(); } catch {}
+    await new Promise((resolve) => srv.server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
