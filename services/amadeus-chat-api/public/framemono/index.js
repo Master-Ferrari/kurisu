@@ -24,6 +24,47 @@ export function classifyTextareaEnterKey(e, enterNewline = false) {
   return enterNewline ? 'newline' : 'submit';
 }
 
+export function buildInlineCaretActionSegments({
+  value = '',
+  selStart = null,
+  selEnd = null,
+  text = '',
+  shortText = '',
+  maxWidthCells = 0,
+  measure = textWidth,
+} = {}) {
+  const raw = String(value ?? '');
+  const hasStart = typeof selStart === 'number' && Number.isFinite(selStart);
+  const hasEnd = typeof selEnd === 'number' && Number.isFinite(selEnd);
+  const caret = hasEnd && hasStart
+    ? Math.max(0, Math.min(raw.length, Math.max(selStart, selEnd)))
+    : hasStart
+      ? Math.max(0, Math.min(raw.length, selStart))
+      : hasEnd
+        ? Math.max(0, Math.min(raw.length, selEnd))
+        : raw.length;
+  const fullLabel = String(text ?? '');
+  const altLabel = String(shortText ?? '');
+  const label =
+    maxWidthCells > 0 && altLabel && measure(fullLabel) > maxWidthCells
+      ? altLabel
+      : fullLabel;
+  const before = raw.slice(0, caret);
+  const after = raw.slice(caret);
+  const padBefore = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+  const padAfter = after.length > 0 && !/^\s/.test(after) ? ' ' : '';
+  return {
+    caret,
+    before,
+    padBefore,
+    label,
+    padAfter,
+    after,
+    hidePlaceholder: raw.length === 0,
+    reflowText: after.length > 0,
+  };
+}
+
 const ACTIVE_MENU_VIEWS = new Set();
 
 function menuBranch(menu, index) {
@@ -863,6 +904,21 @@ function fmSelectionRegionEqual(a, b) {
   return true;
 }
 
+function fmInlineActionEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.key === b.key &&
+    a.text === b.text &&
+    a.shortText === b.shortText &&
+    a.label === b.label &&
+    a.color === b.color &&
+    a.hoverColor === b.hoverColor &&
+    a.intent === b.intent &&
+    Boolean(a.keepSelection) === Boolean(b.keepSelection)
+  );
+}
+
 function fmItemVisuallyEqual(a, b) {
   if (a === b) return true;
   if (!a || !b) return false;
@@ -926,6 +982,7 @@ function fmItemVisuallyEqual(a, b) {
   if (a.type === 'menu') return fmMenuOptionsEqual(a.options, b.options);
   if (a.type === 'selectionRegion') return fmSelectionRegionEqual(a, b);
   if (a.type === 'selectableText') return fmFlatArrayEqual(a.lines, b.lines);
+  if (a.type === 'textarea') return fmInlineActionEqual(a.inlineAction, b.inlineAction);
   return true;
 }
 
@@ -1682,6 +1739,7 @@ export class FrameMono {
       if (!keepIds.has(id)) {
         entry.view?.dispose();
         entry.caretMirror?.remove();
+        entry.inlineActionEl?.remove();
         entry.ink?.remove();
         entry.rail?.remove();
         entry.scrim?.remove();
@@ -2099,6 +2157,7 @@ export class FrameMono {
     this.element.style.setProperty('--fm-ls', lsPx);
     for (const entry of this.nodes.values()) {
       if (entry.ink) this.syncInputInk(entry);
+      if (entry.inlineActionEl || entry.item?.inlineAction) this.syncInlineAction(entry);
     }
   }
 
@@ -2164,6 +2223,9 @@ export class FrameMono {
 
   setPalette(nextPalette = {}) {
     this.palette = { ...this.palette, ...nextPalette };
+    for (const entry of this.nodes.values()) {
+      if (entry.inlineActionEl || entry.item?.inlineAction) this.syncInlineAction(entry);
+    }
     this._bumpGeometry();
     this.applyPaletteVars();
     for (const entry of this.nodes.values()) {
@@ -2194,6 +2256,7 @@ export class FrameMono {
     this._bumpGeometry();
     for (const entry of this.nodes.values()) {
       if (entry.ink) this.syncInputInk(entry);
+      if (entry.inlineActionEl || entry.item?.inlineAction) this.syncInlineAction(entry);
       if (entry.view) {
         entry.view.setBoxGap(next);
       }
@@ -2354,6 +2417,7 @@ export class FrameMono {
           if (entry.dragging) entry.dragging = false;
           entry.view?.dispose();
           entry.caretMirror?.remove();
+        entry.inlineActionEl?.remove();
           entry.ink?.remove();
           entry.rail?.remove();
           entry.scrim?.remove();
@@ -2564,6 +2628,7 @@ export class FrameMono {
     if (entry && entry.el.tagName.toLowerCase() !== tag) {
       entry.view?.dispose();
       entry.caretMirror?.remove();
+        entry.inlineActionEl?.remove();
       entry.rail?.remove();
       entry.scrim?.remove();
       entry.el.remove();
@@ -2624,10 +2689,12 @@ export class FrameMono {
         enableRightClickPaste(el);
         el.addEventListener('scroll', () => {
           if (entry.ink) entry.ink.firstChild.style.transform = `translate(${-el.scrollLeft}px, ${-el.scrollTop}px)`;
+          if (entry.inlineActionEl || entry.item?.inlineAction) this.syncInlineAction(entry);
         }, { passive: true });
         for (const event of ['compositionstart', 'compositionend']) {
           el.addEventListener(event, () => {
             entry.composing = event === 'compositionstart';
+            if (entry.inlineActionEl || entry.item?.inlineAction) this.syncInlineAction(entry);
             this.syncInputInk(entry);
           });
         }
@@ -2636,12 +2703,18 @@ export class FrameMono {
         entry.item.value = el.value;
         this.syncInputInk(entry);
         entry.item.onInput?.(el.value);
+        if (entry.inlineActionEl || entry.item?.inlineAction) this.syncInlineAction(entry);
         if (tag === 'textarea') this.updateTextareaScrollbar(entry);
         this.paint();
       });
       if (tag === 'textarea') {
         el.spellcheck = false;
         el.setAttribute('autocorrect', 'off');
+        for (const event of ['focus', 'blur', 'keyup', 'pointerup', 'selectionchange']) {
+          el.addEventListener(event, () => {
+            if (entry.inlineActionEl || entry.item?.inlineAction) this.syncInlineAction(entry);
+          });
+        }
         if (item.nativeText !== false && !CSS.supports('caret-shape', 'block')) this.installWideCaret(entry);
         el.addEventListener('scroll', () => {
           this.updateTextareaScrollbar(entry);
@@ -2811,6 +2884,7 @@ export class FrameMono {
       }
     }
     if (tag === 'input' || tag === 'textarea') this.syncInputInk(entry);
+    if (tag === 'textarea') this.syncInlineAction(entry);
   }
 
   reconcileZoomMedia(item) {
@@ -2819,6 +2893,7 @@ export class FrameMono {
     if (entry && (!entry.isZoomMedia || entry.mediaTag !== mediaTag)) {
       entry.view?.dispose();
       entry.caretMirror?.remove();
+        entry.inlineActionEl?.remove();
       entry.rail?.remove();
       entry.scrim?.remove();
       entry.el.remove();
@@ -3411,6 +3486,7 @@ export class FrameMono {
         entry.inkValue = null;
         el.classList.remove('fm-custom-ink');
         entry.caretMirror?.classList.remove('fm-custom-ink');
+        entry.inlineActionEl?.classList.remove('fm-custom-ink');
       }
       return;
     }
@@ -3436,6 +3512,7 @@ export class FrameMono {
       entry.inkValue = null;
       el.classList.add('fm-custom-ink');
       entry.caretMirror?.classList.add('fm-custom-ink');
+      entry.inlineActionEl?.classList.add('fm-custom-ink');
     }
     const ink = entry.ink;
     const lines = ink.firstChild;
@@ -3496,6 +3573,115 @@ export class FrameMono {
     }
     entry.syncCaret = sync;
     entry.caretMirror = mirror;
+  }
+
+  syncInlineAction(entry) {
+    const { el, item } = entry;
+    if (!el || el.tagName !== 'TEXTAREA') return;
+    const action = item?.inlineAction;
+    if (!action || !action.text || item.disabled || entry.composing || item.nativeText === false) {
+      if (entry.inlineActionEl) {
+        entry.inlineActionEl.remove();
+        entry.inlineActionEl = null;
+        entry.inlineActionBefore = null;
+        entry.inlineActionBtn = null;
+        entry.inlineActionAfter = null;
+      }
+      el.classList.remove('fm-has-inline-action', 'fm-inline-action-masked');
+      if (entry.ink) entry.ink.style.visibility = '';
+      return;
+    }
+    if (!entry.inlineActionEl) {
+      const box = document.createElement('div');
+      box.className = 'fm-inline-action';
+      const beforeNode = document.createElement('span');
+      beforeNode.className = 'fm-inline-action-before';
+      const btn = document.createElement('span');
+      btn.className = 'fm-inline-action-btn';
+      btn.setAttribute('role', 'button');
+      btn.tabIndex = -1;
+      const afterNode = document.createElement('span');
+      afterNode.className = 'fm-inline-action-after';
+      box.append(beforeNode, btn, afterNode);
+      btn.addEventListener('mousedown', (e) => {
+        if (e.button === 0 && entry.item?.inlineAction?.keepSelection) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      });
+      btn.addEventListener('pointerdown', (e) => {
+        if (e.button === 0) e.stopPropagation();
+      });
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const cur = entry.item?.inlineAction;
+        if (!cur || entry.item?.disabled) return;
+        cur.onActivate?.(e);
+      });
+      entry.inlineActionEl = box;
+      entry.inlineActionBefore = beforeNode;
+      entry.inlineActionBtn = btn;
+      entry.inlineActionAfter = afterNode;
+    }
+    const box = entry.inlineActionEl;
+    const beforeNode = entry.inlineActionBefore;
+    const btn = entry.inlineActionBtn;
+    const afterNode = entry.inlineActionAfter;
+    const anchor = entry.ink?.isConnected ? entry.ink : el;
+    if (!box.isConnected) anchor.after(box);
+    const { left, top, width, height } = el.style;
+    Object.assign(box.style, { left, top, width, height });
+    box.inert = el.inert;
+    box.classList.toggle('fm-custom-ink', el.classList.contains('fm-custom-ink'));
+
+    const widthCells = Math.max(1, (item.width ?? 1) - 1);
+    const fullText = buttonText(action.text, false, true);
+    const shortText = action.shortText ? buttonText(action.shortText, false, true) : '';
+    const seg = buildInlineCaretActionSegments({
+      value: el.value,
+      selStart: el.selectionStart,
+      selEnd: el.selectionEnd,
+      text: fullText,
+      shortText,
+      maxWidthCells: widthCells,
+    });
+    beforeNode.textContent = seg.before + seg.padBefore;
+    btn.textContent = seg.label;
+    afterNode.textContent = seg.padAfter + seg.after;
+    btn.setAttribute('aria-label', action.label ?? seg.label);
+    const restingColor = action.color ?? this.palette.light ?? this.palette.positive;
+    const hoverColor = action.hoverColor ?? intentHoverColor(action.intent, this.palette);
+    btn.style.setProperty('--fm-inline-action-color', restingColor);
+    btn.style.setProperty('--fm-inline-action-hover', hoverColor);
+
+    el.classList.toggle('fm-has-inline-action', seg.hidePlaceholder);
+    box.scrollTop = el.scrollTop;
+    box.scrollLeft = el.scrollLeft;
+
+    let scrolledOutOfSync = false;
+    if (typeof box.getBoundingClientRect === 'function' && typeof btn.getBoundingClientRect === 'function') {
+      const mRect = box.getBoundingClientRect();
+      const bRect = btn.getBoundingClientRect();
+      if (mRect.height > 0 && bRect.height > 0) {
+        if (bRect.bottom > mRect.bottom + 1) {
+          const step = Math.max(1, this.cellHeight);
+          const delta = Math.ceil((bRect.bottom - mRect.bottom) / step) * step;
+          box.scrollTop += delta;
+          scrolledOutOfSync = true;
+        } else if (bRect.top < mRect.top - 1) {
+          const step = Math.max(1, this.cellHeight);
+          const delta = Math.ceil((mRect.top - bRect.top) / step) * step;
+          box.scrollTop = Math.max(0, box.scrollTop - delta);
+          scrolledOutOfSync = true;
+        }
+      }
+    }
+
+    const masked = Boolean(seg.reflowText || scrolledOutOfSync);
+    el.classList.toggle('fm-inline-action-masked', masked);
+    box.classList.toggle('fm-inline-action-reflow', masked);
+    if (entry.ink) entry.ink.style.visibility = masked ? 'hidden' : '';
   }
 
   drawScrollbar(entry) {
@@ -4830,6 +5016,7 @@ export class FrameMono {
   }
 
   dispose() {
+    for (const entry of this.nodes.values()) entry.inlineActionEl?.remove();
     for (const entry of this.nodes.values()) {
       entry.view?.dispose();
       entry.scrim?.remove();

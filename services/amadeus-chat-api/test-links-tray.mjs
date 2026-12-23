@@ -21,7 +21,7 @@ const { buildMessageItems } = await import('./public/modules/messages.js');
 const { createSnapshotsPane } = await import('./public/modules/snapshots-pane.js');
 const { createWebPane } = await import('./public/modules/web-artifacts.js');
 const { PALETTE, THEMES } = await import('./public/modules/constants.js');
-const { textWidth } = await import('./public/framemono/index.js');
+const { textWidth, buildInlineCaretActionSegments, buttonText } = await import('./public/framemono/index.js');
 const quotes = await import('./public/modules/message-quotes.js');
 
 test.after(() => {
@@ -556,4 +556,127 @@ test('message text quotes format cleanly for agent, parse as inline buttons, and
   assert.deepEqual(openedRefs, [
     ['amadeus://chat/1369d88dd8f54be7/1', '«фрагмент который переносится на следующую строчку»'],
   ]);
+});
+
+test('inline caret quote action places (tab: цитата) directly after the caret across empty, end, middle, selection and narrow widths', () => {
+  const full = buttonText('[tab: цитата]', false, true);
+  const short = buttonText('[цитата]', false, true);
+  assert.equal(full, '(tab: цитата)');
+  assert.equal(short, '(цитата)');
+
+  // 1. Empty composer hides placeholder and starts at col 0 without leading/trailing spaces
+  const empty = buildInlineCaretActionSegments({
+    value: '',
+    selStart: 0,
+    selEnd: 0,
+    text: full,
+    shortText: short,
+    maxWidthCells: 40,
+  });
+  assert.deepEqual(empty, {
+    caret: 0,
+    before: '',
+    padBefore: '',
+    label: '(tab: цитата)',
+    padAfter: '',
+    after: '',
+    hidePlaceholder: true,
+    reflowText: false,
+  });
+
+  // 2. Caret at end after non-space adds a single visual space, no reflow needed
+  const atEnd = buildInlineCaretActionSegments({
+    value: 'проверь',
+    selStart: 7,
+    selEnd: 7,
+    text: full,
+    shortText: short,
+    maxWidthCells: 40,
+  });
+  assert.equal(atEnd.before + atEnd.padBefore + atEnd.label + atEnd.padAfter + atEnd.after, 'проверь (tab: цитата)');
+  assert.equal(atEnd.hidePlaceholder, false);
+  assert.equal(atEnd.reflowText, false);
+
+  // 3. Caret at end after existing space does not double the space
+  const atEndSpace = buildInlineCaretActionSegments({
+    value: 'проверь ',
+    selStart: 8,
+    selEnd: 8,
+    text: full,
+    shortText: short,
+    maxWidthCells: 40,
+  });
+  assert.equal(atEndSpace.before + atEndSpace.padBefore + atEndSpace.label, 'проверь (tab: цитата)');
+  assert.equal(atEndSpace.reflowText, false);
+
+  // 4. Caret in the middle of text reflows the tail cleanly around the inline button
+  const inMiddle = buildInlineCaretActionSegments({
+    value: 'проверь этот кусок',
+    selStart: 8,
+    selEnd: 8,
+    text: full,
+    shortText: short,
+    maxWidthCells: 40,
+  });
+  assert.equal(inMiddle.before + inMiddle.padBefore + inMiddle.label + inMiddle.padAfter + inMiddle.after, 'проверь (tab: цитата) этот кусок');
+  assert.equal(inMiddle.reflowText, true);
+
+  // 5. Caret between two non-space chars adds spacing on both sides
+  const tightMiddle = buildInlineCaretActionSegments({
+    value: 'приветмир',
+    selStart: 6,
+    selEnd: 6,
+    text: full,
+    shortText: short,
+    maxWidthCells: 40,
+  });
+  assert.equal(tightMiddle.before + tightMiddle.padBefore + tightMiddle.label + tightMiddle.padAfter + tightMiddle.after, 'привет (tab: цитата) мир');
+  assert.equal(tightMiddle.reflowText, true);
+
+  // 6. Active selection in composer anchors right after selectionEnd
+  const withSelection = buildInlineCaretActionSegments({
+    value: 'замени это тут',
+    selStart: 7,
+    selEnd: 10,
+    text: full,
+    shortText: short,
+    maxWidthCells: 40,
+  });
+  assert.equal(withSelection.caret, 10);
+  assert.equal(withSelection.before + withSelection.padBefore + withSelection.label + withSelection.padAfter + withSelection.after, 'замени это (tab: цитата) тут');
+  assert.equal(withSelection.reflowText, true);
+
+  // 7. After newline starts flush at column 0 without leading space
+  const afterNewline = buildInlineCaretActionSegments({
+    value: 'строка 1\n',
+    selStart: 9,
+    selEnd: 9,
+    text: full,
+    shortText: short,
+    maxWidthCells: 40,
+  });
+  assert.equal(afterNewline.padBefore, '');
+  assert.equal(afterNewline.before + afterNewline.label, 'строка 1\n(tab: цитата)');
+
+  // 8. Ultra-narrow composer width falls back to compact (цитата)
+  const narrow = buildInlineCaretActionSegments({
+    value: '',
+    selStart: 0,
+    selEnd: 0,
+    text: full,
+    shortText: short,
+    maxWidthCells: 10,
+  });
+  assert.equal(narrow.label, '(цитата)');
+
+  // 9. Action color stands out from foreground text across all 14 themes (including monochrome amoled/my-led)
+  for (const theme of THEMES) {
+    const c = quotes.resolveQuoteActionColor(theme.palette);
+    assert.ok(c, `theme ${theme.id} has quote action color`);
+    assert.notEqual(
+      c.toLowerCase(),
+      theme.palette.foreground.toLowerCase(),
+      `theme ${theme.id}: inline quote color (${c}) must stand out from foreground (${theme.palette.foreground})`
+    );
+  }
 });

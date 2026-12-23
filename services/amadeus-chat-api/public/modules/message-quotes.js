@@ -49,6 +49,16 @@ export function formatQuoteButtonText(quoteText = '', maxWidth = QUOTE_BUTTON_MA
   return `(«${inner}»)`;
 }
 
+export function resolveQuoteActionColor(palette = null) {
+  if (!palette) return undefined;
+  const pos = palette.positive ?? palette.light;
+  const fg = palette.foreground;
+  if (pos && fg && String(pos).toLowerCase() === String(fg).toLowerCase()) {
+    return palette.muted ?? palette.dim ?? pos;
+  }
+  return pos ?? palette.muted;
+}
+
 export function resolveQuoteButtonPlacement({
   afterVoiceX,
   afterMicX,

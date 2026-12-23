@@ -8,7 +8,7 @@ import {
   QUOTE_HIGHLIGHT_MS,
   buildMessageQuoteRef,
   parseQuoteLabel,
-  resolveQuoteButtonPlacement,
+  resolveQuoteActionColor,
 } from './modules/message-quotes.js';
 import {
   COMPOSER_ATTACH_ROWS,
@@ -4964,6 +4964,7 @@ function buildMainItems() {
   const hasConsoleText = Boolean(state.console.inputText.trim());
   const vr = state.voiceRec;
   const textareaH = showVoiceBtn ? Math.max(1, composerRows - 1) : composerRows;
+  const quoteSel = chatSelected && isComposerActiveForQuote() ? activeMessageQuote : null;
 
   if (consoleFavsOpen) {
     const hoverOnly = window.matchMedia('(hover: hover)').matches;
@@ -5013,6 +5014,17 @@ function buildMainItems() {
     enterNewline: isMobileClient(),
     enterKeyHint: isMobileClient() ? 'enter' : 'send',
     disabled: consoleSelected ? false : (!state.activeKey || vr.status !== 'idle'),
+    inlineAction: quoteSel
+      ? {
+          key: `${quoteSel.paneId}:${quoteSel.chatRef}:${quoteSel.msgNum}:${quoteSel.text}`,
+          text: '[tab: цитата]',
+          shortText: '[цитата]',
+          color: resolveQuoteActionColor(PALETTE),
+          keepSelection: true,
+          label: 'цитировать выделенный текст (Tab)',
+          onActivate: () => applyMessageQuoteToComposer(resolveCurrentMessageQuote() || quoteSel),
+        }
+      : null,
     onInput: (v) => {
       if (state.rightView === 'console') {
         const hadAnyText = state.console.inputText.length > 0;
@@ -5156,17 +5168,7 @@ function buildMainItems() {
           },
         ];
       }
-      const quoteSel = isComposerActiveForQuote() ? activeMessageQuote : null;
-      const qPlace = quoteSel
-        ? resolveQuoteButtonPlacement({
-            afterVoiceX: micX,
-            afterMicX: micW ? micX + micW + 2 : micX,
-            rightLimitX: btnColX - 2,
-            hasMic: micW > 0,
-            measure: textWidth,
-          })
-        : null;
-      if (micOptions && !qPlace?.hideMic) {
+      if (micOptions) {
         items.push({
           id: 'btn-mic-select',
           type: 'menu',
@@ -5178,21 +5180,6 @@ function buildMainItems() {
           buttonSurface: 'composer',
           label: 'выбрать микрофон',
           options: micOptions,
-        });
-      }
-      if (qPlace) {
-        items.push({
-          id: 'btn-quote-selection',
-          type: 'button',
-          x: qPlace.x,
-          y: voiceY,
-          text: qPlace.text,
-          width: qPlace.width,
-          color: PALETTE.positive,
-          buttonSurface: 'composer',
-          keepSelection: true,
-          label: 'цитировать выделенный текст (Tab)',
-          onActivate: () => applyMessageQuoteToComposer(quoteSel),
         });
       }
     }
@@ -9490,7 +9477,10 @@ function syncMessageQuoteSelection() {
   const prev = activeMessageQuote;
   const next = resolveCurrentMessageQuote();
   activeMessageQuote = next;
-  if (Boolean(prev) !== Boolean(next)) {
+  if (
+    Boolean(prev) !== Boolean(next) ||
+    (prev && next && (prev.text !== next.text || prev.msgNum !== next.msgNum || prev.chatRef !== next.chatRef || prev.paneId !== next.paneId))
+  ) {
     draw();
   }
 }

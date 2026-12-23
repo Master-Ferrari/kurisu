@@ -34,6 +34,14 @@ input.fm-native-text,textarea.fm-native-text{opacity:1;z-index:4;pointer-events:
 input.fm-native-text:disabled,textarea.fm-native-text:disabled{opacity:0.42;pointer-events:none}
 input.fm-node::placeholder,textarea.fm-node::placeholder{opacity:1;color:var(--fm-placeholder);font-family:var(--fm-ff,inherit);font-size:var(--fm-fs,inherit);line-height:var(--fm-ch,inherit);font-weight:400;font-style:normal;letter-spacing:var(--fm-ls,0px);font-kerning:none;font-variant-ligatures:none;-webkit-text-fill-color:currentColor}
 textarea[data-fm-id="composer"]:focus::placeholder{opacity:0}
+textarea.fm-node.fm-has-inline-action::placeholder{opacity:0}
+textarea.fm-node.fm-inline-action-masked,textarea.fm-node.fm-inline-action-masked:focus,textarea.fm-node.fm-inline-action-masked::selection{color:transparent;-webkit-text-fill-color:transparent}
+.fm-inline-action{position:absolute;z-index:5;pointer-events:none;overflow:hidden;box-sizing:border-box;margin:0;padding:0;border:0;color:transparent;font-family:var(--fm-ff,inherit);font-size:var(--fm-fs,inherit);line-height:var(--fm-ch,inherit);font-weight:400;font-style:normal;letter-spacing:var(--fm-ls,0px);font-kerning:none;font-variant-ligatures:none;-webkit-text-size-adjust:100%;text-size-adjust:100%;white-space:pre-wrap;word-break:break-word;user-select:none;-webkit-user-select:none}
+.fm-inline-action.fm-custom-ink{font-family:var(--fm-symbol-font,var(--fm-ff)),var(--fm-ff)}
+.fm-inline-action.fm-inline-action-reflow{color:var(--fm-ink)}
+.fm-inline-action-btn{display:inline;pointer-events:auto;cursor:pointer;white-space:nowrap;color:var(--fm-inline-action-color,var(--fm-pos));outline:0}
+.fm-inline-action-btn:hover,.fm-inline-action-btn:focus-visible{color:var(--fm-inline-action-hover,var(--fm-amber,var(--fm-light,var(--fm-pos))))}
+.fm-inline-action-btn:active{color:var(--fm-inline-action-hover,var(--fm-amber,var(--fm-light,var(--fm-pos))));text-shadow:0.6px 0 0 currentColor}
 textarea[data-fm-id="composer"][placeholder*="\a"]:placeholder-shown:not(:focus){
   --fm-hint-mask:linear-gradient(to bottom,#000 var(--fm-placeholder-lead-height),rgba(0,0,0,.6) var(--fm-placeholder-lead-height));
   -webkit-mask-image:var(--fm-hint-mask);
