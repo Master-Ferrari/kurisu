@@ -398,10 +398,14 @@ describe("buildNoticesModal framed cards", () => {
     assert.equal(scroll?.height, overlay.height - 2);
     const byId = (id) => scroll.items.find((it) => it.id === id);
 
-    // Help-style "новенькое" header + horizontal divider between new and read cards
-    assert.equal(byId("nt-hdr-new")?.text, "новенькое");
-    const newDiv = byId("nt-new-div");
-    assert.ok(newDiv && /^─+$/.test(newDiv.text));
+    // No "новенькое" header; divider between new and read cards carries "прочитанное" at the start
+    assert.equal(byId("nt-hdr-new"), undefined);
+    const readDiv = byId("nt-read-div");
+    const readDivLabel = byId("nt-read-div-label");
+    assert.ok(readDiv && /^─+$/.test(readDiv.text));
+    assert.equal(readDivLabel?.text, " прочитанное ");
+    assert.equal(readDivLabel?.y, readDiv.y);
+    assert.equal(readDivLabel?.x, readDiv.x + 2);
 
     // Each notice has its own calm-bordered box of height 3 when collapsed
     const longCard = byId(`nt-card-${longItem.id}`);
@@ -411,7 +415,7 @@ describe("buildNoticesModal framed cards", () => {
     assert.equal(shortCard?.type, "box");
     assert.equal(shortCard?.height, 3);
     assert.equal(longCard.color, shortCard.color);
-    assert.ok(longCard.y < newDiv.y && newDiv.y < shortCard.y);
+    assert.ok(longCard.y < readDiv.y && readDiv.y < shortCard.y);
 
     // Left and right vertical dividers align identically across ALL cards
     const lDivTop = byId(`nt-ldiv-top-${longItem.id}`);

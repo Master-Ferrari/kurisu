@@ -134,7 +134,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.104';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.105';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -156,7 +156,7 @@ import {
   recordNotice,
   removeNoticeById,
   saveNoticeHistory,
-} from './modules/notices-modal.js?v=1.4.1';
+} from './modules/notices-modal.js?v=1.4.2';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=notices1';
 import {

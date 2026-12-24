@@ -760,26 +760,32 @@ export function buildNoticesModal(ctx, m, modalCloseBtn) {
     const newItems = list.filter((it) => freshIds.has(it.id));
     const oldItems = list.filter((it) => !freshIds.has(it.id));
     if (newItems.length > 0 && oldItems.length > 0) {
-      scrollItems.push({
-        id: 'nt-hdr-new',
-        type: 'text',
-        x: cardX,
-        y: ry++,
-        width: cardW,
-        text: 'новенькое',
-        color: PALETTE.light,
-      });
       newItems.forEach(pushCard);
       ry++;
+      const divY = ry++;
       scrollItems.push({
-        id: 'nt-new-div',
+        id: 'nt-read-div',
         type: 'text',
         x: cardX,
-        y: ry++,
+        y: divY,
         width: cardW,
         text: '─'.repeat(cardW),
         color: PALETTE.line,
       });
+      const divLbl = ` ${fitText('прочитанное', Math.max(4, cardW - 6), true)} `;
+      const divLblW = textWidth(divLbl);
+      if (cardW >= divLblW + 4) {
+        scrollItems.push({
+          id: 'nt-read-div-label',
+          type: 'text',
+          x: cardX + 2,
+          y: divY,
+          width: divLblW,
+          text: divLbl,
+          color: PALETTE.muted,
+          bg: PALETTE.background,
+        });
+      }
       ry++;
       oldItems.forEach(pushCard);
     } else {
