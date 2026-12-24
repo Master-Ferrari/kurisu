@@ -1052,9 +1052,12 @@ export function createAmadeusDb({ dbPath }) {
   function markSessionRead(sessionKey, owner, entryId) {
     return db.prepare(`
       UPDATE sessions SET unread = 0 WHERE session_key = ? AND owner = ? AND unread = 1
-      AND (? IS NULL OR ? = (SELECT entry_id FROM messages
-        WHERE session_key = sessions.session_key AND status != 'streaming' ORDER BY seq DESC LIMIT 1))
-    `).run(sessionKey, owner, entryId, entryId).changes > 0;
+      AND (? IS NULL
+        OR (? = '' AND NOT EXISTS (SELECT 1 FROM messages
+          WHERE session_key = sessions.session_key AND status != 'streaming'))
+        OR ? = (SELECT entry_id FROM messages
+          WHERE session_key = sessions.session_key AND status != 'streaming' ORDER BY seq DESC LIMIT 1))
+    `).run(sessionKey, owner, entryId, entryId, entryId).changes > 0;
   }
 
   function deleteSession(sessionKey, owner) {

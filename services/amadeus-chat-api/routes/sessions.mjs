@@ -718,6 +718,7 @@ export async function handleSessionRoutes({
     }
     if (typeof body.pinned === "boolean" && !branch) patch.pinned = body.pinned;
     if (typeof body.muted === "boolean") db.setSessionMuted(owner, key, body.muted);
+    if (typeof body.unread === "boolean") patch.unread = body.unread;
     if (typeof body.autoApprove === "boolean") patch.autoApprove = body.autoApprove;
     if (typeof body.readOnly === "boolean") patch.readOnly = body.readOnly;
     if (typeof body.model === "string" && body.model.trim()) {

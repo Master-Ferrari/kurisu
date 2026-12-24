@@ -1998,6 +1998,14 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
       return list.data.sessions.find(session => session.key === codexKey);
     };
     assert.deepEqual(sessionIndicator(await listedChat()), { text: "○", color: PALETTE.dim });
+    // Empty dialog marked unread can be cleared with entryId: ""
+    assert.equal((await apiCall(port, "POST", "/app/api/sessions/patch", {
+      body: { sessionKey: codexKey, unread: true },
+    })).data.session.unread, true);
+    assert.equal((await apiCall(port, "POST", "/app/api/sessions/read", {
+      body: { sessionKey: codexKey, entryId: "" },
+    })).data.cleared, true);
+    assert.equal((await listedChat()).unread, false);
 
     assert.equal((await listedChat()).contextUsed, null);
     const context = (key, verify = false, owner = ADMIN_OWNER) =>
@@ -2087,6 +2095,25 @@ test("5. Full HTTP + SSE + Bi-directional Telegram + Capability Gating integrati
     assert.deepEqual(sessionIndicator(read), { text: "○", color: PALETTE.dim });
     assert.deepEqual(sessionIndicator({ ...read, pinned: true }), { text: "☆", color: PALETTE.dim });
     assert.deepEqual(sessionIndicator({ ...read, pinned: true, unread: true }), { text: "★", color: PALETTE.green });
+
+    // Manual mark unread/read via /app/api/sessions/patch (without bumping updatedAt)
+    const markedUnread = await apiCall(port, "POST", "/app/api/sessions/patch", {
+      body: { sessionKey: codexKey, unread: true },
+    });
+    assert.equal(markedUnread.status, 200);
+    assert.equal(markedUnread.data.session.unread, true);
+    assert.equal(markedUnread.data.session.updatedAt, read.updatedAt);
+    assert.deepEqual(sessionIndicator(await listedChat()), { text: "●", color: PALETTE.green });
+    // Empty entryId must NOT clear unread on a non-empty dialog
+    assert.equal((await readEntry("")).data.cleared, false);
+    assert.equal((await listedChat()).unread, true);
+    // Manual mark read via /app/api/sessions/patch
+    const markedRead = await apiCall(port, "POST", "/app/api/sessions/patch", {
+      body: { sessionKey: codexKey, unread: false },
+    });
+    assert.equal(markedRead.status, 200);
+    assert.equal(markedRead.data.session.unread, false);
+    assert.equal((await listedChat()).unread, false);
 
     // Verify outbound TG echo + assistant reply were sent & linked
     const sendMsgCalls = tgCalls.filter((c) => c.method === "sendMessage");
@@ -5473,6 +5500,7 @@ test("chat settings card exposes separate ask-in-subchat and ask-in-new-chat but
     patchActiveSession() {},
     togglePinSession() {},
     toggleMuteSession: (s) => calls.push({ key: s.key, muted: !s.muted }),
+    toggleUnreadSession: (s) => calls.push({ key: s.key, unread: !s.unread }),
     setSessionPermissions() {},
     syncActiveSessionToTelegram() {},
     compactActiveSession() {},
@@ -5578,6 +5606,42 @@ test("chat settings card exposes separate ask-in-subchat and ask-in-new-chat but
     { session: { ...subSess, muted: false }, maxWidth: 72, isModal: true }
   );
   assert.equal(unmutedCard.items.find((i) => i.id === "cs-mute").text, "[замьютить]");
+
+  // Created dialog options modal includes [отметить непрочитанным] / [отметить прочитанным], hidden for new/legacy
+  const normalSess = {
+    key: "v3:codex:1:unread-test",
+    title: "тест непрочитанного",
+    projectId: "p1",
+    engine: "codex",
+    model: "openai/gpt-5",
+    unread: false,
+    workspace: { mode: "none" },
+    mcps: [],
+  };
+  for (const maxWidth of [72, 58, 40, 28]) {
+    const uCtx = makeCtx(normalSess);
+    uCtx.state.modal = { kind: "chat-settings", sessionKey: normalSess.key };
+    const uCard = buildChatSettingsCardItems(uCtx, { session: normalSess, maxWidth, isModal: true });
+    const uBtn = uCard.items.find((i) => i.id === "cs-unread");
+    assert.ok(uBtn, `expected cs-unread at w=${maxWidth}`);
+    if (maxWidth >= 40) assert.equal(uBtn.text, "[отметить непрочитанным]");
+    assert.ok(uBtn.x + uBtn.text.length <= uCard.width - 1);
+    if (maxWidth === 72) {
+      uBtn.onActivate();
+      assert.equal(uCtx.state.modal, null);
+      assert.deepEqual(calls.at(-1), { key: normalSess.key, unread: true });
+    }
+  }
+  const alreadyUnread = { ...normalSess, unread: true };
+  const readCard = buildChatSettingsCardItems(makeCtx(alreadyUnread), { session: alreadyUnread, maxWidth: 72, isModal: true });
+  assert.equal(readCard.items.find((i) => i.id === "cs-unread").text, "[отметить прочитанным]");
+  const newCard = buildChatSettingsCardItems(makeCtx(normalSess), { session: normalSess, maxWidth: 72, isModal: false });
+  assert.equal(newCard.items.find((i) => i.id === "cs-unread"), undefined);
+  const legacyCard = buildChatSettingsCardItems(
+    makeCtx({ ...normalSess, key: "legacy:99", legacy: true }),
+    { session: { ...normalSess, key: "legacy:99", legacy: true }, maxWidth: 72, isModal: true }
+  );
+  assert.equal(legacyCard.items.find((i) => i.id === "cs-unread"), undefined);
 
   // Sessions with nodeId render node + engine route prefix for codex/agy/claude without crashing
   for (const [engine, badge] of [

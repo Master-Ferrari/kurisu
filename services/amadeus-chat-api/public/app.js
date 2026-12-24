@@ -135,7 +135,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.96';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.97';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -3473,6 +3473,7 @@ function getUiCtx(pane = state) {
     sendTrackToSelfChat,
     togglePinSession,
     toggleMuteSession,
+    toggleUnreadSession,
     toggleAutoApprove,
     toggleReadOnly,
     setSessionPermissions,
@@ -4088,6 +4089,7 @@ async function restorePendingPaneViews(epoch) {
 
 function activatePane(id) {
   if (id === state.paneId || !panes.has(id)) return;
+  if (state.activeKey) manualUnreadByKey.delete(state.activeKey);
   activeMessageQuote = null;
   rememberSelection();
   frame.closeMenus();
@@ -5624,13 +5626,23 @@ function normalizeButtonColorsAndBounds(items) {
 
 // A session refresh replaces its object. A newly loaded history can also advance the entry ID.
 const readAttempts = new WeakMap();
+const manualUnreadByKey = new Map();
 function markDisplayedChatRead() {
   if (state.screen !== 'main' || state.rightView !== 'chat' || state.modal || state.loadingHistory ||
       (state.sidebarCollapsed && state.narrowSidebarOpen) || document.hidden || !document.hasFocus()) return;
   const session = activeSession();
-  if (editingLayout) return;
-  const entryId = state.messages.at(-1)?.entryId;
-  if (!session?.unread || !entryId || readAttempts.get(session) === entryId) return;
+  if (editingLayout || !session?.unread) return;
+  const entryId = state.messages.at(-1)?.entryId || '';
+  if (manualUnreadByKey.has(session.key)) {
+    const suppressed = manualUnreadByKey.get(session.key);
+    if (suppressed === null) {
+      manualUnreadByKey.set(session.key, entryId);
+      return;
+    }
+    if (suppressed === entryId) return;
+    manualUnreadByKey.delete(session.key);
+  }
+  if (readAttempts.get(session) === entryId) return;
   readAttempts.set(session, entryId);
   api('/app/api/sessions/read', { method: 'POST', body: JSON.stringify({ sessionKey: session.key, entryId }) })
     .then(result => {
@@ -7026,6 +7038,7 @@ async function markProjectRead(projectId) {
             method: 'POST',
             body: JSON.stringify({ sessionKey: target.key }),
           });
+          manualUnreadByKey.delete(target.key);
           target.unread = false;
           const live = state.sessions.find((s) => s.key === target.key);
           if (live) live.unread = false;
@@ -7148,6 +7161,7 @@ async function patchSession(key, patch) {
     if (patch.title) showNotice(`переименовано: ${patch.title}`);
     else if (patch.pinned !== undefined) showNotice(patch.pinned ? 'диалог закреплён' : 'диалог откреплён');
     else if (patch.muted !== undefined) showNotice(patch.muted ? 'подчат замьючен' : 'подчат размьючен');
+    else if (patch.unread !== undefined) showNotice(patch.unread ? 'диалог отмечен непрочитанным' : 'диалог отмечен прочитанным');
     else if (patch.autoApprove !== undefined) showNotice(patch.autoApprove ? 'автоапрув команд для диалога: вкл' : 'автоапрув команд для диалога: выкл');
     else if (patch.readOnly !== undefined) showNotice(patch.readOnly ? 'режим только чтение: вкл' : 'режим только чтение: выкл');
     else if (patch.model) showNotice(`модель: ${patch.model.split('/').pop()}`);
@@ -7198,6 +7212,31 @@ async function toggleMuteSession(session) {
   await patchSession(session.key, { muted: !session.muted });
 }
 
+async function toggleUnreadSession(session) {
+  if (!session?.key || session.legacy) return;
+  const next = !session.unread;
+  const openPane = state.activeKey === session.key
+    ? state
+    : [...panes.values()].find((p) => p.activeKey === session.key);
+  if (next) {
+    if (openPane) {
+      manualUnreadByKey.set(
+        session.key,
+        openPane.loadingHistory ? null : (openPane.messages.at(-1)?.entryId || '')
+      );
+    }
+  } else {
+    manualUnreadByKey.delete(session.key);
+  }
+  session.unread = next;
+  draw();
+  const ok = await patchSession(session.key, { unread: next });
+  if (!ok) {
+    if (next) manualUnreadByKey.delete(session.key);
+    await refreshSessions().catch(() => {});
+  }
+}
+
 async function toggleAutoApprove(session) {
   const next = !session.autoApprove;
   session.autoApprove = next;
@@ -7222,6 +7261,7 @@ async function setSessionPermissions(session, { readOnly = false, autoApprove = 
 }
 
 function clearDeletedChat(key) {
+  manualUnreadByKey.delete(key);
   delete state.draftsBySession[key];
   delete state.draftAttachmentsBySession[key];
   delete state.uploadingAttachmentsBySession[key];
@@ -7413,6 +7453,7 @@ async function selectSession(key, opts = {}) {
   pane.hiddenScroll = null;
   const prevKey = pane.activeKey;
   if (prevKey && prevKey !== key) {
+    manualUnreadByKey.delete(prevKey);
     speechPlayer.stop();
     if (pane.voiceRec?.status === 'recording') {
       stopVoiceRecording(true, pane.voiceRec);
@@ -10265,6 +10306,7 @@ async function sendMessage(overrideText = null, opts = null) {
     pane.pendingAttachments = [];
   }
   const sendKey = pane.activeKey;
+  manualUnreadByKey.delete(sendKey);
   const clientMessageId = makeClientMessageId();
   const postMessage = () => api('/app/api/sessions/send', {
     method: 'POST',

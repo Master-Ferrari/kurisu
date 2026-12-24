@@ -83,6 +83,7 @@ export function buildChatSettingsCardItems(
     patchActiveSession,
     togglePinSession,
     toggleMuteSession,
+    toggleUnreadSession,
     toggleAutoApprove,
     toggleReadOnly,
     setSessionPermissions,
@@ -170,6 +171,21 @@ export function buildChatSettingsCardItems(
         else togglePinSession(s);
       },
     },
+    ...(isModal && !isLegacy
+      ? [
+          {
+            key: 'unread',
+            text:
+              '[' +
+              fitText(s.unread ? 'отметить прочитанным' : 'отметить непрочитанным', Math.max(8, col1MaxW - 2), true) +
+              ']',
+            onActivate: () => {
+              state.modal = null;
+              toggleUnreadSession?.(s);
+            },
+          },
+        ]
+      : []),
     ...(!isLegacy
       ? [
           {
