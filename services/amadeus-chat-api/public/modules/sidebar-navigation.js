@@ -185,6 +185,7 @@ function normalizeRowButtons(rowSpec, pluginKey) {
       intent,
       onActivate: typeof btn.onActivate === 'function' ? btn.onActivate : undefined,
       onSecondaryActivate: typeof btn.onSecondaryActivate === 'function' ? btn.onSecondaryActivate : undefined,
+      onContextMenu: typeof btn.onContextMenu === 'function' ? btn.onContextMenu : undefined,
     });
   }
   return out;
@@ -339,6 +340,7 @@ export function layoutPluginSidebarRow(rowSpec, { y = 0, maxWidth = 30, palette 
 
   const activeColor = palette?.foreground ?? PALETTE.foreground;
   const dimColor = palette?.dim ?? PALETTE.dim;
+  const rowOnContextMenu = typeof rowSpec?.onContextMenu === 'function' ? rowSpec.onContextMenu : undefined;
   const rowItems = [];
   let cx = 1;
   let endX = 1;
@@ -347,6 +349,7 @@ export function layoutPluginSidebarRow(rowSpec, { y = 0, maxWidth = 30, palette 
   chosenButtons.forEach((btn, i) => {
     const text = fitted.texts[i];
     const width = singleFullWidth ? availW : fitted.widths[i];
+    const onContextMenu = btn.onContextMenu || rowOnContextMenu;
     const item = {
       id: btn.id,
       type: 'button',
@@ -366,6 +369,7 @@ export function layoutPluginSidebarRow(rowSpec, { y = 0, maxWidth = 30, palette 
             : {}),
       ...(btn.onActivate ? { onActivate: btn.onActivate } : {}),
       ...(btn.onSecondaryActivate ? { onSecondaryActivate: btn.onSecondaryActivate } : {}),
+      ...(onContextMenu ? { onContextMenu } : {}),
     };
     rowItems.push(item);
     endX = cx + fitted.widths[i];
@@ -384,6 +388,7 @@ export function layoutPluginSidebarRow(rowSpec, { y = 0, maxWidth = 30, palette 
       openUp: true,
       buttonSurface: 'sidebar',
       label: 'ещё действия',
+      ...(rowOnContextMenu ? { onContextMenu: rowOnContextMenu } : {}),
       options: overflowButtons.map((btn) => ({
         text: btn.fullLabel,
         ...(btn.intent ? { intent: btn.intent } : {}),

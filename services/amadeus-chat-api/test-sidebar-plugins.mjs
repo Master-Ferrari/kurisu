@@ -428,3 +428,139 @@ test('runIsolated bridges amadeus.sidebar RPC and click callbacks cleanly', asyn
     globalThis.Worker = prevWorker;
   }
 });
+
+test('layoutPluginSidebarRow attaches row and per-button onContextMenu including overflow menu', () => {
+  const calls = [];
+  const rowSpec = {
+    pluginId: 'radio',
+    onContextMenu: () => calls.push('row'),
+    buttons: [
+      { id: 'play', text: 'радио', shortText: 'рд', onActivate: () => calls.push('play'), onSecondaryActivate: () => calls.push('pane') },
+      { id: 'fav', text: 'избранное', shortText: 'изб', onContextMenu: () => calls.push('custom') },
+    ],
+  };
+
+  const wide = layoutPluginSidebarRow(rowSpec, { y: 0, maxWidth: 30, palette: TEST_PALETTE });
+  assert.equal(wide.length, 2);
+  wide[0].onContextMenu();
+  wide[0].onSecondaryActivate();
+  wide[1].onContextMenu();
+  assert.deepEqual(calls, ['row', 'pane', 'custom']);
+
+  const manySpec = {
+    pluginId: 'many',
+    onContextMenu: () => calls.push('overflow-settings'),
+    buttons: ['один', 'два', 'три', 'четыре', 'пять'].map((t, i) => ({
+      id: `b${i}`,
+      text: t,
+      icon: String(i + 1),
+    })),
+  };
+  const narrow = layoutPluginSidebarRow(manySpec, { y: 0, maxWidth: 11, palette: TEST_PALETTE });
+  const menu = narrow.find(it => it.type === 'menu');
+  assert.ok(menu);
+  assert.equal(typeof menu.onContextMenu, 'function');
+  menu.onContextMenu();
+  assert.equal(calls.at(-1), 'overflow-settings');
+});
+
+test('pluginRuntime wires right-click on modern and legacy sidebar plugin buttons to plugin settings', async () => {
+  const storageMap = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: k => storageMap.delete(k),
+  };
+
+  const opened = [];
+  const hostState = { rightView: 'chat' };
+  const runtime = createPluginRuntime({
+    getOwner: () => '42',
+    getClientId: () => 'c1',
+    getHostContext: () => ({ state: hostState, PALETTE: TEST_PALETTE }),
+    api: async () => ({}),
+    draw: () => {},
+    showNotice: () => {},
+    openPluginSettings: (id) => opened.push(id),
+  });
+
+  try {
+    const withSettingsCode = `
+      export default function (amadeus) {
+        amadeus.settings.setTab({ title: 'радио', controls: [{ type: 'text', text: 'ок' }] });
+        amadeus.sidebar.setRow({
+          buttons: [
+            { id: 'main', text: 'радио', onActivate: () => {} },
+            { id: 'mute', text: 'звук', onActivate: () => {} },
+          ],
+        });
+      }
+    `;
+    const withoutSettingsCode = `
+      export default function (amadeus) {
+        amadeus.sidebar.setRow({ text: 'прицел', onActivate: () => {} });
+      }
+    `;
+    const legacyOnDrawCode = `
+      export default function (amadeus) {
+        const fakeWin = { addEventListener() {}, removeEventListener() {} };
+        amadeus.addEventListener(fakeWin, 'amadeus:open-plugin-settings', () => {});
+        amadeus.onDraw((items) => {
+          items.push({ id: 'legacy-docked', type: 'button', x: 2, y: 20, text: '[лего]', buttonSurface: 'sidebar' });
+          items.push({ id: 'non-sidebar', type: 'button', x: 50, y: 10, text: '[чат]' });
+          const sess = items.find(it => it.id === 'scroll-sessions');
+          sess.items.push({ id: 'legacy-appended', type: 'button', x: 1, y: sess.sessionRows, text: '[низ]', buttonSurface: 'sidebar' });
+        });
+      }
+    `;
+
+    assert.equal(
+      await runtime.applyBundleLocally({ id: 'radio-ui', name: 'радио', code: withSettingsCode, sha256: 's1' }, { enabled: true, notify: false }),
+      true
+    );
+    assert.equal(
+      await runtime.applyBundleLocally({ id: 'scope-ui', name: 'прицел', code: withoutSettingsCode, sha256: 's2' }, { enabled: true, notify: false }),
+      true
+    );
+    assert.equal(
+      await runtime.applyBundleLocally({ id: 'legacy-ui', name: 'лего', code: legacyOnDrawCode, sha256: 's3' }, { enabled: true, notify: false }),
+      true
+    );
+
+    const box = { id: 'box-sidebar', x: 0, y: 1, width: 34, height: 24, dividers: [2, 4, 18] };
+    const sessions = { id: 'scroll-sessions', x: 1, y: 6, width: 33, height: 12, sessionRows: 1, contentRows: 1, items: [] };
+    const builtin = { id: 'btn-plugins', type: 'button', x: 2, y: 19, text: '[плагины]', buttonSurface: 'sidebar' };
+    const frame = [box, builtin, sessions];
+
+    runtime.runDrawHooks(frame, { screen: 'main', cols: 120, rows: 30 });
+    layoutSidebarNavigation(frame, TEST_PALETTE);
+
+    const nav = frame.find(it => it.id === 'scroll-sidebar-nav');
+    assert.ok(nav);
+
+    const radioMain = nav.items.find(it => it.id === 'plg-sb-radio-ui-main');
+    const radioMute = nav.items.find(it => it.id === 'plg-sb-radio-ui-mute');
+    const scopeBtn = nav.items.find(it => it.id === 'plg-sb-scope-ui-0');
+    const legacyDocked = nav.items.find(it => it.id === 'legacy-docked');
+    const legacyAppended = nav.items.find(it => it.id === 'legacy-appended');
+    const nonSidebar = frame.find(it => it.id === 'non-sidebar');
+
+    assert.equal(typeof radioMain?.onContextMenu, 'function');
+    assert.equal(typeof radioMute?.onContextMenu, 'function');
+    assert.equal(scopeBtn?.onContextMenu, undefined);
+    assert.equal(typeof legacyDocked?.onContextMenu, 'function');
+    assert.equal(typeof legacyAppended?.onContextMenu, 'function');
+    assert.equal(nonSidebar?.onContextMenu, undefined);
+
+    radioMain.onContextMenu();
+    radioMute.onContextMenu();
+    legacyDocked.onContextMenu();
+    legacyAppended.onContextMenu();
+    assert.deepEqual(opened, ['radio-ui', 'radio-ui', 'legacy-ui', 'legacy-ui']);
+  } finally {
+    runtime.stopAll();
+    globalThis.localStorage = prevStorage;
+  }
+});
+

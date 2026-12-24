@@ -152,7 +152,7 @@ import {
   requestPluginInstall,
 } from './modules/plugin-access.js?v=media1';
 import { coverPluginViews } from './modules/plugin-webview.js';
-import { buildPluginsPaneItems, openLegacyPluginSettings } from './modules/plugins-pane.js?v=media1';
+import { buildPluginsPaneItems, openLegacyPluginSettings, openPluginSettings } from './modules/plugins-pane.js?v=media1';
 import { latestHelpId, splitHelpItems } from './modules/help.js';
 import {
   applyIndicatorTick,
@@ -3092,6 +3092,10 @@ function buildSessionItems(innerW) {
     const count = isFolded ? pSessions.reduce((n, b) => n + 1 + b.children.length, 0) : 0;
     const countSuffix = count ? ` · ${count}` : '';
     const headText = `${String(proj.name || 'проект')}${countSuffix}`;
+    const openProjectMenu = () => {
+      state.modal = isUngrouped ? { kind: 'ungrouped-menu' } : { kind: 'project-menu', projectId: proj.id };
+      draw();
+    };
 
     items.push(
       {
@@ -3106,6 +3110,7 @@ function buildSessionItems(innerW) {
         text: foldBtnTxt,
         label: isFolded ? `развернуть проект ${proj.name}` : `свернуть проект ${proj.name}`,
         onActivate: () => toggleProjectCollapsed(proj.id),
+        onContextMenu: openProjectMenu,
       },
       {
         id: `pgrp-${proj.id}`,
@@ -3125,6 +3130,7 @@ function buildSessionItems(innerW) {
         text: addTxt,
         label: `новый диалог в проекте ${proj.name}`,
         onActivate: () => openNewDialogModal({ projectId: isUngrouped ? '' : proj.id }),
+        onContextMenu: openProjectMenu,
       },
       {
         id: `pmenu-${proj.id}`,
@@ -3134,10 +3140,8 @@ function buildSessionItems(innerW) {
         y: actionsY,
         text: '[···]',
         label: `меню проекта ${proj.name}`,
-        onActivate: () => {
-          state.modal = isUngrouped ? { kind: 'ungrouped-menu' } : { kind: 'project-menu', projectId: proj.id };
-          draw();
-        },
+        onActivate: openProjectMenu,
+        onContextMenu: openProjectMenu,
       }
     );
     for (const [slot, step] of moves.entries()) {
@@ -3152,6 +3156,7 @@ function buildSessionItems(innerW) {
         hoverOnly,
         label: `переместить проект ${proj.name} ${up ? 'вверх' : 'вниз'}`,
         onActivate: () => moveSidebarProject(proj.id, step),
+        onContextMenu: openProjectMenu,
       });
     }
     y = Math.max(actionsY, arrowsY) + 1;
@@ -9210,6 +9215,7 @@ const pluginRuntime = createPluginRuntime({
   draw: () => draw(),
   showNotice: (msg, ms) => showNotice(msg, ms),
   openPluginSettingsTab: (pluginId) => openSettingsModal(`plugin:${pluginId}`),
+  openPluginSettings: (pluginId) => openPluginSettings(getUiCtx(), pluginId),
   closePluginSettingsTab: (pluginId) => {
     if (state.modal?.kind === 'footer-settings' && (!pluginId || state.modal.tab === `plugin:${pluginId}`)) {
       try { state.modal._activePluginSpec?.onClose?.(); } catch {}

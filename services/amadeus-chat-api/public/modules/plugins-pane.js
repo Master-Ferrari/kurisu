@@ -175,7 +175,7 @@ export function openLegacyPluginSettings(ctx, id) {
   return false;
 }
 
-function openPluginSettings(ctx, id) {
+export function openPluginSettings(ctx, id) {
   if (ctx.pluginRuntime?.hasSettingsTab?.(id) && typeof ctx.openSettingsModal === 'function') {
     ctx.openSettingsModal(`plugin:${id}`);
     return;

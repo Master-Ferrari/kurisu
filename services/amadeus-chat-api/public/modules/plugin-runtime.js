@@ -741,6 +741,25 @@ export function createPluginRuntime(host) {
 
   const LEGACY_SIDEBAR_SETTINGS = new Set(['obamify', 'personal-mascot']);
 
+  function hasPluginSettings(pluginId) {
+    const rec = active.get(pluginId);
+    if (!rec?.ready) return false;
+    return Boolean(rec.settingsTab || rec.hasSettings || LEGACY_SIDEBAR_SETTINGS.has(pluginId));
+  }
+
+  function openPluginSettingsById(pluginId) {
+    if (!hasPluginSettings(pluginId)) return false;
+    if (typeof host.openPluginSettings === 'function') {
+      host.openPluginSettings(pluginId);
+      return true;
+    }
+    if (active.get(pluginId)?.settingsTab) {
+      host.openPluginSettingsTab?.(pluginId);
+      return true;
+    }
+    return false;
+  }
+
   function createPluginSettings(pluginId, rec) {
     const redraw = () => {
       if (!inDrawHooks && active.get(pluginId) === rec) host.draw?.();
@@ -1109,6 +1128,9 @@ export function createPluginRuntime(host) {
             resolved.notifications = entry.overrideNotifications;
           }
         }
+        if (typeof resolved.onContextMenu !== 'function' && hasPluginSettings(id)) {
+          resolved.onContextMenu = () => openPluginSettingsById(id);
+        }
         out.push(resolved);
       } catch (err) {
         console.error(`[amadeus plugin:${id}] sidebar row error:`, err);
@@ -1128,7 +1150,12 @@ export function createPluginRuntime(host) {
   }
 
   function runActiveDrawHooks(items, screenInfo) {
+    const sessions = Array.isArray(items) ? items.find(it => it?.id === 'scroll-sessions') : null;
     for (const [id, rec] of active) {
+      if (!rec.drawHooks.size) continue;
+      const canOpenSettings = hasPluginSettings(id);
+      const beforeRoot = canOpenSettings && Array.isArray(items) ? new Set(items) : null;
+      const beforeSessions = canOpenSettings && Array.isArray(sessions?.items) ? new Set(sessions.items) : null;
       for (const hook of rec.drawHooks) {
         try {
           hook(items, screenInfo);
@@ -1136,6 +1163,31 @@ export function createPluginRuntime(host) {
           console.error(`[amadeus plugin:${id}] draw hook error:`, err);
         }
       }
+      if (!canOpenSettings) continue;
+      const sidebar = Array.isArray(items) ? items.find(it => it?.id === 'box-sidebar') : null;
+      if (!sidebar || !sessions) continue;
+      const openSettings = () => openPluginSettingsById(id);
+      const bottom = sidebar.y + sidebar.height - 1;
+      const attachSidebarContextMenu = (list, before, isSidebarBtn) => {
+        if (!Array.isArray(list) || !before) return;
+        for (const item of list) {
+          if (!item || before.has(item)) continue;
+          if (item.type !== 'button' || typeof item.onContextMenu === 'function') continue;
+          if (!isSidebarBtn(item)) continue;
+          item.onContextMenu = openSettings;
+        }
+      };
+      attachSidebarContextMenu(items, beforeRoot, (item) =>
+        item.x >= sessions.x &&
+        item.x < sidebar.x + sidebar.width - 1 &&
+        item.y >= sessions.y &&
+        item.y < bottom &&
+        (item.buttonSurface === 'sidebar' || item.x === sessions.x + 1)
+      );
+      attachSidebarContextMenu(sessions.items, beforeSessions, (item) =>
+        item.y >= sessions.sessionRows &&
+        (item.buttonSurface === 'sidebar' || item.x === 1)
+      );
     }
   }
 
