@@ -1,5 +1,6 @@
 import { createWebPane } from './modules/web-artifacts.js';
 import { createOwnerFiles, ownerRoots } from './modules/owner-files.js';
+import { downloadFileSmart, formatDownloadProgressNotice } from './modules/native-download.js';
 import { createSnapshotsPane } from './modules/snapshots-pane.js';
 import { actionButton } from './modules/ui-actions.js';
 import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
@@ -558,6 +559,11 @@ function getNative() {
     isWindowFocused: () => (goApp.IsWindowFocused ? goApp.IsWindowFocused() : Promise.resolve(true)),
     notifyIfInactive: (title, body, force = false) => goApp.NotifyIfInactive?.(title, body, Boolean(force)),
     openInExplorer: (target) => goApp.OpenInExplorer?.(target),
+    saveDownloadUrl: typeof goApp.SaveDownloadURL === 'function' ? (url, name) => goApp.SaveDownloadURL(url, name) : null,
+    beginSaveBlob: typeof goApp.BeginSaveBlob === 'function' ? (name) => goApp.BeginSaveBlob(name) : null,
+    writeSaveBlobChunk: typeof goApp.WriteSaveBlobChunk === 'function' ? (id, b64) => goApp.WriteSaveBlobChunk(id, b64) : null,
+    finishSaveBlob: typeof goApp.FinishSaveBlob === 'function' ? (id) => goApp.FinishSaveBlob(id) : null,
+    abortSaveBlob: typeof goApp.AbortSaveBlob === 'function' ? (id) => goApp.AbortSaveBlob(id) : null,
     listMcpServers: goApp.ListMcpServers ? () => goApp.ListMcpServers() : null,
     saveMcpServer: goApp.SaveMcpServer ? (cfg, prev = '') => goApp.SaveMcpServer(cfg, prev) : null,
     deleteMcpServer: goApp.DeleteMcpServer ? (name) => goApp.DeleteMcpServer(name) : null,
@@ -852,26 +858,22 @@ function notifyPcApproval(prompt) {
 
 const ownerFiles = createOwnerFiles(api, getNative);
 
+function handleNativeDownloadEvent(ev) {
+  const msg = formatDownloadProgressNotice(ev);
+  if (!msg) return;
+  const ttl = ev?.stage === 'downloading' ? 6000 : ev?.stage === 'error' ? 5000 : 4000;
+  showNotice(msg, ttl);
+}
+
+window.__amadeusDownloadEvent = handleNativeDownloadEvent;
+
 async function downloadMediaFile(file) {
-  if (file?.ownerDevice && !file?.url?.startsWith('blob:')) {
-    try {
-      const url = URL.createObjectURL(await ownerFiles.read(file));
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-      file = { name: file.name, url };
-    } catch (err) {
-      showNotice(String(err.message || err));
-      return;
-    }
-  }
-  if (!file?.downloadUrl && !file?.url) return;
-  const a = document.createElement('a');
-  a.href = file.downloadUrl || file.url;
-  a.download = file.name || 'file';
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  showNotice(`скачивание: ${file.name || 'файл'}`);
+  await downloadFileSmart(file, {
+    native: getNative(),
+    android: window.AmadeusAndroid || null,
+    ownerFiles,
+    showNotice,
+  });
 }
 
 function getCellMetrics(fs = state.fontSize) {
@@ -11444,6 +11446,7 @@ async function _initAsync() {
       };
       draw();
     });
+    window.runtime?.EventsOn('amadeus:download', handleNativeDownloadEvent);
     window.runtime?.EventsOn('amadeus:approval', handleNativeApproval);
     window.runtime?.EventsOn('amadeus:approval-ended', id => {
       const before = localPcApprovals.length;

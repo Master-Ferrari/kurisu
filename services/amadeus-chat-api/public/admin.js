@@ -16,6 +16,7 @@ import {
   nodeChartEngines,
   poolDisplayLabel,
 } from '/app/modules/limit-chart.js?v=1.0.2';
+import { formatDownloadProgressNotice, saveBlobNative } from '/app/modules/native-download.js';
 
 function loadAdminPref(key, fallback) {
   try {
@@ -205,6 +206,13 @@ function showNotice(msg, ms = 3800) {
   }
   draw();
 }
+
+window.__amadeusDownloadEvent = (ev) => {
+  const msg = formatDownloadProgressNotice(ev);
+  if (!msg) return;
+  const ttl = ev?.stage === 'downloading' ? 6000 : ev?.stage === 'error' ? 5000 : 4000;
+  showNotice(msg, ttl);
+};
 
 function formatTokens(n) {
   const v = Number(n || 0);
@@ -3059,6 +3067,25 @@ function hubSettingsModal(m) {
       const cd = res.headers.get('content-disposition') || '';
       const match = /filename="([^"]+)"/.exec(cd);
       const filename = match ? match[1] : 'amadeus-backup.db';
+      const goApp = window.go?.main?.App;
+      const native = goApp && typeof goApp.BeginSaveBlob === 'function' ? {
+        beginSaveBlob: (name) => goApp.BeginSaveBlob(name),
+        writeSaveBlobChunk: (id, b64) => goApp.WriteSaveBlobChunk(id, b64),
+        finishSaveBlob: (id) => goApp.FinishSaveBlob(id),
+        abortSaveBlob: (id) => goApp.AbortSaveBlob?.(id),
+      } : null;
+      const saved = await saveBlobNative(blob, filename, {
+        native,
+        android: window.AmadeusAndroid || null,
+        showNotice,
+      });
+      if (saved?.handled) {
+        if (state.modal === m) {
+          if (saved.cancelled) setStatus('сохранение отменено', 'muted');
+          else setStatus(`бд сохранена · ${saved.name || filename}`, 'positive');
+        }
+        return;
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;

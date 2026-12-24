@@ -47,6 +47,10 @@ type App struct {
 
 	updateMu sync.Mutex
 	updating bool
+
+	dlMu            sync.Mutex
+	lastDownloadDir string
+	saveBlobs       map[string]*pendingSaveBlob
 }
 
 func NewApp() (*App, error) {
@@ -72,6 +76,7 @@ func NewApp() (*App, error) {
 		},
 		mcp:       newMcpManager(""),
 		approvals: make(map[string]*pendingPcApproval),
+		saveBlobs: make(map[string]*pendingSaveBlob),
 	}
 	app.ws = newWorkspaceManager(
 		func(st FolderStatus) {
@@ -139,6 +144,7 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.localConsole != nil {
 		a.localConsole.CloseAll()
 	}
+	a.cleanupSaveBlobs()
 	a.winCtrl.cleanup()
 	a.ws.Disconnect()
 }
@@ -272,7 +278,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "3.11.8"
+const appVersion = "3.12.8"
 
 func (a *App) GetAppVersion() string {
 	return appVersion

@@ -60,7 +60,6 @@ export function buildClientsModal(ctx, m) {
       name: filename,
       downloadUrl: `/app/api/desktop-installer?platform=${encodeURIComponent(plat)}`,
     });
-    showNotice(`загрузка ${filename} начата…`);
   };
 
   const runSelfUpdate = async () => {
@@ -621,7 +620,6 @@ export function buildClientsModal(ctx, m) {
           intent: curPlat === b.target ? 'success' : undefined,
           onActivate: () => {
             downloadMediaFile({ name: filename, downloadUrl: url });
-            showNotice(`загрузка ${filename} начата…`);
           },
         });
       }

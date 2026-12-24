@@ -49,6 +49,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.io.ByteArrayInputStream
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
@@ -56,7 +57,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
 
         private const val DEFAULT_ORIGIN = "https://amadeus.master-ferrari.com"
-        private const val APP_VERSION = "2.3.1"
+        private const val APP_VERSION = "2.4.1"
         private const val DEFAULT_BG = "#130E20"
         private const val NOTIF_CHANNEL_ID = "amadeus_alerts"
 
@@ -432,7 +433,10 @@ class MainActivity : AppCompatActivity() {
     private var lastMainFrameFailed = false
     @Volatile
     private var isActivityVisible = false
+    @Volatile
+    private var webViewUserAgent: String = "AmadeusAndroid/$APP_VERSION"
     private val notifIdSeq = AtomicInteger(1000)
+    private val alertNotifIds = CopyOnWriteArraySet<Int>()
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
@@ -496,6 +500,51 @@ class MainActivity : AppCompatActivity() {
                 ensureNotificationPermission()
             }
         }
+
+        @JavascriptInterface
+        fun downloadUrl(url: String?, filename: String?): Int {
+            runOnUiThread {
+                ensureNotificationPermission()
+            }
+            return FileDownloadManager.enqueueUrlDownload(
+                context = this@MainActivity,
+                coreOrigin = APP_ORIGIN,
+                rawUrl = url ?: "",
+                suggestedFilename = filename,
+                userAgent = webViewUserAgent,
+                contentDisposition = null,
+                mimeType = null
+            )
+        }
+
+        @JavascriptInterface
+        fun beginBlobDownload(filename: String?, mimeType: String?, totalBytes: Double): Int {
+            runOnUiThread {
+                ensureNotificationPermission()
+            }
+            val total = if (totalBytes.isFinite() && totalBytes > 0.0) totalBytes.toLong() else -1L
+            return FileDownloadManager.beginBlobDownload(
+                context = this@MainActivity,
+                suggestedFilename = filename,
+                mimeType = mimeType,
+                totalBytes = total
+            )
+        }
+
+        @JavascriptInterface
+        fun writeBlobChunk(id: Int, base64Chunk: String?): Boolean {
+            return FileDownloadManager.writeBlobChunk(id, base64Chunk ?: "")
+        }
+
+        @JavascriptInterface
+        fun finishBlobDownload(id: Int): Boolean {
+            return FileDownloadManager.finishBlobDownload(id)
+        }
+
+        @JavascriptInterface
+        fun abortBlobDownload(id: Int, reason: String?) {
+            FileDownloadManager.abortBlobDownload(id, reason)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -540,6 +589,17 @@ class MainActivity : AppCompatActivity() {
 
         applySystemBarColors(DEFAULT_BG, false)
         ensureNotificationChannel()
+        FileDownloadManager.init(this)
+        FileDownloadManager.setEventListener { ev ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    webView.evaluateJavascript(
+                        "window.__amadeusDownloadEvent && window.__amadeusDownloadEvent($ev)",
+                        null
+                    )
+                }
+            }
+        }
         ensureNotificationPermission()
         ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
             override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
@@ -622,6 +682,7 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             cacheMode = WebSettings.LOAD_DEFAULT
             userAgentString = "$userAgentString AmadeusAndroid/$APP_VERSION"
+            webViewUserAgent = userAgentString
         }
 
         wv.addJavascriptInterface(AndroidBridge(), "AmadeusAndroid")
@@ -744,33 +805,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            try {
-                val dlUri = Uri.parse(url)
-                if (dlUri.scheme.equals("http", ignoreCase = true) && !isPrivateOrLocalHost(dlUri.host)) {
-                    Toast.makeText(this, "небезопасный http:// запрещён", Toast.LENGTH_SHORT).show()
-                    return@setDownloadListener
-                }
-                val filename = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                val req = DownloadManager.Request(dlUri).apply {
-                    if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
-                    val cookies = CookieManager.getInstance().getCookie(url)
-                    if (!cookies.isNullOrBlank()) addRequestHeader("Cookie", cookies)
-                    if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
-                    setTitle(filename)
-                    setDescription("загрузка из Amadeus")
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
-                }
-                val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(req)
-                Toast.makeText(this, "скачивание: $filename", Toast.LENGTH_SHORT).show()
-            } catch (_: Exception) {
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                } catch (_: Exception) {
-                    Toast.makeText(this, "не удалось скачать файл", Toast.LENGTH_SHORT).show()
-                }
+        wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+            ensureNotificationPermission()
+            val id = FileDownloadManager.enqueueUrlDownload(
+                context = this,
+                coreOrigin = APP_ORIGIN,
+                rawUrl = url,
+                suggestedFilename = null,
+                userAgent = userAgent ?: webViewUserAgent,
+                contentDisposition = contentDisposition,
+                mimeType = mimeType,
+                expectedContentLength = contentLength
+            )
+            if (id <= 0) {
+                Toast.makeText(this, "не удалось начать загрузку", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -897,7 +945,9 @@ class MainActivity : AppCompatActivity() {
             .setContentIntent(pendingIntent)
             .build()
         try {
-            NotificationManagerCompat.from(this).notify(notifIdSeq.incrementAndGet(), notification)
+            val id = notifIdSeq.incrementAndGet()
+            alertNotifIds.add(id)
+            NotificationManagerCompat.from(this).notify(id, notification)
         } catch (_: SecurityException) {
         } catch (_: Exception) {}
     }
@@ -912,7 +962,12 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         isActivityVisible = true
         try {
-            NotificationManagerCompat.from(this).cancelAll()
+            val nm = NotificationManagerCompat.from(this)
+            val ids = alertNotifIds.toList()
+            alertNotifIds.clear()
+            for (id in ids) {
+                nm.cancel(id)
+            }
         } catch (_: Exception) {}
     }
 
@@ -923,6 +978,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        FileDownloadManager.setEventListener(null)
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         webView.removeCallbacks(showVpnHint)
