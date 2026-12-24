@@ -1,6 +1,5 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
 import { PALETTE } from './constants.js';
-import { connectionTokens } from './workspace.js';
 
 export const NOTICES_STORAGE_KEY = 'amadeus.notices.v1';
 export const MAX_NOTICES = 200;
@@ -316,10 +315,7 @@ export function buildFooterStatusItems({
   maxStatusW = null,
   pendingPairingHidden = false,
   notice = '',
-  connected = false,
-  devices = [],
   unreadCount = 0,
-  showConnectionStatus = false,
   onOpenPairing = () => {},
   onOpenNotices = () => {},
 } = {}) {
@@ -328,7 +324,7 @@ export function buildFooterStatusItems({
   const availW = hasLimit ? Math.max(0, maxStatusW) : Infinity;
 
   const unread = Math.max(0, Number(unreadCount || 0));
-  const btnText = unread > 99 ? '[✦ 99+]' : unread > 0 ? `[✦ ${unread}]` : '[✦]';
+  const btnText = unread > 99 ? '[✦ 99+]' : `[✦ ${unread}]`;
   const btnW = textWidth(btnText);
   const label = unread > 0 ? `уведомления (${unread})` : 'уведомления';
   if (btnW > availW) return { items, width: 0 };
@@ -384,26 +380,6 @@ export function buildFooterStatusItems({
     });
     usedW += 1 + width;
     return { items, width: usedW };
-  }
-
-  if (showConnectionStatus && remainingW >= 7) {
-    const connTokens = connectionTokens(connected, devices, hasLimit ? remainingW : 1000);
-    let offset = usedW;
-    for (const token of connTokens) {
-      const tw = textWidth(token.text);
-      offset += 1;
-      items.push({
-        id: `st-link-${offset}`,
-        type: 'text',
-        x: 1 + offset,
-        y: statusY,
-        width: tw,
-        text: token.text,
-        color: token.online ? PALETTE.green : PALETTE.muted,
-      });
-      offset += tw;
-    }
-    usedW = offset;
   }
 
   return { items, width: usedW };

@@ -223,21 +223,22 @@ describe("notices store helpers", () => {
 });
 
 describe("buildFooterStatusItems", () => {
-  it("always keeps (✦ N) / (✦) button leftmost and hides connection status by default", () => {
+  it("always keeps (✦ N) button leftmost including (✦ 0) and hides connection status tokens", () => {
     let opened = 0;
     const defZero = buildFooterStatusItems({
       statusY: 29,
       maxStatusW: 40,
       connected: true,
-      devices: [{ number: 1, online: true }],
+      devices: [{ number: 1, online: true }, { number: 2, online: false }],
       unreadCount: 0,
       onOpenNotices: () => { opened++; },
     });
     assert.equal(defZero.items.length, 1);
     assert.equal(defZero.items[0].id, "st-notices-btn");
     assert.equal(defZero.items[0].x, 1);
-    assert.equal(defZero.items[0].text, "[✦]");
-    assert.equal(defZero.width, 3);
+    assert.equal(defZero.items[0].text, "[✦ 0]");
+    assert.equal(defZero.width, 5);
+    assert.equal(defZero.items.some((it) => it.id.startsWith("st-link-")), false);
     defZero.items[0].onActivate();
     assert.equal(opened, 1);
 
@@ -245,7 +246,7 @@ describe("buildFooterStatusItems", () => {
       statusY: 29,
       maxStatusW: 40,
       connected: true,
-      devices: [{ number: 1, online: true }],
+      devices: [{ number: 1, online: true }, { number: 2, online: true }],
       unreadCount: 2,
       onOpenNotices: () => { opened++; },
     });
@@ -254,22 +255,9 @@ describe("buildFooterStatusItems", () => {
     assert.equal(defUnread.items[0].x, 1);
     assert.equal(defUnread.items[0].text, "[✦ 2]");
     assert.equal(defUnread.width, 5);
+    assert.equal(defUnread.items.some((it) => it.id.startsWith("st-link-")), false);
     defUnread.items[0].onActivate();
     assert.equal(opened, 2);
-
-    // Optional connection status appears to the right of (✦ 2) when explicitly enabled
-    const withStatus = buildFooterStatusItems({
-      statusY: 29,
-      maxStatusW: 40,
-      connected: true,
-      devices: [{ number: 1, online: true }, { number: 2, online: false }],
-      unreadCount: 2,
-      showConnectionStatus: true,
-      onOpenNotices: () => { opened++; },
-    });
-    assert.equal(withStatus.items[0].id, "st-notices-btn");
-    assert.equal(withStatus.items[0].x, 1);
-    assert.ok(withStatus.items.some((it) => it.id.startsWith("st-link-") && it.x > 6));
   });
 
   it("places active notice and pairing button to the right of leftmost (✦ N) without max-width squeeze", () => {

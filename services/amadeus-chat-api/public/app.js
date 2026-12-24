@@ -63,7 +63,6 @@ import {
   MUSIC_SOURCE_PREF_KEY,
   PALETTE,
   SFX_PREF_KEY,
-  FOOTER_STATUS_PREF_KEY,
   SIDEBAR_COLLAPSED_KEY,
   SIDEBAR_PREF_KEY,
   SPLASH_MIN_COLS,
@@ -135,7 +134,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.100';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.101';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -156,7 +155,7 @@ import {
   recordNotice,
   removeNoticeById,
   saveNoticeHistory,
-} from './modules/notices-modal.js?v=1.2.0';
+} from './modules/notices-modal.js?v=1.2.1';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=notices1';
 import {
@@ -392,7 +391,6 @@ const sharedState = {
   notice: '',
   noticeTimer: null,
   notices: loadNoticeHistory(),
-  showFooterStatus: loadPref(FOOTER_STATUS_PREF_KEY, '0') === '1',
   pcMount: { connected: false, name: '', localPath: '', status: '', match: '', deviceLabel: '' },
   localMcps: [],
   pendingPairing: null,
@@ -1323,12 +1321,6 @@ function openNoticeLink(link) {
     openAudioModal: () => { state.modal = { kind: 'footer-audio' }; draw(); },
     openRadioTrackModal,
   });
-}
-
-function toggleFooterStatus() {
-  state.showFooterStatus = !state.showFooterStatus;
-  savePref(FOOTER_STATUS_PREF_KEY, state.showFooterStatus ? '1' : '0');
-  draw();
 }
 
 function clearNotices() {
@@ -3550,7 +3542,6 @@ function getUiCtx(pane = state) {
     stepTheme,
     stepBoxGap,
     toggleBoxStyle,
-    toggleFooterStatus,
     toggleSfx,
     toggleMidi,
     toggleMusicSource,
@@ -5545,10 +5536,7 @@ function buildMainItems() {
     maxStatusW,
     pendingPairingHidden: Boolean(state.pendingPairing?.hidden),
     notice: state.notice,
-    connected: state.clientConnected,
-    devices: state.me?.devices || [],
     unreadCount: countUnreadNotices(state.notices),
-    showConnectionStatus: Boolean(state.showFooterStatus),
     onOpenPairing: () => { if (state.pendingPairing) state.pendingPairing.hidden = false; draw(); },
     onOpenNotices: () => openNoticesModal(),
   });

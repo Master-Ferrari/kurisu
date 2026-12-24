@@ -374,7 +374,6 @@ function buildAppearanceContent(ctx, viewportW, scrollH) {
     stepBoxGap,
     applyFontFamily,
     applyTheme,
-    toggleFooterStatus,
   } = ctx;
 
   const curFont = activeFont();
@@ -446,20 +445,9 @@ function buildAppearanceContent(ctx, viewportW, scrollH) {
     { id: 'fm-bg-minus', type: 'button', x: x0, y: 11, text: '[-]', disabled: isMinBg, label: 'уменьшить зазор рамок', onActivate: () => stepBoxGap(-1) },
     { id: 'fm-bg-val', type: 'text', x: x0 + 4, y: 11, width: Math.max(1, textWidth(bgValStr)), text: bgValStr, color: curBoxGap !== 2 ? PALETTE.light : PALETTE.foreground, marquee: false },
     { id: 'fm-bg-plus', type: 'button', x: x0 + 5 + textWidth(bgValStr), y: 11, text: '[+]', disabled: isMaxBg, label: 'увеличить зазор рамок', onActivate: () => stepBoxGap(1) },
-    // Footer connection status toggle (hidden by default)
-    { id: 'fm-fs-status-lbl', type: 'text', x: x0, y: 13, width: innerW, text: 'статус в футере', color: PALETTE.dim, marquee: false },
-    {
-      id: 'fm-footer-status',
-      type: 'button',
-      x: x0,
-      y: 14,
-      text: state.showFooterStatus ? '[вкл]' : '[выкл]',
-      label: 'показывать статус подключений в футере',
-      onActivate: () => toggleFooterStatus?.(),
-    },
   ];
 
-  return { items, contentRows: 16 };
+  return { items, contentRows: 13 };
 }
 
 function buildOtherContent(ctx, viewportW, dismiss) {

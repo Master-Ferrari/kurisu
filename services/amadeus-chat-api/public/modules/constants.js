@@ -54,7 +54,6 @@ export const BOX_STYLE_PREF_KEY = 'amadeus.boxStyle';
 export const THEME_PREF_KEY = 'amadeus.theme';
 export const SIDEBAR_PREF_KEY = 'amadeus.sidebarCols';
 export const SIDEBAR_COLLAPSED_KEY = 'amadeus.sidebarCollapsed';
-export const FOOTER_STATUS_PREF_KEY = 'amadeus.showFooterStatus';
 export const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 28];
 export const MONO_FONTS = [
   { id: 'ibm-plex-mono', label: 'ibm plex', family: 'IBM Plex Mono' },
