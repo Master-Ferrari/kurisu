@@ -217,8 +217,8 @@ describe("notices store helpers", () => {
     assert.deepEqual([...res.unreadIds].sort((a, b) => a - b), [1, 3]);
 
     const base = new Date(2026, 5, 15, 14, 5, 9).getTime();
-    assert.equal(formatNoticeTime(new Date(2026, 5, 15, 9, 4, 3).getTime(), base), "09:04:03");
-    assert.equal(formatNoticeTime(new Date(2026, 5, 14, 23, 59, 0).getTime(), base), "14.06 23:59");
+    assert.equal(formatNoticeTime(new Date(2026, 5, 15, 9, 4, 3).getTime(), base), "09:04");
+    assert.equal(formatNoticeTime(new Date(2026, 5, 14, 23, 59, 0).getTime(), base), "14.06");
     assert.equal(formatNoticeTime(0, base), "--:--");
   });
 });
@@ -336,16 +336,16 @@ describe("buildNoticesModal framed cards", () => {
     assert.deepEqual(comp.link, { url: "amadeus://chat/xyz", label: "ревью" });
   });
 
-  it("caps modal width on wide screens and lays out cards as buttons | text | (×)", async () => {
+  it("caps modal width, aligns fixed (↗)(❐)(▾) | text | (×) columns, puts time under buttons, and uses help-style new divider", async () => {
     const now = Date.now();
     let list = [];
-    // Short notice without link -> no expand toggle, no link button
+    // Read short notice without link
     list = recordNotice(list, "текст скопирован", { now: now - 5000 }).list;
-    // Long notice with link -> expand toggle + copy + link on left, text in middle, (×) on right
+    // Unread long chat notice with link -> (↗)(❐)(▾) on left, chat title on top border, time under buttons
     list = recordNotice(
       list,
-      "ошибка плагина player-core: не удалось подключиться к локальному сервису на порту 38421, проверь запуск процесса",
-      { now, link: { url: "amadeus://plugins", label: "плагины" } }
+      "вордкрафт: ошибка плагина player-core — не удалось подключиться к локальному сервису на порту 38421, проверь запуск процесса",
+      { now, link: { url: "amadeus://chat/abc123", label: "вордкрафт" } }
     ).list;
 
     const longItem = list[0];
@@ -380,69 +380,83 @@ describe("buildNoticesModal framed cards", () => {
     const scroll = overlay.items.find((it) => it.id === "nt-scroll");
     const byId = (id) => scroll.items.find((it) => it.id === id);
 
-    // Each notice has its own box of height 3 when collapsed (1 inner line + frame)
+    // Help-style "новенькое" header + horizontal divider between new and read cards
+    assert.equal(byId("nt-hdr-new")?.text, "новенькое");
+    const newDiv = byId("nt-new-div");
+    assert.ok(newDiv && /^─+$/.test(newDiv.text));
+
+    // Each notice has its own calm-bordered box of height 3 when collapsed
     const longCard = byId(`nt-card-${longItem.id}`);
     const shortCard = byId(`nt-card-${shortItem.id}`);
     assert.equal(longCard?.type, "box");
     assert.equal(longCard?.height, 3);
     assert.equal(shortCard?.type, "box");
     assert.equal(shortCard?.height, 3);
+    assert.equal(longCard.color, shortCard.color);
+    assert.ok(longCard.y < newDiv.y && newDiv.y < shortCard.y);
 
-    // Two vertical dividers: buttons | text | (×)
+    // Left and right vertical dividers align identically across ALL cards
     const lDivTop = byId(`nt-ldiv-top-${longItem.id}`);
     const lDivMid = byId(`nt-ldiv-${longItem.id}-0`);
     const lDivBot = byId(`nt-ldiv-bot-${longItem.id}`);
+    const shortLDiv = byId(`nt-ldiv-${shortItem.id}-0`);
     const rDivTop = byId(`nt-rdiv-top-${longItem.id}`);
     const rDivMid = byId(`nt-rdiv-${longItem.id}-0`);
     const rDivBot = byId(`nt-rdiv-bot-${longItem.id}`);
+    const shortRDiv = byId(`nt-rdiv-${shortItem.id}-0`);
     assert.equal(lDivTop?.text, "┬");
     assert.equal(lDivMid?.text, "│");
     assert.equal(lDivBot?.text, "┴");
     assert.equal(rDivTop?.text, "┬");
     assert.equal(rDivMid?.text, "│");
     assert.equal(rDivBot?.text, "┴");
-    assert.ok(lDivMid.x < rDivMid.x);
+    assert.equal(lDivMid.x, shortLDiv.x);
+    assert.equal(rDivMid.x, shortRDiv.x);
 
-    // Short notice has NO expand toggle and NO link button; (❐) on left, text in middle, (×) on right
-    assert.equal(byId(`nt-tog-${shortItem.id}`), undefined);
-    assert.equal(byId(`nt-lnk-${shortItem.id}`), undefined);
-    const shortCpy = byId(`nt-cpy-${shortItem.id}`);
-    const shortTxt = byId(`nt-txt-${shortItem.id}-0`);
-    const shortDel = byId(`nt-del-${shortItem.id}`);
-    assert.equal(shortCpy?.text, "[❐]");
-    assert.equal(shortDel?.text, "[×]");
-    assert.ok(shortCpy.x < shortTxt.x && shortTxt.x < shortDel.x);
-
-    // Long notice HAS (▾ показать) (❐)(↗) on left, text between dividers, (×) on right
-    const togBtn = byId(`nt-tog-${longItem.id}`);
-    const cpyBtn = byId(`nt-cpy-${longItem.id}`);
+    // Fixed button order on left: (↗) then (❐) then (▾)
     const lnkBtn = byId(`nt-lnk-${longItem.id}`);
+    const cpyBtn = byId(`nt-cpy-${longItem.id}`);
+    const togBtn = byId(`nt-tog-${longItem.id}`);
     const txtItem = byId(`nt-txt-${longItem.id}-0`);
     const delBtn = byId(`nt-del-${longItem.id}`);
-    assert.equal(togBtn?.text, "[▾ показать]");
-    assert.equal(cpyBtn?.text, "[❐]");
     assert.equal(lnkBtn?.text, "[↗]");
+    assert.equal(cpyBtn?.text, "[❐]");
+    assert.equal(togBtn?.text, "[▾]");
     assert.equal(delBtn?.text, "[×]");
-    assert.ok(togBtn.x < cpyBtn.x && cpyBtn.x < lnkBtn.x);
-    assert.ok(lnkBtn.x + 3 < lDivMid.x);
+    assert.ok(lnkBtn.x < cpyBtn.x && cpyBtn.x < togBtn.x && togBtn.x + 3 < lDivMid.x);
     assert.ok(txtItem.x > lDivMid.x && txtItem.x + txtItem.width < rDivMid.x);
     assert.ok(delBtn.x > rDivMid.x && delBtn.x + 3 <= longCard.x + longCard.width - 1);
 
-    // Timestamp header sits on top border between left and right dividers
-    const hdr = byId(`nt-hdr-${longItem.id}`);
-    assert.ok(hdr && hdr.x > lDivTop.x && hdr.x + hdr.width < rDivTop.x);
+    // Copy button aligns vertically across cards even when (↗) and (▾) are absent
+    const shortCpy = byId(`nt-cpy-${shortItem.id}`);
+    assert.equal(shortCpy?.x, cpyBtn.x);
+    assert.equal(byId(`nt-tog-${shortItem.id}`), undefined);
+    assert.equal(byId(`nt-lnk-${shortItem.id}`), undefined);
 
-    // Clicking (▾ показать) expands card height, switches to (▴ скрыть), and keeps dividers aligned
+    // Date/time sits on the bottom border directly under the left button column (without seconds)
+    const timeBadge = byId(`nt-time-${longItem.id}`);
+    assert.ok(timeBadge);
+    assert.equal(timeBadge.y, longCard.y + longCard.height - 1);
+    assert.ok(timeBadge.x > longCard.x && timeBadge.x + timeBadge.width <= lDivBot.x);
+    assert.match(timeBadge.text.trim(), /^\d{2}:\d{2}$/);
+
+    // Chat source title moves into the top border above text and is stripped from body prefix
+    const hdr = byId(`nt-hdr-${longItem.id}`);
+    assert.equal(hdr?.text, " вордкрафт ");
+    assert.ok(hdr.x > lDivTop.x && hdr.x + hdr.width < rDivTop.x);
+    assert.ok(!txtItem.text.startsWith("вордкрафт:"));
+
+    // Clicking (▾) expands card height, switches to (▴), and keeps time on bottom border
     togBtn.onActivate();
     const expandedOverlay = buildNoticesModal(ctx, state.modal, modalCloseBtn);
     const expScroll = expandedOverlay.items.find((it) => it.id === "nt-scroll");
     const expById = (id) => expScroll.items.find((it) => it.id === id);
     const expCard = expById(`nt-card-${longItem.id}`);
     assert.ok(expCard.height > 3);
-    assert.equal(expById(`nt-tog-${longItem.id}`)?.text, "[▴ скрыть]");
+    assert.equal(expById(`nt-tog-${longItem.id}`)?.text, "[▴]");
+    assert.equal(expById(`nt-time-${longItem.id}`)?.y, expCard.y + expCard.height - 1);
     assert.equal(expById(`nt-ldiv-top-${longItem.id}`)?.x, lDivTop.x);
     assert.equal(expById(`nt-rdiv-top-${longItem.id}`)?.x, rDivTop.x);
-    assert.equal(expById(`nt-ldiv-bot-${longItem.id}`)?.y, expCard.y + expCard.height - 1);
 
     // Clicking (❐) copies full text and sets inline feedback
     cpyBtn.onActivate();
@@ -452,18 +466,7 @@ describe("buildNoticesModal framed cards", () => {
 
     // Clicking (↗) invokes openNoticeLink with normalized link
     lnkBtn.onActivate();
-    assert.deepEqual(openedLink, { url: "amadeus://plugins", label: "плагины" });
-
-    // Narrow viewport switches expand toggle to compact (▾)/(▴) without overflowing card
-    state.cols = 34;
-    state.rows = 18;
-    const narrowOverlay = buildNoticesModal(ctx, state.modal, modalCloseBtn);
-    const narrowScroll = narrowOverlay.items.find((it) => it.id === "nt-scroll");
-    const narrowTog = narrowScroll.items.find((it) => it.id === `nt-tog-${longItem.id}`);
-    const narrowDel = narrowScroll.items.find((it) => it.id === `nt-del-${longItem.id}`);
-    const narrowCard = narrowScroll.items.find((it) => it.id === `nt-card-${longItem.id}`);
-    assert.equal(narrowTog?.text, "[▴]");
-    assert.ok(narrowDel.x + 3 <= narrowCard.x + narrowCard.width - 1);
+    assert.deepEqual(openedLink, { url: "amadeus://chat/abc123", label: "вордкрафт" });
 
     // Clicking (×) removes only that single notice
     delBtn.onActivate();
@@ -471,7 +474,7 @@ describe("buildNoticesModal framed cards", () => {
     assert.equal(state.notices.length, 1);
     assert.equal(state.notices[0].id, shortItem.id);
 
-    narrowOverlay.onDismiss();
+    expandedOverlay.onDismiss();
     assert.equal(state.modal, null);
   });
 });
