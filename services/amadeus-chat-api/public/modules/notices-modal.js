@@ -313,112 +313,100 @@ export function formatNoticeTime(ts, now = Date.now()) {
 
 export function buildFooterStatusItems({
   statusY,
-  maxStatusW,
+  maxStatusW = null,
   pendingPairingHidden = false,
   notice = '',
   connected = false,
   devices = [],
   unreadCount = 0,
+  showConnectionStatus = false,
   onOpenPairing = () => {},
   onOpenNotices = () => {},
 } = {}) {
   const items = [];
-  const availW = Math.max(0, Number(maxStatusW || 0));
+  const hasLimit = typeof maxStatusW === 'number' && Number.isFinite(maxStatusW);
+  const availW = hasLimit ? Math.max(0, maxStatusW) : Infinity;
+
+  const unread = Math.max(0, Number(unreadCount || 0));
+  const btnText = unread > 99 ? '[✦ 99+]' : unread > 0 ? `[✦ ${unread}]` : '[✦]';
+  const btnW = textWidth(btnText);
+  const label = unread > 0 ? `уведомления (${unread})` : 'уведомления';
+  if (btnW > availW) return { items, width: 0 };
+
+  items.push({
+    id: 'st-notices-btn',
+    type: 'button',
+    x: 1,
+    y: statusY,
+    text: btnText,
+    color: unread > 0 ? PALETTE.amber : PALETTE.muted,
+    hoverColor: unread > 0 ? PALETTE.light : PALETTE.amber,
+    label,
+    onActivate: onOpenNotices,
+  });
+
+  let usedW = btnW;
+  const remainingW = hasLimit ? Math.max(0, availW - usedW - 1) : Infinity;
+
   if (pendingPairingHidden) {
     const pairTxt = '[подключение пк]';
-    items.push({
-      id: 'st-pair-open',
-      type: 'button',
-      x: 1,
-      y: statusY,
-      text: pairTxt,
-      onActivate: onOpenPairing,
-    });
-    return { items, width: textWidth(pairTxt) };
+    const pairW = textWidth(pairTxt);
+    if (pairW <= remainingW) {
+      items.push({
+        id: 'st-pair-open',
+        type: 'button',
+        x: 1 + usedW + 1,
+        y: statusY,
+        text: pairTxt,
+        onActivate: onOpenPairing,
+      });
+      usedW += 1 + pairW;
+    }
+    return { items, width: usedW };
   }
 
   const cleanNotice = String(notice || '').replace(/\s+/g, ' ').trim();
-  if (cleanNotice && availW >= 2) {
-    const msg = '✦ ' + cleanNotice;
-    const width = Math.min(availW, textWidth(msg));
+  if (cleanNotice && remainingW >= 2) {
+    const fullW = textWidth(cleanNotice);
+    const width = hasLimit ? Math.min(remainingW, fullW) : fullW;
     items.push({
       id: 'st-status',
       type: 'button',
-      x: 1,
+      x: 1 + usedW + 1,
       y: statusY,
       width,
-      text: msg,
+      text: cleanNotice,
       color: PALETTE.amber,
       hoverColor: PALETTE.light,
       marquee: true,
       label: `уведомления: ${cleanNotice}`,
       onActivate: onOpenNotices,
     });
-    return { items, width };
+    usedW += 1 + width;
+    return { items, width: usedW };
   }
 
-  const unread = Math.max(0, Number(unreadCount || 0));
-  const badgeText = unread > 99 ? '✦99+' : unread > 0 ? `✦${unread}` : '';
-  const badgeW = badgeText ? textWidth(badgeText) : 0;
-  const reserveForBadge = badgeW > 0 && availW >= 7 + 1 + badgeW ? badgeW + 1 : 0;
-  const connTokens = connectionTokens(connected, devices, Math.max(0, availW - reserveForBadge));
-
-  const renderTokens = connTokens.map((t) => ({
-    text: t.text,
-    color: t.online ? PALETTE.green : PALETTE.muted,
-    hoverColor: PALETTE.amber,
-  }));
-
-  let usedW = 0;
-  for (let i = 0; i < renderTokens.length; i++) {
-    if (i > 0) usedW += 1;
-    usedW += textWidth(renderTokens[i].text);
-  }
-
-  if (badgeW > 0) {
-    const gap = renderTokens.length ? 1 : 0;
-    if (usedW + gap + badgeW <= availW) {
-      renderTokens.push({
-        text: badgeText,
-        color: PALETTE.amber,
-        hoverColor: PALETTE.light,
-        isBadge: true,
+  if (showConnectionStatus && remainingW >= 7) {
+    const connTokens = connectionTokens(connected, devices, hasLimit ? remainingW : 1000);
+    let offset = usedW;
+    for (const token of connTokens) {
+      const tw = textWidth(token.text);
+      offset += 1;
+      items.push({
+        id: `st-link-${offset}`,
+        type: 'text',
+        x: 1 + offset,
+        y: statusY,
+        width: tw,
+        text: token.text,
+        color: token.online ? PALETTE.green : PALETTE.muted,
       });
-    } else if (!renderTokens.length && availW >= 1) {
-      renderTokens.push({
-        text: '✦',
-        color: PALETTE.amber,
-        hoverColor: PALETTE.light,
-        isBadge: true,
-      });
+      offset += tw;
     }
+    usedW = offset;
   }
 
-  const label = unread > 0 ? `уведомления (${unread})` : 'уведомления';
-  let statusDisplayW = 0;
-  renderTokens.forEach((tok, idx) => {
-    const tw = textWidth(tok.text);
-    const isLast = idx === renderTokens.length - 1;
-    const x = 1 + statusDisplayW;
-    items.push({
-      id: tok.isBadge ? 'st-notices-badge' : `st-link-${statusDisplayW}`,
-      type: 'button',
-      x,
-      y: statusY,
-      width: isLast ? tw : tw + 1,
-      fullHitWidth: true,
-      marquee: false,
-      buttonGroup: 'st-notices',
-      text: tok.text,
-      color: tok.color,
-      hoverColor: tok.hoverColor,
-      label,
-      onActivate: onOpenNotices,
-    });
-    statusDisplayW += tw + (isLast ? 0 : 1);
-  });
-
-  return { items, width: statusDisplayW };
+  return { items, width: usedW };
 }
 
 export function buildNoticesModal(ctx, m, modalCloseBtn) {
@@ -430,7 +418,7 @@ export function buildNoticesModal(ctx, m, modalCloseBtn) {
   if (!(m.expandedIds instanceof Set)) m.expandedIds = new Set();
   const expandedIds = m.expandedIds;
 
-  const w = Math.max(30, Math.min(state.cols - 4, 90));
+  const w = Math.max(30, state.cols - 4);
   const h = Math.max(12, Math.min(state.rows - 4, 32));
   const x = Math.floor((state.cols - w) / 2);
   const y = Math.max(1, Math.floor((state.rows - h) / 2));

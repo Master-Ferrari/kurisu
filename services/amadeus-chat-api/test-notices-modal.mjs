@@ -223,43 +223,90 @@ describe("notices store helpers", () => {
 });
 
 describe("buildFooterStatusItems", () => {
-  it("keeps pairing priority, makes active notice and status tokens clickable with unread badge", () => {
+  it("always keeps (✦ N) / (✦) button leftmost and hides connection status by default", () => {
+    let opened = 0;
+    const defZero = buildFooterStatusItems({
+      statusY: 29,
+      maxStatusW: 40,
+      connected: true,
+      devices: [{ number: 1, online: true }],
+      unreadCount: 0,
+      onOpenNotices: () => { opened++; },
+    });
+    assert.equal(defZero.items.length, 1);
+    assert.equal(defZero.items[0].id, "st-notices-btn");
+    assert.equal(defZero.items[0].x, 1);
+    assert.equal(defZero.items[0].text, "[✦]");
+    assert.equal(defZero.width, 3);
+    defZero.items[0].onActivate();
+    assert.equal(opened, 1);
+
+    const defUnread = buildFooterStatusItems({
+      statusY: 29,
+      maxStatusW: 40,
+      connected: true,
+      devices: [{ number: 1, online: true }],
+      unreadCount: 2,
+      onOpenNotices: () => { opened++; },
+    });
+    assert.equal(defUnread.items.length, 1);
+    assert.equal(defUnread.items[0].id, "st-notices-btn");
+    assert.equal(defUnread.items[0].x, 1);
+    assert.equal(defUnread.items[0].text, "[✦ 2]");
+    assert.equal(defUnread.width, 5);
+    defUnread.items[0].onActivate();
+    assert.equal(opened, 2);
+
+    // Optional connection status appears to the right of (✦ 2) when explicitly enabled
+    const withStatus = buildFooterStatusItems({
+      statusY: 29,
+      maxStatusW: 40,
+      connected: true,
+      devices: [{ number: 1, online: true }, { number: 2, online: false }],
+      unreadCount: 2,
+      showConnectionStatus: true,
+      onOpenNotices: () => { opened++; },
+    });
+    assert.equal(withStatus.items[0].id, "st-notices-btn");
+    assert.equal(withStatus.items[0].x, 1);
+    assert.ok(withStatus.items.some((it) => it.id.startsWith("st-link-") && it.x > 6));
+  });
+
+  it("places active notice and pairing button to the right of leftmost (✦ N) without max-width squeeze", () => {
     let pairingOpened = 0;
     const pRes = buildFooterStatusItems({
       statusY: 29,
       maxStatusW: 40,
       pendingPairingHidden: true,
       notice: "уведомление",
+      unreadCount: 3,
       onOpenPairing: () => { pairingOpened++; },
     });
-    assert.equal(pRes.items[0].id, "st-pair-open");
-    pRes.items[0].onActivate();
+    assert.equal(pRes.items[0].id, "st-notices-btn");
+    assert.equal(pRes.items[0].x, 1);
+    assert.equal(pRes.items[0].text, "[✦ 3]");
+    assert.equal(pRes.items[1].id, "st-pair-open");
+    assert.equal(pRes.items[1].x, 7);
+    pRes.items[1].onActivate();
     assert.equal(pairingOpened, 1);
 
+    // Unbounded notice text is not squeezed by unread badge
     let opened = 0;
     const nRes = buildFooterStatusItems({
       statusY: 29,
-      maxStatusW: 25,
-      notice: "длинное\nуведомление",
+      notice: "очень длинное\nуведомление без обрезки ширины",
+      unreadCount: 2,
       onOpenNotices: () => { opened++; },
     });
-    assert.equal(nRes.items[0].type, "button");
-    assert.equal(nRes.items[0].text, "✦ длинное уведомление");
-    nRes.items[0].onActivate();
-
-    const sRes = buildFooterStatusItems({
-      statusY: 29,
-      maxStatusW: 24,
-      connected: true,
-      devices: [{ number: 1, online: true }, { number: 2, online: false }],
-      unreadCount: 5,
-      onOpenNotices: () => { opened++; },
-    });
-    assert.ok(sRes.width <= 24);
-    const badge = sRes.items.find((it) => it.id === "st-notices-badge");
-    assert.equal(badge?.text, "✦5");
-    badge.onActivate();
-    assert.equal(opened, 2);
+    assert.equal(nRes.items[0].id, "st-notices-btn");
+    assert.equal(nRes.items[0].x, 1);
+    assert.equal(nRes.items[0].text, "[✦ 2]");
+    assert.equal(nRes.items[1].id, "st-status");
+    assert.equal(nRes.items[1].x, 7);
+    assert.equal(nRes.items[1].text, "очень длинное уведомление без обрезки ширины");
+    assert.equal(nRes.items[1].width, nRes.items[1].text.length);
+    nRes.items[1].onActivate();
+    assert.equal(opened, 1);
   });
 });
 

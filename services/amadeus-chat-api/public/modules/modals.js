@@ -39,7 +39,7 @@ import { buildLimitsModal } from './limits.js?v=1.0.11';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.12';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
-import { buildNoticesModal } from './notices-modal.js?v=1.1.0';
+import { buildNoticesModal } from './notices-modal.js?v=1.2.0';
 import {
   buildProjectsOrConvModal,
   getUnreadProjectSessions,
@@ -52,7 +52,7 @@ import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.10';
 import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 import { buildClientsModal } from './clients-modal.js?v=1.0.9';
-import { buildSettingsModal } from './settings-modal.js?v=1.0.2';
+import { buildSettingsModal } from './settings-modal.js?v=1.0.3';
 import { buildViewerModalOverlay, createViewerZoomState } from './media-viewer.js';
 
 /**
