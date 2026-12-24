@@ -377,7 +377,25 @@ describe("buildNoticesModal framed cards", () => {
     const overlay = buildNoticesModal(ctx, state.modal, modalCloseBtn);
     assert.ok(overlay);
     assert.equal(overlay.width, 96);
+
+    // Count and (очистить) · (×) live in the top border with no subheader divider
+    const box = overlay.items.find((it) => it.id === "nt-box");
+    const clearBtn = overlay.items.find((it) => it.id === "nt-clear");
+    const clearDot = overlay.items.find((it) => it.id === "nt-clear-dot");
+    const closeBtn = overlay.items.find((it) => it.id === "nt-close");
+    assert.equal(box?.title, "уведомления: 2");
+    assert.equal(box?.dividers, undefined);
+    assert.equal(overlay.items.find((it) => it.id === "nt-summary"), undefined);
+    assert.equal(clearBtn?.y, 0);
+    assert.equal(clearBtn?.text, "[очистить]");
+    assert.equal(clearDot?.y, 0);
+    assert.equal(clearDot?.text, " · ");
+    assert.equal(clearBtn.x + 10, clearDot.x);
+    assert.equal(clearDot.x + 3, closeBtn.x);
+
     const scroll = overlay.items.find((it) => it.id === "nt-scroll");
+    assert.equal(scroll?.y, 1);
+    assert.equal(scroll?.height, overlay.height - 2);
     const byId = (id) => scroll.items.find((it) => it.id === id);
 
     // Help-style "новенькое" header + horizontal divider between new and read cards
@@ -458,11 +476,15 @@ describe("buildNoticesModal framed cards", () => {
     assert.equal(expById(`nt-ldiv-top-${longItem.id}`)?.x, lDivTop.x);
     assert.equal(expById(`nt-rdiv-top-${longItem.id}`)?.x, rDivTop.x);
 
-    // Clicking (❐) copies full text and sets inline feedback
+    // Clicking (❐) copies full text and shows amber feedback in the top border title
     cpyBtn.onActivate();
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(copied, longItem.text);
     assert.equal(state.modal.feedback, "скопировано");
+    const fbOverlay = buildNoticesModal(ctx, state.modal, modalCloseBtn);
+    const fbBox = fbOverlay.items.find((it) => it.id === "nt-box");
+    assert.equal(fbBox?.title, "уведомления: 2 · ✦ скопировано");
+    assert.ok(fbBox?.titleColor);
 
     // Clicking (↗) invokes openNoticeLink with normalized link
     lnkBtn.onActivate();
@@ -473,6 +495,14 @@ describe("buildNoticesModal framed cards", () => {
     assert.deepEqual(removedIds, [longItem.id]);
     assert.equal(state.notices.length, 1);
     assert.equal(state.notices[0].id, shortItem.id);
+
+    // Clicking (очистить) clears all notices and hides clear button + dot in top border
+    clearBtn.onActivate();
+    assert.equal(state.notices.length, 0);
+    const emptyOverlay = buildNoticesModal(ctx, state.modal, modalCloseBtn);
+    assert.equal(emptyOverlay.items.find((it) => it.id === "nt-box")?.title, "уведомления");
+    assert.equal(emptyOverlay.items.find((it) => it.id === "nt-clear"), undefined);
+    assert.equal(emptyOverlay.items.find((it) => it.id === "nt-clear-dot"), undefined);
 
     expandedOverlay.onDismiss();
     assert.equal(state.modal, null);

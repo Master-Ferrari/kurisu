@@ -450,6 +450,28 @@ export function buildNoticesModal(ctx, m, modalCloseBtn) {
     setFeedback(ok ? 'скопировано' : 'не удалось скопировать');
   };
 
+  const closeBtn = modalCloseBtn('nt-close', w, dismiss);
+  const closeX = Number.isInteger(closeBtn?.x) ? closeBtn.x : Math.max(2, w - 5);
+  const clearTxt = '[очистить]';
+  const clearW = textWidth(clearTxt);
+  const dotTxt = ' · ';
+  const dotW = textWidth(dotTxt);
+  const dotX = closeX - dotW;
+  const clearX = dotX - clearW;
+  const showClear = list.length > 0 && clearX >= 9;
+  const rightActionX = showClear ? clearX : closeX;
+  const maxTitleW = Math.max(4, rightActionX - 5);
+  const baseTitle = list.length > 0 ? `уведомления: ${list.length}` : 'уведомления';
+  const boxTitle = m.feedback
+    ? fitText(
+        textWidth(`${baseTitle} · ✦ ${m.feedback}`) <= maxTitleW
+          ? `${baseTitle} · ✦ ${m.feedback}`
+          : `✦ ${m.feedback}`,
+        maxTitleW,
+        true
+      )
+    : fitText(baseTitle, maxTitleW, true);
+
   const items = [
     {
       id: 'nt-box',
@@ -458,79 +480,51 @@ export function buildNoticesModal(ctx, m, modalCloseBtn) {
       y: 0,
       width: w,
       height: h,
-      title: fitText('уведомления', Math.max(8, w - 10), true),
+      title: boxTitle,
+      ...(m.feedback ? { titleColor: PALETTE.amber } : {}),
       color: PALETTE.muted,
-      dividers: [2],
     },
-    modalCloseBtn('nt-close', w, dismiss),
   ];
 
-  // Row 1: summary / inline feedback on the left, [очистить] on the right.
-  let rightLimit = w - 2;
-  if (list.length > 0) {
-    const clearTxt = '[очистить]';
-    const clearW = textWidth(clearTxt);
-    const clearX = Math.max(3, w - clearW - 2);
-    rightLimit = clearX - 2;
-    items.push({
-      id: 'nt-clear',
-      type: 'button',
-      x: clearX,
-      y: 1,
-      text: clearTxt,
-      intent: 'danger',
-      label: 'очистить уведомления',
-      onActivate: () => {
-        if (m.feedbackTimer) {
-          clearTimeout(m.feedbackTimer);
-          m.feedbackTimer = null;
-        }
-        m.feedback = '';
-        m.freshIds = new Set();
-        m.expandedIds = new Set();
-        clearNotices?.();
+  if (showClear) {
+    items.push(
+      {
+        id: 'nt-clear',
+        type: 'button',
+        x: clearX,
+        y: 0,
+        text: clearTxt,
+        bg: PALETTE.background,
+        intent: 'danger',
+        label: 'очистить уведомления',
+        onActivate: () => {
+          if (m.feedbackTimer) {
+            clearTimeout(m.feedbackTimer);
+            m.feedbackTimer = null;
+          }
+          m.feedback = '';
+          m.freshIds = new Set();
+          m.expandedIds = new Set();
+          clearNotices?.();
+        },
       },
-    });
-  }
-
-  const leftAvail = Math.max(0, rightLimit - 3);
-  if (leftAvail >= 4) {
-    if (m.feedback) {
-      items.push({
-        id: 'nt-feedback',
+      {
+        id: 'nt-clear-dot',
         type: 'text',
-        x: 3,
-        y: 1,
-        width: leftAvail,
-        text: fitText('✦ ' + m.feedback, leftAvail, true),
-        color: PALETTE.amber,
-      });
-    } else if (list.length === 0) {
-      items.push({
-        id: 'nt-summary',
-        type: 'text',
-        x: 3,
-        y: 1,
-        width: leftAvail,
-        text: fitText('пока пусто', leftAvail, true),
-        color: PALETTE.dim,
-      });
-    } else {
-      items.push({
-        id: 'nt-summary',
-        type: 'text',
-        x: 3,
-        y: 1,
-        width: leftAvail,
-        text: fitText(`всего: ${list.length}`, leftAvail, true),
+        x: dotX,
+        y: 0,
+        width: dotW,
+        text: dotTxt,
         color: PALETTE.muted,
-      });
-    }
+        bg: PALETTE.background,
+      }
+    );
   }
+  items.push(closeBtn);
 
-  const scrollY = 3;
+  const scrollY = 1;
   const scrollW = Math.max(10, w - 2);
-  const scrollH = Math.max(3, h - 4);
+  const scrollH = Math.max(3, h - 2);
   const cardX = 1;
   const cardW = Math.max(20, scrollW - 3);
   const scrollItems = [];
