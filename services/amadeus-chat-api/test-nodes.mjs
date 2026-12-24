@@ -12,7 +12,14 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createChatApiServer } from "./server.mjs";
 import { coreFiles } from "./core-files.mjs";
-import { credentials } from "./node-wire.mjs";
+import {
+  credentials,
+  channel,
+  createTurnLimitTracker,
+  createCheckpointThrottle,
+  formatLimitFeedbackForAgent,
+  MAX_EXEC_COMMAND_CHARS,
+} from "./node-wire.mjs";
 import { serveNode } from "../amadeus-node/worker.mjs";
 
 
@@ -707,4 +714,202 @@ test("AMADEUS_CORE_ONLY + trusted native nd1: mTLS, access, shared storage, vm/h
   assert.equal(seenTurns[2].unsandboxed, true);
   assert.equal(seenTurns[2].cwd, path.join(sharedUserBase, admin));
   assert.match(seenTurns[2].workspaceHint, /Amadeus host VM workspace/);
+});
+
+test("Turn limit tracker bounds oversized commands/execs, throttles checkpoints and formats agent feedback", async () => {
+  const tracker = createTurnLimitTracker({ maxExecs: 12, maxExecsBytes: 24_000 });
+  const execs = [];
+  const hugeCmd = `/bin/bash -lc 'echo ${"A".repeat(36_000)} >> out.b64'`;
+  tracker.pushExec(execs, { command: hugeCmd, cwd: "/repo", exitCode: 0, output: "ok" });
+  assert.equal(execs.length, 1);
+  assert.ok(execs[0].command.length <= MAX_EXEC_COMMAND_CHARS);
+  assert.match(execs[0].command, /обрезано Amadeus/);
+
+  for (let i = 0; i < 18; i++) {
+    tracker.pushExec(execs, { command: `cmd-${i} ${"x".repeat(800)}`, cwd: "/repo", exitCode: 0, output: "y".repeat(2000) });
+  }
+  assert.ok(execs.length <= 12, `expected <= 12 execs, got ${execs.length}`);
+  const totalChars = execs.reduce((sum, e) => sum + e.command.length + e.output.length + e.cwd.length, 0);
+  assert.ok(totalChars <= 24_000, `expected <= 24000 chars, got ${totalChars}`);
+
+  tracker.recordWireDrop("oversize", "onCheckpoint", 5 * 1024 * 1024);
+  const notices = tracker.getNotices();
+  assert.equal(notices.length, 3);
+  assert.match(notices[0], /4096 символов/);
+  assert.match(notices[1], /защитный бюджет/);
+  assert.match(notices[2], /ограничителем канала ноды/);
+
+  const feedback = formatLimitFeedbackForAgent(notices);
+  assert.match(feedback, /обратная связь по защитным ограничителям/);
+  assert.match(feedback, /4096 символов/);
+
+  // Checkpoint throttle: leading emit immediately, burst coalesced into one trailing emit, cancel drops pending.
+  let emits = 0;
+  const throttle = createCheckpointThrottle(() => { emits++; }, { minIntervalMs: 60 });
+  throttle.trigger();
+  assert.equal(emits, 1);
+  throttle.trigger();
+  throttle.trigger();
+  throttle.trigger();
+  assert.equal(emits, 1);
+  await delay(90);
+  assert.equal(emits, 2);
+  throttle.trigger();
+  throttle.cancel();
+  await delay(90);
+  assert.equal(emits, 2);
+});
+
+test("Node wire drops oversized/backpressured streaming progress without killing concurrent turns and feeds back to agent", { timeout: 25000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nd-backpressure-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const openssl = (...args) => execFileSync("openssl", args, { cwd: root, stdio: "pipe" });
+  const issue = name => {
+    const key = path.join(root, name + ".key"), cert = path.join(root, name + ".crt");
+    openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+      "-keyout", key, "-subj", "/CN=" + name, "-out", name + ".csr");
+    openssl("x509", "-req", "-in", name + ".csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-out", cert);
+    return { key, cert, ca: path.join(root, "ca.crt") };
+  };
+  openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+    "-nodes", "-keyout", "ca.key", "-subj", "/CN=test", "-out", "ca.crt");
+  const serverCert = issue("localhost");
+  const nodeCert = issue("nd2");
+  const fp = new X509Certificate(fs.readFileSync(nodeCert.cert)).fingerprint256;
+
+  // 1. Direct channel test: droppable notify ignores backpressure/oversize without destroying socket.
+  let fakeDestroyed = false;
+  let fakeWritableLength = 0;
+  let onData = null;
+  let onClose = null;
+  const written = [];
+  const fakeSocket = {
+    get destroyed() { return fakeDestroyed; },
+    get writableLength() { return fakeWritableLength; },
+    setEncoding() {},
+    setTimeout() {},
+    on(ev, fn) { if (ev === "data") onData = fn; },
+    once(ev, fn) { if (ev === "close") onClose = fn; },
+    write(chunk) { written.push(chunk); return true; },
+    destroy() {
+      if (fakeDestroyed) return;
+      fakeDestroyed = true;
+      onClose?.();
+    },
+  };
+  let capturedNotify;
+  const ch = channel(fakeSocket, (_m, _a, notify) => {
+    capturedNotify = notify;
+    return new Promise(() => {});
+  }, () => {}, { max: 4096, notifyHighWater: 512, droppableMaxBytes: 256 });
+  t.after(() => ch.close());
+  onData(JSON.stringify({ id: "req-1", method: "engine", args: {} }) + "\n");
+  await delay(10);
+  assert.equal(typeof capturedNotify, "function");
+  assert.equal(capturedNotify("onStatus", ["ok"], { droppable: true }).ok, true);
+  fakeWritableLength = 600;
+  const bpRes = capturedNotify("onCheckpoint", ["big"], { droppable: true });
+  assert.equal(bpRes.dropped, true);
+  assert.equal(bpRes.reason, "backpressure");
+  assert.equal(fakeDestroyed, false);
+  fakeWritableLength = 0;
+  const osRes = capturedNotify("onCheckpoint", ["x".repeat(400)], { droppable: true });
+  assert.equal(osRes.dropped, true);
+  assert.equal(osRes.reason, "oversize");
+  assert.equal(fakeDestroyed, false);
+
+  const owner = "123456", internalKey = "w".repeat(48);
+  const userBase = path.join(root, "core");
+  const adminMetaPath = path.join(root, "meta.json");
+  fs.mkdirSync(path.join(userBase, owner), { recursive: true });
+  fs.writeFileSync(adminMetaPath, JSON.stringify({ [owner]: { codex: true, agy: true } }));
+  const local = { listModels: async () => [], getRateLimits: async () => ({ ok: true }), runTurn() {} };
+  const app = createChatApiServer({
+    internalKey, openclawDir: root,
+    openclawConfig: {
+      bindings: [{ type: "route", agentId: "exec", match: { channel: "telegram", accountId: "default", peer: { kind: "direct", id: owner } } }],
+      channels: { telegram: { allowFrom: [owner] } },
+    },
+    dbPath: path.join(root, "db"), enableTelegramPoller: false, adminMetaPath,
+    vmOpts: { userBase }, codexEngine: local, agyEngine: local,
+    nodeConfig: { ...serverCert, port: 0, nodes: [{ id: "nd2", engines: ["codex"], owners: [owner], fingerprint: fp }] },
+  });
+  app.server.listen(0, "127.0.0.1");
+  await once(app.server, "listening");
+  t.after(() => { app.shutdown(); app.server.close(); });
+
+  const api = async (route, body, status = 200) => {
+    const r = await fetch("http://127.0.0.1:" + app.server.address().port + "/app/api/" + route, {
+      method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+      headers: { "x-amadeus-internal-key": internalKey, "x-amadeus-owner": owner, "content-type": "application/json" },
+    });
+    const data = await r.json();
+    assert.equal(r.status, status, JSON.stringify(data));
+    return data;
+  };
+
+  const socket = tls.connect({
+    ...credentials(nodeCert), port: app.nodes.listener.address().port, host: "127.0.0.1", servername: "localhost",
+  });
+  await once(socket, "secureConnect");
+
+  const promptsSeen = [];
+  const otherReady = Promise.withResolvers();
+  const codex = {
+    listModels: async () => [{ id: "openai/gpt-test", name: "test", isDefault: true }],
+    getRateLimits: async () => ({ ok: true }),
+    async runTurn({ session, text, onThreadReady, onCheckpoint, onStatus }) {
+      promptsSeen.push({ key: session.key, text });
+      onThreadReady({ engineThreadId: `thr-${session.key}`, engineCwd: "/repo" });
+      if (text.includes("trigger-oversize")) {
+        // Emit an oversized >4 MiB checkpoint snapshot; worker must drop it without killing the TLS link.
+        onCheckpoint({ text: "partial", tools: ["bash"], execs: [{ command: "x".repeat(5 * 1024 * 1024), cwd: "/repo", exitCode: 0, output: "" }], diffs: [] });
+        onStatus("still alive");
+        otherReady.resolve();
+        await delay(50);
+        return { status: "complete", text: "heavy-ok", tools: ["bash"], execs: [], diffs: [] };
+      }
+      if (text.includes("concurrent-peer")) {
+        await otherReady.promise;
+        return { status: "complete", text: "peer-ok", tools: [], execs: [], diffs: [] };
+      }
+      return { status: "complete", text: "followup-ok", tools: [], execs: [], diffs: [] };
+    },
+  };
+
+  const link = await serveNode(socket, { id: "nd2", shared: true, titles: new Map(), userBase: path.join(root, "node"), engines: { codex } });
+  t.after(() => link.close());
+
+  const { session: sessA } = await api("sessions", { nodeId: "nd2", engine: "codex", mirrorTelegram: false });
+  const { session: sessB } = await api("sessions", { nodeId: "nd2", engine: "codex", mirrorTelegram: false });
+
+  await Promise.all([
+    api("sessions/send", { sessionKey: sessA.key, message: "trigger-oversize" }),
+    api("sessions/send", { sessionKey: sessB.key, message: "concurrent-peer" }),
+  ]);
+  for (let i = 0; i < 200 && (app.chatOrchestrator.getActiveRun(sessA.key) || app.chatOrchestrator.getActiveRun(sessB.key)); i++) {
+    await delay(20);
+  }
+
+  // Both turns succeeded and the node remained online despite the 5 MiB checkpoint drop.
+  assert.equal(app.nodes.lookup(owner, "nd2").online, true);
+  const histA = (await api("sessions/history?key=" + encodeURIComponent(sessA.key))).messages;
+  const histB = (await api("sessions/history?key=" + encodeURIComponent(sessB.key))).messages;
+  assert.equal(histA.at(-1).text.trim(), "heavy-ok");
+  assert.equal(histB.at(-1).text.trim(), "peer-ok");
+
+  // Next turn in sessA receives automatic one-shot limiter feedback so the agent learns what it did wrong.
+  await api("sessions/send", { sessionKey: sessA.key, message: "second-turn" });
+  for (let i = 0; i < 150 && app.chatOrchestrator.getActiveRun(sessA.key); i++) await delay(20);
+  const secondPrompt = promptsSeen.find(p => p.key === sessA.key && p.text.includes("second-turn"));
+  assert.ok(secondPrompt, "expected second turn prompt");
+  assert.match(secondPrompt.text, /обратная связь по защитным ограничителям/);
+  assert.match(secondPrompt.text, /ограничителем канала ноды/);
+
+  // Third turn in sessA does NOT repeat the consumed feedback.
+  await api("sessions/send", { sessionKey: sessA.key, message: "third-turn" });
+  for (let i = 0; i < 150 && app.chatOrchestrator.getActiveRun(sessA.key); i++) await delay(20);
+  const thirdPrompt = promptsSeen.find(p => p.key === sessA.key && p.text.includes("third-turn"));
+  assert.ok(thirdPrompt, "expected third turn prompt");
+  assert.doesNotMatch(thirdPrompt.text, /обратная связь по защитным ограничителям/);
 });

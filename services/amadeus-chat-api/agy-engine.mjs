@@ -5,6 +5,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { buildCreatedFileDiff, computeUnifiedDiff, enrichDiffEntries, mergeDiffEntries } from "./diff-utils.mjs";
+import { createCheckpointThrottle, createTurnLimitTracker } from "./node-wire.mjs";
 import {
   hostFilePath,
   buildSandboxSpawn,
@@ -731,13 +732,13 @@ export function createAgyEngine({
       if (isDone && outStr) {
         if (/run_command|bash|exec/i.test(rawName)) {
           const cmd = String(args.CommandLine || args.command || rawName);
-          collector.execs.push({
+          collector.pushExec({
             command: cmd,
             cwd: collector.cwd || "",
             exitCode: 0,
-            output: outStr.slice(0, 16_384),
+            output: outStr,
           });
-          collector.maybeCheckpoint?.(true);
+          collector.maybeCheckpoint?.();
         } else {
           try {
             const parsed = JSON.parse(outStr);
@@ -981,7 +982,15 @@ export function createAgyEngine({
 
     const activityHook = { touch: null, pause: null, resume: null };
     let watchdogHoldCount = 0;
-    let lastCheckpointAt = 0;
+    const limitTracker = createTurnLimitTracker();
+    const checkpointThrottle = createCheckpointThrottle(() => {
+      onCheckpoint?.({
+        text: collector.text,
+        tools: collector.tools,
+        execs: collector.execs,
+        diffs: collector.diffs,
+      });
+    });
 
     const collector = {
       owner: ownerStr,
@@ -1007,6 +1016,9 @@ export function createAgyEngine({
       onTool,
       onQuestion,
       onTokenUsage,
+      pushExec(entry) {
+        return limitTracker.pushExec(this.execs, entry);
+      },
       touchWatchdog() {
         activityHook.touch?.();
       },
@@ -1018,17 +1030,8 @@ export function createAgyEngine({
         watchdogHoldCount = Math.max(0, watchdogHoldCount - 1);
         if (watchdogHoldCount === 0) activityHook.resume?.();
       },
-      maybeCheckpoint(force = false) {
-        const now = Date.now();
-        if (force || now - lastCheckpointAt > 600) {
-          lastCheckpointAt = now;
-          onCheckpoint?.({
-            text: this.text,
-            tools: this.tools,
-            execs: this.execs,
-            diffs: this.diffs,
-          });
-        }
+      maybeCheckpoint() {
+        checkpointThrottle.trigger();
       },
       finishWithError(errMsg) {
         this._fatalError = errMsg;
@@ -1061,6 +1064,7 @@ export function createAgyEngine({
         if (stopReason !== "end_turn") throw new Error("движок не подтвердил сжатие");
         onPromptContext?.(null);
       }
+      const limitNotices = limitTracker.getNotices();
       return {
         status: isCancelled ? "aborted" : "complete",
         text: collector.text.trim(),
@@ -1070,8 +1074,10 @@ export function createAgyEngine({
         execs: collector.execs,
         diffs: collector.diffs,
         generatedPaths: [],
+        ...(limitNotices.length ? { limitNotices } : {}),
       };
     } catch (err) {
+      const limitNotices = limitTracker.getNotices();
       if (collector.aborted) {
         return {
           status: "aborted",
@@ -1082,6 +1088,7 @@ export function createAgyEngine({
           execs: collector.execs,
           diffs: collector.diffs,
           generatedPaths: [],
+          ...(limitNotices.length ? { limitNotices } : {}),
         };
       }
       if (/timed out/i.test(String(err?.message))) {
@@ -1099,9 +1106,11 @@ export function createAgyEngine({
         execs: collector.execs,
         diffs: collector.diffs,
         generatedPaths: [],
+        ...(limitNotices.length ? { limitNotices } : {}),
         errorMessage: collector._fatalError || err?.message || "Ошибка AGY",
       };
     } finally {
+      checkpointThrottle.cancel();
       clearTimeout(maxTimer);
       activeTurns.delete(session.key);
       if (pendingQuestions.has(session.key)) {

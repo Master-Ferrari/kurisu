@@ -9,6 +9,7 @@ import { createChatWaits } from "./chat-waits.mjs";
 import { resolveProjectIntroWords } from "./projects.mjs";
 import { countSpecialToolCalls } from "./user-limits.mjs";
 import { mergeDiffEntries } from "./diff-utils.mjs";
+import { formatLimitFeedbackForAgent } from "./node-wire.mjs";
 import {
   extractMarkdownMediaRefs,
   stripMediaDirectives,
@@ -80,7 +81,21 @@ export function createChatOrchestrator(opts) {
   const activeRuns = new Map();
   const contextReads = new Map();
   const activeMetaOps = new Map();
+  const pendingLimitNotices = new Map();
   const waitEdges = new Map();
+
+  function recordPendingLimitNotices(sessionKey, notices) {
+    const key = String(sessionKey || "");
+    if (!key || !Array.isArray(notices) || !notices.length) return;
+    const prev = pendingLimitNotices.get(key) || [];
+    const merged = [...new Set([...prev, ...notices.map((x) => String(x || "").trim()).filter(Boolean)])].slice(-4);
+    if (!merged.length) return;
+    pendingLimitNotices.delete(key);
+    pendingLimitNotices.set(key, merged);
+    if (pendingLimitNotices.size > 500) {
+      pendingLimitNotices.delete(pendingLimitNotices.keys().next().value);
+    }
+  }
   const callerWaitAborts = new Map();
   const waitStatuses = new WeakMap();
   const idleListeners = new Set();
@@ -1008,6 +1023,7 @@ export function createChatOrchestrator(opts) {
         const mergedExecs = [];
         let mergedDiffs = [];
         const mergedGeneratedPaths = [];
+        const mergedLimitNotices = [];
         let hasReceived = false;
         const mergedReceived = new Map();
         const mergeTools = (base, extra) => {
@@ -1019,7 +1035,11 @@ export function createChatOrchestrator(opts) {
         };
 
         let result = null;
-        let nextText = introWords ? `${introWords}\n\n${promptTextForEngine}` : promptTextForEngine;
+        const prevLimitNotices = !compact ? pendingLimitNotices.get(session.key) : null;
+        if (prevLimitNotices) pendingLimitNotices.delete(session.key);
+        const limitFeedback = formatLimitFeedbackForAgent(prevLimitNotices);
+        const textPrefix = [introWords, limitFeedback].filter(Boolean).join("\n\n");
+        let nextText = textPrefix ? `${textPrefix}\n\n${promptTextForEngine}` : promptTextForEngine;
         let nextAttachments = engineAttachments;
 
         for (let pass = 0; ; pass++) {
@@ -1193,6 +1213,11 @@ export function createChatOrchestrator(opts) {
           if (Array.isArray(passResult.generatedPaths) && passResult.generatedPaths.length) {
             mergedGeneratedPaths.push(...passResult.generatedPaths);
           }
+          if (Array.isArray(passResult.limitNotices) && passResult.limitNotices.length) {
+            for (const n of passResult.limitNotices) {
+              if (n && !mergedLimitNotices.includes(n)) mergedLimitNotices.push(n);
+            }
+          }
           if (passResult.received instanceof Map) {
             hasReceived = true;
             for (const [k, v] of passResult.received.entries()) {
@@ -1327,6 +1352,22 @@ export function createChatOrchestrator(opts) {
           });
         }
 
+        if (!compact) {
+          if (
+            result.status === "error" &&
+            /превышен лимит размера сообщения|переполнен буфер отправки|превышен размер сообщения/i.test(
+              String(result.errorMessage || "")
+            )
+          ) {
+            mergedLimitNotices.push(
+              "Предыдущий ход завершился ошибкой из-за переполнения канала ноды (лимит 24 МБ): не передавай большие бинарные/base64-данные в аргументах bash и не генерируй десятки огромных команд/выводов подряд — пиши файлы скриптом и проверяй кратко."
+            );
+          }
+          if (mergedLimitNotices.length) {
+            recordPendingLimitNotices(session.key, mergedLimitNotices);
+          }
+        }
+
         const finishedAt = Date.now();
         let savedAssistant = null;
         if (emptyWaitOnly) {
@@ -1427,6 +1468,15 @@ export function createChatOrchestrator(opts) {
             subagentCalls: special.subagentCalls,
             hadOutput: Boolean(liveRun.text.trim()),
           });
+        }
+        const errMsgStr = String(unexpectedErr?.message || "");
+        if (
+          !compact &&
+          /превышен лимит размера сообщения|переполнен буфер отправки|превышен размер сообщения/i.test(errMsgStr)
+        ) {
+          recordPendingLimitNotices(session.key, [
+            "Предыдущий ход оборвался из-за переполнения канала ноды (лимит 24 МБ): не передавай большие бинарные/base64-данные в аргументах bash и не генерируй десятки огромных команд/выводов подряд — пиши файлы скриптом и проверяй кратко.",
+          ]);
         }
         const errText = `${compact ? "не удалось сжать контекст:" : "⚠️"} ${unexpectedErr?.message || "внутренняя ошибка хода"}`;
         const failed = db.updateMessage(assistantPlaceholder.entryId, {

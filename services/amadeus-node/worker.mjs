@@ -3,7 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import { once } from "node:events";
 import path from "node:path";
-import { callbacks, channel } from "../amadeus-chat-api/node-wire.mjs";
+import { callbacks, channel, createTurnLimitTracker, droppableCallbacks } from "../amadeus-chat-api/node-wire.mjs";
 import { packFiles, unpackFiles } from "../amadeus-chat-api/node-files.mjs";
 import { extractMarkdownMediaRefs, stripMediaDirectives } from "../amadeus-chat-api/media-store.mjs";
 import { isValidOwner } from "../amadeus-chat-api/user-scope.mjs";
@@ -289,20 +289,42 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
     }
     const unpackedFiles = await unpackFiles(env.ownerRoot, attachments);
     const localFiles = [...sharedLocalFiles, ...unpackedFiles];
-    const handlers = Object.fromEntries(callbacks.map(event => [event, (...values) => notify(event, values)]));
+    const wireTracker = createTurnLimitTracker();
+    let lastDropWarnAt = 0;
+    const safeNotify = (event, values) => {
+      try {
+        const res = notify(event, values, { droppable: droppableCallbacks.has(event) });
+        if (res?.dropped && (res.reason === "backpressure" || res.reason === "oversize")) {
+          wireTracker.recordWireDrop(res.reason, event, res.bytes);
+          const now = Date.now();
+          if (now - lastDropWarnAt > 5000) {
+            lastDropWarnAt = now;
+            console.warn(`[amadeus-node] dropped ${event} (${res.reason}, bytes=${res.bytes || 0}, session=${session.key})`);
+          }
+        }
+      } catch {
+        // Never allow a wire notification failure to throw synchronously out of an engine listener
+        // and crash the shared node worker for other active sessions.
+      }
+    };
+    const handlers = Object.fromEntries(callbacks.map(event => [event, (...values) => safeNotify(event, values)]));
     const titleKeys = new Set();
     function track(thread) {
       if (!thread) return;
       const key = JSON.stringify([engine, session.owner, thread]);
       titleKeys.add(key);
-      titles.set(key, title => notify("onTitle", [title]));
+      titles.set(key, title => safeNotify("onTitle", [title]));
     }
     track(session.engineThreadId);
     try {
       const result = await adapter.runTurn({ ...opts, session, workspaceEnv, attachments: localFiles, ...handlers,
         onThreadReady(info) { track(info.engineThreadId); handlers.onThreadReady(info); } });
-      const out = await outputs(result, env, { trustedNative, sharedStorage });
-      return { result, ...out };
+      const wireNotices = wireTracker.getNotices();
+      const mergedResult = wireNotices.length
+        ? { ...result, limitNotices: [...(Array.isArray(result?.limitNotices) ? result.limitNotices : []), ...wireNotices] }
+        : result;
+      const out = await outputs(mergedResult, env, { trustedNative, sharedStorage });
+      return { result: mergedResult, ...out };
     } finally {
       for (const key of titleKeys) titles.delete(key);
     }

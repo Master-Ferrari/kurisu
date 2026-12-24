@@ -178,6 +178,19 @@ async function callPcBridge(tool, args, signal) {
     seenFiles.set(key, result.sha256);
     if (seenFiles.size > 512) seenFiles.delete(seenFiles.keys().next().value);
   }
+  if (
+    (tool === "exec" || tool === "amadeus_exec") &&
+    typeof args?.command === "string" &&
+    args.command.length > 4096 &&
+    result &&
+    typeof result === "object"
+  ) {
+    return {
+      ...result,
+      notice:
+        "Команда превысила лимит 4096 символов и была обрезана в журнале Amadeus. Не передавай большие тексты, файлы или base64 в аргументах shell — используй amadeus_write, amadeus_transfer или скрипт.",
+    };
+  }
   return result;
 }
 
@@ -1259,7 +1272,13 @@ async function toolExec(args = {}) {
   if (!ws.ok) return { ok: false, error: ws.error };
   const command = typeof args.command === "string" ? args.command : "";
   if (!command.trim()) return { ok: false, error: "Parameter 'command' is required." };
-  if (Buffer.byteLength(command, "utf8") > MAX_EXEC_CMD_BYTES) return { ok: false, error: `Command exceeds ${MAX_EXEC_CMD_BYTES} bytes.` };
+  if (Buffer.byteLength(command, "utf8") > MAX_EXEC_CMD_BYTES) {
+    return {
+      ok: false,
+      error: `Command exceeds ${MAX_EXEC_CMD_BYTES} bytes. Do not pass large files, text, or base64 data in shell arguments — use amadeus_write, amadeus_transfer, or a script file instead.`,
+    };
+  }
+  const cmdTooLong = command.length > 4096;
   const timeoutMs = Math.min(Math.max(Number(args.timeoutMs ?? 120000) || 120000, 1000), 132000);
   return new Promise((resolve) => {
     const conn = net.createConnection(ws.sockPath);
@@ -1288,6 +1307,12 @@ async function toolExec(args = {}) {
             stdout: trimOut(parsed.stdout ?? ""),
             stderr: trimOut(parsed.stderr ?? ""),
             ...(parsed.error ? { error: parsed.error } : {}),
+            ...(cmdTooLong
+              ? {
+                  notice:
+                    "Команда превысила лимит 4096 символов и была обрезана в журнале Amadeus. Не передавай большие тексты, файлы или base64 в аргументах shell — используй amadeus_write, amadeus_transfer или скрипт.",
+                }
+              : {}),
           });
         } catch (err) {
           finish({ ok: false, error: `Invalid response from PC shell: ${err.message}` });

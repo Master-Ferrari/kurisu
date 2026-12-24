@@ -6,6 +6,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { computeUnifiedDiff, enrichDiffEntries, mergeDiffEntries } from "./diff-utils.mjs";
+import { createCheckpointThrottle, createTurnLimitTracker } from "./node-wire.mjs";
 import {
   buildSandboxSpawn,
   createMcpAuthStore,
@@ -897,11 +898,11 @@ export function createClaudeEngine({
           const outText = tur && (tur.stdout !== undefined || tur.stderr !== undefined)
             ? [tur.stdout, tur.stderr].filter(Boolean).join("\n")
             : resText;
-          turn.execs.push({
+          turn.pushExec({
             command: String(call.input.command || ""),
             cwd: turn.cwd || "",
             exitCode: b.is_error ? (Number(tur?.exitCode ?? 1) || 1) : 0,
-            output: String(outText || "").slice(0, 16_384),
+            output: String(outText || ""),
           });
           changed = true;
         } else if (
@@ -974,11 +975,11 @@ export function createClaudeEngine({
                 (mcp.tool === "exec" || mcp.tool === "amadeus_exec") &&
                 (parsed?.stdout !== undefined || parsed?.exitCode !== undefined)
               ) {
-                turn.execs.push({
+                turn.pushExec({
                   command: String(call.input.command || ""),
                   cwd: "PC",
                   exitCode: parsed.exitCode ?? 0,
-                  output: [parsed.stdout, parsed.stderr].filter(Boolean).join("\n").slice(0, 16_384),
+                  output: [parsed.stdout, parsed.stderr].filter(Boolean).join("\n"),
                 });
                 changed = true;
               }
@@ -1510,7 +1511,15 @@ export function createClaudeEngine({
       let maxTimer = null;
       let watchdogPaused = false;
       let watchdogHoldCount = 0;
-      let lastCheckpointAt = 0;
+      const limitTracker = createTurnLimitTracker();
+      const checkpointThrottle = createCheckpointThrottle(() => {
+        onCheckpoint?.({
+          text: turnState.text,
+          tools: turnState.tools,
+          execs: turnState.execs,
+          diffs: turnState.diffs,
+        });
+      });
 
       const turnState = {
         owner: ownerStr,
@@ -1559,27 +1568,15 @@ export function createClaudeEngine({
         onTokenUsage,
         onCompaction,
         onPromptContext,
+        pushExec(entry) {
+          return limitTracker.pushExec(this.execs, entry);
+        },
         rebuildText() {
           this.text = [...this.messageItems.values()].join("\n\n").trim();
-          const now = Date.now();
-          if (now - lastCheckpointAt > 600) {
-            lastCheckpointAt = now;
-            onCheckpoint?.({
-              text: this.text,
-              tools: this.tools,
-              execs: this.execs,
-              diffs: this.diffs,
-            });
-          }
+          checkpointThrottle.trigger();
         },
         checkpoint() {
-          lastCheckpointAt = Date.now();
-          onCheckpoint?.({
-            text: this.text,
-            tools: this.tools,
-            execs: this.execs,
-            diffs: this.diffs,
-          });
+          checkpointThrottle.trigger();
         },
         recordTool(name) {
           if (!name || this.toolSet.has(name)) return;
@@ -1607,6 +1604,7 @@ export function createClaudeEngine({
           this.touchWatchdog();
         },
         cleanupTimers() {
+          checkpointThrottle.cancel();
           if (inactivityTimer) clearTimeout(inactivityTimer);
           if (maxTimer) clearTimeout(maxTimer);
           const pq = pendingQuestions.get(session.key);
@@ -1621,6 +1619,7 @@ export function createClaudeEngine({
           this.cleanupTimers();
           activeTurns.delete(session.key);
           client.authStore?.clear?.();
+          const limitNotices = limitTracker.getNotices();
           resolve({
             status,
             text: this.text,
@@ -1630,6 +1629,7 @@ export function createClaudeEngine({
             execs: this.execs,
             diffs: this.diffs,
             generatedPaths: this.generatedPaths,
+            ...(limitNotices.length ? { limitNotices } : {}),
           });
         },
         finishWithError(errorMessage) {
@@ -1638,6 +1638,7 @@ export function createClaudeEngine({
           this.cleanupTimers();
           activeTurns.delete(session.key);
           client.authStore?.clear?.();
+          const limitNotices = limitTracker.getNotices();
           resolve({
             status: this.aborted ? "aborted" : "error",
             text: this.text,
@@ -1647,6 +1648,7 @@ export function createClaudeEngine({
             execs: this.execs,
             diffs: this.diffs,
             generatedPaths: this.generatedPaths,
+            ...(limitNotices.length ? { limitNotices } : {}),
             errorMessage: String(errorMessage || "Ошибка Claude"),
           });
         },

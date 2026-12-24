@@ -6,6 +6,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { enrichDiffEntries, mergeDiffEntries } from "./diff-utils.mjs";
+import { createCheckpointThrottle, createTurnLimitTracker } from "./node-wire.mjs";
 import {
   agentPath,
   buildSandboxSpawn,
@@ -890,11 +891,11 @@ export function createCodexEngine({
         turn.rebuildText();
         turn.onDelta?.(turn.text);
       } else if (item.type === "commandExecution") {
-        turn.execs.push({
+        turn.pushExec({
           command: String(item.command || ""),
           cwd: String(item.cwd || turn.cwd || ""),
           exitCode: item.exitCode ?? 0,
-          output: String(item.aggregatedOutput || "").slice(0, 16_384),
+          output: String(item.aggregatedOutput || ""),
           durationMs: item.durationMs ?? null,
         });
         turn.checkpoint?.();
@@ -952,11 +953,11 @@ export function createCodexEngine({
                   (parsed?.stdout !== undefined || parsed?.exitCode !== undefined)
                 ) {
                   const cmdArg = item.arguments?.command || "";
-                  turn.execs.push({
+                  turn.pushExec({
                     command: String(cmdArg),
                     cwd: "PC",
                     exitCode: parsed.exitCode ?? 0,
-                    output: [parsed.stdout, parsed.stderr].filter(Boolean).join("\n").slice(0, 16_384),
+                    output: [parsed.stdout, parsed.stderr].filter(Boolean).join("\n"),
                   });
                 }
               } catch {}
@@ -1148,7 +1149,15 @@ export function createCodexEngine({
       let maxTimer = null;
       let watchdogPaused = false;
       let watchdogHoldCount = 0;
-      let lastCheckpointAt = 0;
+      const limitTracker = createTurnLimitTracker();
+      const checkpointThrottle = createCheckpointThrottle(() => {
+        onCheckpoint?.({
+          text: turnState.text,
+          tools: turnState.tools,
+          execs: turnState.execs,
+          diffs: turnState.diffs,
+        });
+      });
 
       const turnState = {
         owner: ownerStr,
@@ -1182,27 +1191,15 @@ export function createCodexEngine({
         compaction: compact ? { before: session.contextUsed, after: null } : null,
         compact,
         compactionConfirmed: false,
+        pushExec(entry) {
+          return limitTracker.pushExec(this.execs, entry);
+        },
         rebuildText() {
           this.text = [...this.messageItems.values()].join("\n\n").trim();
-          const now = Date.now();
-          if (now - lastCheckpointAt > 600) {
-            lastCheckpointAt = now;
-            onCheckpoint?.({
-              text: this.text,
-              tools: this.tools,
-              execs: this.execs,
-              diffs: this.diffs,
-            });
-          }
+          checkpointThrottle.trigger();
         },
         checkpoint() {
-          lastCheckpointAt = Date.now();
-          onCheckpoint?.({
-            text: this.text,
-            tools: this.tools,
-            execs: this.execs,
-            diffs: this.diffs,
-          });
+          checkpointThrottle.trigger();
         },
         recordTool(name) {
           if (!name || this.toolSet.has(name)) return;
@@ -1230,6 +1227,7 @@ export function createCodexEngine({
           this.touchWatchdog();
         },
         cleanupTimers() {
+          checkpointThrottle.cancel();
           if (inactivityTimer) clearTimeout(inactivityTimer);
           if (maxTimer) clearTimeout(maxTimer);
           const pq = pendingQuestions.get(session.key);
@@ -1244,6 +1242,7 @@ export function createCodexEngine({
           this.cleanupTimers();
           activeTurns.delete(session.key);
           client.authStore?.clear?.();
+          const limitNotices = limitTracker.getNotices();
           resolve({
             status,
             text: this.text,
@@ -1253,6 +1252,7 @@ export function createCodexEngine({
             execs: this.execs,
             diffs: this.diffs,
             generatedPaths: this.generatedPaths,
+            ...(limitNotices.length ? { limitNotices } : {}),
           });
         },
         finishWithError(errorMessage) {
@@ -1261,6 +1261,7 @@ export function createCodexEngine({
           this.cleanupTimers();
           activeTurns.delete(session.key);
           client.authStore?.clear?.();
+          const limitNotices = limitTracker.getNotices();
           resolve({
             status: this.aborted ? "aborted" : "error",
             text: this.text,
@@ -1270,6 +1271,7 @@ export function createCodexEngine({
             execs: this.execs,
             diffs: this.diffs,
             generatedPaths: this.generatedPaths,
+            ...(limitNotices.length ? { limitNotices } : {}),
             errorMessage: String(errorMessage || "Ошибка Codex"),
           });
         },
