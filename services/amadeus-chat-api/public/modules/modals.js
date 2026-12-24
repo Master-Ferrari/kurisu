@@ -39,7 +39,7 @@ import { buildLimitsModal } from './limits.js?v=1.0.11';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.12';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
-import { buildNoticesModal } from './notices-modal.js?v=1.2.1';
+import { buildNoticesModal } from './notices-modal.js?v=1.3.0';
 import {
   buildProjectsOrConvModal,
   getUnreadProjectSessions,

@@ -134,7 +134,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.101';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.102';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -151,11 +151,12 @@ import {
   loadNoticeHistory,
   markAllNoticesRead,
   dispatchNoticeLink,
+  formatChatFinishedNotice,
   parseShowNoticeArgs,
   recordNotice,
   removeNoticeById,
   saveNoticeHistory,
-} from './modules/notices-modal.js?v=1.2.1';
+} from './modules/notices-modal.js?v=1.3.0';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=notices1';
 import {
@@ -10889,6 +10890,9 @@ async function handleStreamEvent(eventName, rawData) {
           sessionNotificationTitle(p.sessionKey, p.kind === 'compaction' ? 'сжатие контекста' : 'Kurisu ответила'),
           preview
         );
+        const chatRef = getSessionRefUri(eventSession || { key: p.sessionKey });
+        const doneNotice = formatChatFinishedNotice({ session: eventSession, sessionKey: p.sessionKey, kind: p.kind, preview, chatRef });
+        showNotice(doneNotice.text, 5000, doneNotice.link ? { link: doneNotice.link } : null);
       } else if (p.state !== 'final' && matching.includes(state)) {
         playSfx('error');
         if (p.errorMessage) showNotice('ошибка: ' + p.errorMessage);

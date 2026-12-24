@@ -10,6 +10,7 @@ import {
   buildNoticesModal,
   countUnreadNotices,
   dispatchNoticeLink,
+  formatChatFinishedNotice,
   formatNoticeTime,
   loadNoticeHistory,
   markAllNoticesRead,
@@ -316,12 +317,31 @@ describe("buildNoticesModal framed cards", () => {
     assert.equal(widthOf("×"), 1);
   });
 
-  it("renders framed 3-row cards with vertical divider, conditional expand, copy, link, and delete", async () => {
+  it("formats chat finished notices with amadeus://chat link", () => {
+    const info = formatChatFinishedNotice({
+      session: { key: "v3:codex:1:abc123", title: "фикс футера" },
+      sessionKey: "v3:codex:1:abc123",
+      preview: "Готово, тесты зелёные",
+      chatRef: "amadeus://chat/abc123",
+    });
+    assert.equal(info.text, "фикс футера: Готово, тесты зелёные");
+    assert.deepEqual(info.link, { url: "amadeus://chat/abc123", label: "фикс футера" });
+
+    const comp = formatChatFinishedNotice({
+      session: { key: "v3:agy:1:xyz", title: "ревью" },
+      sessionKey: "v3:agy:1:xyz",
+      kind: "compaction",
+    });
+    assert.equal(comp.text, "сжатие контекста · ревью");
+    assert.deepEqual(comp.link, { url: "amadeus://chat/xyz", label: "ревью" });
+  });
+
+  it("caps modal width on wide screens and lays out cards as buttons | text | (×)", async () => {
     const now = Date.now();
     let list = [];
     // Short notice without link -> no expand toggle, no link button
     list = recordNotice(list, "текст скопирован", { now: now - 5000 }).list;
-    // Long notice with link -> expand toggle + copy + link + delete
+    // Long notice with link -> expand toggle + copy + link on left, text in middle, (×) on right
     list = recordNotice(
       list,
       "ошибка плагина player-core: не удалось подключиться к локальному сервису на порту 38421, проверь запуск процесса",
@@ -334,7 +354,7 @@ describe("buildNoticesModal framed cards", () => {
     let openedLink = null;
     const removedIds = [];
     const state = {
-      cols: 92,
+      cols: 180,
       rows: 28,
       notices: list,
       modal: { kind: "notices", freshIds: new Set([longItem.id]), expandedIds: new Set(), feedback: "", feedbackTimer: null },
@@ -356,6 +376,7 @@ describe("buildNoticesModal framed cards", () => {
 
     const overlay = buildNoticesModal(ctx, state.modal, modalCloseBtn);
     assert.ok(overlay);
+    assert.equal(overlay.width, 96);
     const scroll = overlay.items.find((it) => it.id === "nt-scroll");
     const byId = (id) => scroll.items.find((it) => it.id === id);
 
@@ -367,35 +388,51 @@ describe("buildNoticesModal framed cards", () => {
     assert.equal(shortCard?.type, "box");
     assert.equal(shortCard?.height, 3);
 
-    // Vertical divider with ┬ │ ┴ separates text from buttons
-    const longDivTop = byId(`nt-div-top-${longItem.id}`);
-    const longDivMid = byId(`nt-div-${longItem.id}-0`);
-    const longDivBot = byId(`nt-div-bot-${longItem.id}`);
-    assert.equal(longDivTop?.text, "┬");
-    assert.equal(longDivMid?.text, "│");
-    assert.equal(longDivBot?.text, "┴");
-    assert.equal(longDivTop.x, longDivMid.x);
-    assert.equal(longDivTop.x, longDivBot.x);
+    // Two vertical dividers: buttons | text | (×)
+    const lDivTop = byId(`nt-ldiv-top-${longItem.id}`);
+    const lDivMid = byId(`nt-ldiv-${longItem.id}-0`);
+    const lDivBot = byId(`nt-ldiv-bot-${longItem.id}`);
+    const rDivTop = byId(`nt-rdiv-top-${longItem.id}`);
+    const rDivMid = byId(`nt-rdiv-${longItem.id}-0`);
+    const rDivBot = byId(`nt-rdiv-bot-${longItem.id}`);
+    assert.equal(lDivTop?.text, "┬");
+    assert.equal(lDivMid?.text, "│");
+    assert.equal(lDivBot?.text, "┴");
+    assert.equal(rDivTop?.text, "┬");
+    assert.equal(rDivMid?.text, "│");
+    assert.equal(rDivBot?.text, "┴");
+    assert.ok(lDivMid.x < rDivMid.x);
 
-    // Short notice has NO expand toggle and NO link button; DOES have copy and delete
+    // Short notice has NO expand toggle and NO link button; (❐) on left, text in middle, (×) on right
     assert.equal(byId(`nt-tog-${shortItem.id}`), undefined);
     assert.equal(byId(`nt-lnk-${shortItem.id}`), undefined);
-    assert.equal(byId(`nt-cpy-${shortItem.id}`)?.text, "[❐]");
-    assert.equal(byId(`nt-del-${shortItem.id}`)?.text, "[×]");
+    const shortCpy = byId(`nt-cpy-${shortItem.id}`);
+    const shortTxt = byId(`nt-txt-${shortItem.id}-0`);
+    const shortDel = byId(`nt-del-${shortItem.id}`);
+    assert.equal(shortCpy?.text, "[❐]");
+    assert.equal(shortDel?.text, "[×]");
+    assert.ok(shortCpy.x < shortTxt.x && shortTxt.x < shortDel.x);
 
-    // Long notice HAS (▾ показать), (❐), (↗), (×) all inside card bounds right of divider
+    // Long notice HAS (▾ показать) (❐)(↗) on left, text between dividers, (×) on right
     const togBtn = byId(`nt-tog-${longItem.id}`);
     const cpyBtn = byId(`nt-cpy-${longItem.id}`);
     const lnkBtn = byId(`nt-lnk-${longItem.id}`);
+    const txtItem = byId(`nt-txt-${longItem.id}-0`);
     const delBtn = byId(`nt-del-${longItem.id}`);
     assert.equal(togBtn?.text, "[▾ показать]");
     assert.equal(cpyBtn?.text, "[❐]");
     assert.equal(lnkBtn?.text, "[↗]");
     assert.equal(delBtn?.text, "[×]");
-    assert.ok(togBtn.x > longDivMid.x);
-    assert.ok(delBtn.x + 3 <= longCard.x + longCard.width - 1);
+    assert.ok(togBtn.x < cpyBtn.x && cpyBtn.x < lnkBtn.x);
+    assert.ok(lnkBtn.x + 3 < lDivMid.x);
+    assert.ok(txtItem.x > lDivMid.x && txtItem.x + txtItem.width < rDivMid.x);
+    assert.ok(delBtn.x > rDivMid.x && delBtn.x + 3 <= longCard.x + longCard.width - 1);
 
-    // Clicking (▾ показать) expands card height, switches to (▴ скрыть), and keeps divider column stable
+    // Timestamp header sits on top border between left and right dividers
+    const hdr = byId(`nt-hdr-${longItem.id}`);
+    assert.ok(hdr && hdr.x > lDivTop.x && hdr.x + hdr.width < rDivTop.x);
+
+    // Clicking (▾ показать) expands card height, switches to (▴ скрыть), and keeps dividers aligned
     togBtn.onActivate();
     const expandedOverlay = buildNoticesModal(ctx, state.modal, modalCloseBtn);
     const expScroll = expandedOverlay.items.find((it) => it.id === "nt-scroll");
@@ -403,8 +440,9 @@ describe("buildNoticesModal framed cards", () => {
     const expCard = expById(`nt-card-${longItem.id}`);
     assert.ok(expCard.height > 3);
     assert.equal(expById(`nt-tog-${longItem.id}`)?.text, "[▴ скрыть]");
-    assert.equal(expById(`nt-div-top-${longItem.id}`)?.x, longDivTop.x);
-    assert.equal(expById(`nt-div-bot-${longItem.id}`)?.y, expCard.y + expCard.height - 1);
+    assert.equal(expById(`nt-ldiv-top-${longItem.id}`)?.x, lDivTop.x);
+    assert.equal(expById(`nt-rdiv-top-${longItem.id}`)?.x, rDivTop.x);
+    assert.equal(expById(`nt-ldiv-bot-${longItem.id}`)?.y, expCard.y + expCard.height - 1);
 
     // Clicking (❐) copies full text and sets inline feedback
     cpyBtn.onActivate();
