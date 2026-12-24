@@ -16,6 +16,7 @@ import {
 import {
   buildViewerPaneItems,
   createViewerState,
+  exitViewerFullscreen,
   formatViewerStatus,
   isMarkdownFile,
   isTextViewerFile,
@@ -257,11 +258,18 @@ test('viewer pane renders empty state, zoomable image/video, status percentage, 
       3,
       0
     );
+    const title = items.find((i) => i.id === 'vp-title');
+    const fsBtn = items.find((i) => i.id === 'vp-fullscreen');
     const media = items.find((i) => i.id === 'vp-video');
     const zoomBtn = items.find((i) => i.id === 'vp-zoom');
     const sz = items.find((i) => i.id === 'vp-sz');
     const dl = items.find((i) => i.id === 'vp-dl');
     const cp = items.find((i) => i.id === 'vp-cp');
+    assert.ok(fsBtn && fsBtn.y === 1 && fsBtn.text.includes('⛶'), `pane fullscreen button missing at width=${width}`);
+    assert.ok(title.x + title.width < fsBtn.x, `title overlaps fullscreen at width=${width}`);
+    assert.ok(fsBtn.x + textWidth(fsBtn.text) <= width - 2 - 3, `fullscreen overlaps close reserve at width=${width}`);
+    if (width >= 34) assert.equal(fsBtn.text, '[⛶ фулскрин]');
+    else assert.equal(fsBtn.text, '[⛶]');
     assert.ok(media && media.type === 'video' && media.zoomable === true && media.controls === true);
     assert.ok(dl && dl.x + textWidth(dl.text) <= width - 1);
     if (cp) assert.ok(cp.x + textWidth(cp.text) < dl.x);
@@ -446,9 +454,156 @@ test('unified viewer renders text and markdown files in modal and pane without z
     const pItems = buildViewerPaneItems({ ...ctx, state: pane }, pane, width, 24, 3, 0);
     assert.equal(pItems.find((i) => i.id === 'vp-zoom'), undefined, `text pane must not have zoom button at width=${width}`);
     assert.ok(pItems.find((i) => i.id === 'vp-text-scroll'));
+    assert.ok(pItems.find((i) => i.id === 'vp-fullscreen'), `text pane must have fullscreen button at width=${width}`);
     const dl = pItems.find((i) => i.id === 'vp-dl');
     const cp = pItems.find((i) => i.id === 'vp-cp');
     assert.ok(dl && dl.x + textWidth(dl.text) <= width - 1);
     if (cp) assert.ok(cp.x + textWidth(cp.text) < dl.x);
   }
 });
+
+test('viewer pane fullscreen opens fullscreen overlay without dock and Esc exits fullscreen in both modes', async (t) => {
+  const hook = registerHooks({
+    resolve(spec, ctx, next) {
+      return next(spec.startsWith('/app/') ? new URL('./public/' + spec.slice(5), import.meta.url).href : spec, ctx);
+    },
+  });
+  t.after(() => hook.deregister());
+  const { buildModalOverlay } = await import('./public/modules/modals.js');
+
+  // Empty viewer pane must not render fullscreen button
+  const emptyPane = { paneId: 2, rightView: 'viewer', viewer: createViewerState() };
+  const emptyItems = buildViewerPaneItems(
+    { state: emptyPane, draw() {}, downloadMediaFile() {}, copyMediaFile() {} },
+    emptyPane,
+    48,
+    24,
+    3,
+    0
+  );
+  assert.equal(emptyItems.find((i) => i.id === 'vp-fullscreen'), undefined);
+
+  // Pane with extra menu ([···]) and fullscreen button never overlaps across widths
+  const imgFile = { kind: 'image', name: 'render-preview.png', url: '/app/api/media/render.png', size: 16384 };
+  const art = { id: 'a1', source: 'cloud', name: 'render-preview.png', sessionKey: 's1' };
+  for (const width of [24, 34, 48, 86]) {
+    const pane = {
+      paneId: 2,
+      rightView: 'viewer',
+      viewer: { file: imgFile, artifact: art, zoom: { ...createViewerZoomState(), percent: 80 }, ownedBlobUrl: '' },
+    };
+    const items = buildViewerPaneItems(
+      {
+        state: pane,
+        selectSession() {},
+        openCloudLocationInStorage() {},
+        draw() {},
+        downloadMediaFile() {},
+        copyMediaFile() {},
+      },
+      pane,
+      width,
+      24,
+      3,
+      0
+    );
+    const title = items.find((i) => i.id === 'vp-title');
+    const more = items.find((i) => i.id === 'vp-more');
+    const fsBtn = items.find((i) => i.id === 'vp-fullscreen');
+    assert.ok(fsBtn && fsBtn.y === 1, `missing vp-fullscreen at width=${width}`);
+    assert.ok(more && more.y === 1, `missing vp-more at width=${width}`);
+    assert.ok(title.x + title.width < more.x, `title overlaps more at width=${width}`);
+    assert.ok(more.x + textWidth(more.text) < fsBtn.x, `more overlaps fs at width=${width}`);
+    assert.ok(fsBtn.x + textWidth(fsBtn.text) <= width - 2 - 3, `fs overlaps close reserve at width=${width}`);
+  }
+
+  // Activating vp-fullscreen opens fullscreen overlay bound to pane, without dock button
+  const sharedState = { cols: 100, rows: 32, modal: null, sessions: [] };
+  const pane = {
+    paneId: 2,
+    rightView: 'viewer',
+    viewer: { file: imgFile, artifact: art, zoom: { ...createViewerZoomState(), scale: 1.25, fit: false, percent: 125 }, ownedBlobUrl: '' },
+  };
+  let draws = 0;
+  let closedModal = null;
+  const closeMediaModal = (m) => {
+    closedModal = m;
+    if (sharedState.modal === m) sharedState.modal = null;
+    draws++;
+  };
+  const paneCtx = {
+    state: sharedState,
+    openViewerFullscreen: (p) => {
+      sharedState.modal = {
+        kind: 'media-preview',
+        file: p.viewer.file,
+        artifact: p.viewer.artifact,
+        ownedBlobUrl: p.viewer.ownedBlobUrl || '',
+        fullscreen: true,
+        fromPaneId: p.paneId,
+        viewer: createViewerZoomState(p.viewer.zoom),
+        _viewerHandled: true,
+      };
+      draws++;
+    },
+    closeMediaModal,
+    downloadMediaFile() {},
+    copyMediaFile() {},
+    draw: () => { draws++; },
+  };
+  const paneItems = buildViewerPaneItems(paneCtx, pane, 64, 24, 3, 0);
+  paneItems.find((i) => i.id === 'vp-fullscreen').onActivate();
+  assert.ok(sharedState.modal && sharedState.modal.fullscreen === true);
+  assert.equal(sharedState.modal.fromPaneId, 2);
+
+  const fsOverlay = buildModalOverlay(paneCtx);
+  assert.equal(fsOverlay.x, 0);
+  assert.equal(fsOverlay.y, 1);
+  assert.equal(fsOverlay.width, 100);
+  assert.equal(fsOverlay.height, 30);
+  assert.equal(fsOverlay.items.find((i) => i.id === 'mp-dock'), undefined, 'pane fullscreen must hide dock button');
+  const collapseBtn = fsOverlay.items.find((i) => i.id === 'mp-fullscreen');
+  assert.ok(collapseBtn && collapseBtn.text.includes('❐'));
+
+  // Clicking [❐ свернуть] closes pane fullscreen overlay back to pane
+  collapseBtn.onActivate();
+  assert.equal(sharedState.modal, null);
+  assert.ok(closedModal);
+
+  // Esc in pane fullscreen closes overlay back to pane
+  paneItems.find((i) => i.id === 'vp-fullscreen').onActivate();
+  assert.ok(sharedState.modal);
+  const handledPaneEsc = exitViewerFullscreen(sharedState.modal, {
+    closeMediaModal,
+    setModal: (v) => { sharedState.modal = v; },
+    draw: () => { draws++; },
+  });
+  assert.equal(handledPaneEsc, true);
+  assert.equal(sharedState.modal, null);
+
+  // Esc in regular viewer modal exits fullscreen without closing modal; second Esc is not intercepted
+  const regularModal = { kind: 'media-preview', file: imgFile, fullscreen: true };
+  sharedState.modal = regularModal;
+  const handledModalEsc1 = exitViewerFullscreen(sharedState.modal, {
+    closeMediaModal,
+    setModal: (v) => { sharedState.modal = v; },
+    draw: () => { draws++; },
+  });
+  assert.equal(handledModalEsc1, true);
+  assert.equal(sharedState.modal, regularModal);
+  assert.equal(regularModal.fullscreen, false);
+
+  const handledModalEsc2 = exitViewerFullscreen(sharedState.modal, {
+    closeMediaModal,
+    setModal: (v) => { sharedState.modal = v; },
+    draw: () => { draws++; },
+  });
+  assert.equal(handledModalEsc2, false);
+
+  // Legacy artifact-md modal also exits fullscreen on Esc; non-viewer modal ignored
+  const mdModal = { kind: 'artifact-md', title: 'doc.md', fullscreen: true };
+  assert.equal(exitViewerFullscreen(mdModal, { draw: () => {} }), true);
+  assert.equal(mdModal.fullscreen, false);
+  assert.equal(exitViewerFullscreen({ kind: 'settings', fullscreen: true }, { draw: () => {} }), false);
+});
+

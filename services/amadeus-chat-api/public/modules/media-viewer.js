@@ -25,6 +25,26 @@ export function isTextViewerFile(file) {
   return Boolean(file && (file.viewerKind === 'text' || file.kind === 'text'));
 }
 
+export function isViewerModal(modal) {
+  return Boolean(modal && (modal.kind === 'media-preview' || modal.kind === 'artifact-md'));
+}
+
+export function exitViewerFullscreen(modal, { closeMediaModal, setModal, draw } = {}) {
+  if (!isViewerModal(modal) || !modal.fullscreen) return false;
+  if (modal.fromPaneId != null) {
+    if (closeMediaModal) {
+      closeMediaModal(modal);
+    } else {
+      setModal?.(null);
+      draw?.();
+    }
+    return true;
+  }
+  modal.fullscreen = false;
+  draw?.();
+  return true;
+}
+
 export function isMarkdownFile(file) {
   return /\.(?:md|markdown)(?:$|[?#])/i.test(String(file?.name || file?.title || ''));
 }
@@ -461,7 +481,7 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
     }
   };
 
-  const ctrl = resolveModalTopControls(w, fullscreen, true);
+  const ctrl = resolveModalTopControls(w, fullscreen, m.fromPaneId == null);
   const items = [
     {
       id: 'mp-box',
@@ -483,8 +503,16 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
       bg: PALETTE.background,
       label: fullscreen ? 'свернуть из фулскрина' : 'фулскрин',
       onActivate: () => {
-        m.fullscreen = !m.fullscreen;
-        draw();
+        if (m.fullscreen) {
+          exitViewerFullscreen(m, {
+            closeMediaModal,
+            setModal: (v) => { state.modal = v; },
+            draw,
+          });
+        } else {
+          m.fullscreen = true;
+          draw();
+        }
       },
     },
     ...(ctrl.dockText
@@ -690,6 +718,51 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
   const titleX = 2 + headerInset;
   let headerEnd = Math.max(titleX + 1, width - 2 - headerReserve);
   const extraOpts = hasFile ? buildArtifactExtraOptions(ctx, viewer.artifact, f) : [];
+  if (hasFile) {
+    const fsFull = '[⛶ фулскрин]';
+    const fsShort = '[⛶]';
+    const moreW = extraOpts.length ? textWidth('[···]') : 0;
+    const moreNeed = moreW ? moreW + 1 : 0;
+    const avail = headerEnd - titleX;
+    let fsText = '';
+    if (avail >= textWidth(fsFull) + 1 + moreNeed + 6) {
+      fsText = fsFull;
+    } else if (avail >= textWidth(fsShort) + 1 + 3) {
+      fsText = fsShort;
+    }
+    if (fsText) {
+      const fsW = textWidth(fsText);
+      const fsX = headerEnd - fsW;
+      items.push({
+        id: 'vp-fullscreen',
+        type: 'button',
+        x: fsX,
+        y: 1,
+        text: fsText,
+        buttonSurface: 'header',
+        label: 'фулскрин',
+        onActivate: () => {
+          if (ctx.openViewerFullscreen) {
+            ctx.openViewerFullscreen(pane);
+          } else {
+            const isTextDoc = isTextViewerFile(f);
+            state.modal = {
+              kind: 'media-preview',
+              file: f,
+              artifact: viewer.artifact || null,
+              ownedBlobUrl: viewer.ownedBlobUrl || '',
+              fullscreen: true,
+              fromPaneId: pane.paneId,
+              viewer: isTextDoc ? null : createViewerZoomState(viewer.zoom),
+              _viewerHandled: true,
+            };
+            draw();
+          }
+        },
+      });
+      headerEnd = fsX - 1;
+    }
+  }
   if (hasFile && extraOpts.length && headerEnd - titleX >= 10) {
     const moreText = '[···]';
     const moreW = textWidth(moreText);

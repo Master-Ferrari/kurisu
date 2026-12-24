@@ -96,6 +96,7 @@ import {
   buildViewerPaneItems,
   createViewerState,
   createViewerZoomState,
+  exitViewerFullscreen,
   isTextViewerFile,
   resolveArtifactMediaFile,
   resolveArtifactTextFile,
@@ -3556,6 +3557,7 @@ function getUiCtx(pane = state) {
     openPluginsView,
     openViewerView,
     openMediaViewer,
+    openViewerFullscreen,
     embedModalInViewerPane,
     closeMediaModal,
     requestDraw,
@@ -9369,8 +9371,36 @@ function openViewerView(file = undefined, opts = {}) {
   draw();
 }
 
+function openViewerFullscreen(targetPane = state) {
+  const viewer = targetPane?.viewer;
+  const f = viewer?.file;
+  if (!f || (!isTextViewerFile(f) && !f.url)) return false;
+  const isText = isTextViewerFile(f);
+  if (!isText) {
+    try { paneView(targetPane)?.getNode('vp-video')?.mediaEl?.pause?.(); } catch {}
+  }
+  state.modal = {
+    kind: 'media-preview',
+    file: f,
+    artifact: viewer.artifact || null,
+    ownedBlobUrl: viewer.ownedBlobUrl || '',
+    fullscreen: true,
+    fromPaneId: targetPane.paneId,
+    viewer: isText ? null : createViewerZoomState(viewer.zoom),
+    _viewerHandled: true,
+  };
+  draw();
+  return true;
+}
+
 function closeMediaModal(modal) {
   if (sharedState.modal === modal) {
+    if (modal?.fromPaneId != null && modal.viewer) {
+      const originPane = panes.get(modal.fromPaneId);
+      if (originPane?.viewer && originPane.viewer.file === modal.file) {
+        originPane.viewer.zoom = createViewerZoomState(modal.viewer);
+      }
+    }
     state.modal = null;
     draw();
   }
@@ -10931,6 +10961,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (state.modal.kind === 'approval') return void respondToPcApproval(state.modal, 'deny');
     if (state.modal.kind === 'help') return void closeHelpModal();
+    if (exitViewerFullscreen(state.modal, { closeMediaModal, setModal: (v) => { state.modal = v; }, draw })) return;
     if (state.modal.kind === 'footer-settings') {
       try { state.modal._activePluginSpec?.onClose?.(); } catch {}
       state.modal._activePluginSpec = null;
@@ -11228,6 +11259,9 @@ window.__amadeusBack = () => {
     }
     if (state.modal.kind === 'help') {
       closeHelpModal();
+      return true;
+    }
+    if (exitViewerFullscreen(state.modal, { closeMediaModal, setModal: (v) => { state.modal = v; }, draw })) {
       return true;
     }
     state.modal = state.modal.forProjectModal || null;
