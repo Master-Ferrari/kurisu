@@ -125,7 +125,6 @@ import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=
 import { syncDescriptions } from './modules/mcp-description-sync.js';
 import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.2';
 import {
-  connectionTokens,
   findWorkspaceDevice,
   formatWorkspaceSummary,
   numberDevices,
@@ -135,7 +134,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.97';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.98';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -146,6 +145,14 @@ import {
 import { createClientsStore } from './modules/clients-store.js?v=1.0.2';
 import { loadNodeLimits } from './modules/limits.js?v=1.0.11';
 import { formatSubagentsBarRuns } from './modules/subagents-modal.js?v=1.0.2';
+import {
+  buildFooterStatusItems,
+  countUnreadNotices,
+  loadNoticeHistory,
+  markAllNoticesRead,
+  recordNotice,
+  saveNoticeHistory,
+} from './modules/notices-modal.js?v=1.0.0';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=media1';
 import {
@@ -380,6 +387,7 @@ const sharedState = {
   })(),
   notice: '',
   noticeTimer: null,
+  notices: loadNoticeHistory(),
   pcMount: { connected: false, name: '', localPath: '', status: '', match: '', deviceLabel: '' },
   localMcps: [],
   pendingPairing: null,
@@ -1248,14 +1256,43 @@ function updateResizeHandlesVisibility() {
 }
 
 function showNotice(msg, ms = 3600) {
-  state.notice = String(msg || '');
+  const text = String(msg || '');
+  state.notice = text;
   clearTimeout(state.noticeTimer);
-  if (state.notice) {
+  if (text) {
+    const modalOpen = state.modal?.kind === 'notices';
+    const { list, entry } = recordNotice(state.notices, text, { markRead: modalOpen });
+    if (entry) {
+      state.notices = list;
+      saveNoticeHistory(state.notices);
+      if (modalOpen) {
+        if (!(state.modal.freshIds instanceof Set)) state.modal.freshIds = new Set();
+        state.modal.freshIds.add(entry.id);
+      }
+    }
     state.noticeTimer = setTimeout(() => {
       state.notice = '';
       draw();
     }, ms);
   }
+  draw();
+}
+
+function openNoticesModal() {
+  const { list, changed, unreadIds } = markAllNoticesRead(state.notices);
+  if (changed) {
+    state.notices = list;
+    saveNoticeHistory(state.notices);
+  }
+  state.modal = { kind: 'notices', freshIds: unreadIds, feedback: '', feedbackTimer: null };
+  draw();
+}
+
+function clearNotices() {
+  state.notices = [];
+  saveNoticeHistory(state.notices);
+  clearTimeout(state.noticeTimer);
+  state.notice = '';
   draw();
 }
 
@@ -3560,6 +3597,8 @@ function getUiCtx(pane = state) {
     closeHelpModal,
     openPromptTemplatesModal,
     openSettingsModal,
+    openNoticesModal,
+    clearNotices,
     openLegacyPluginSettings: (id) => openLegacyPluginSettings(getUiCtx(), id),
     pluginRuntime,
     openPluginsView,
@@ -5451,25 +5490,19 @@ function buildMainItems() {
   }
 
   const maxStatusW = Math.max(0, sxRight - 2);
-  let statusDisplayW = 0;
-  if (state.pendingPairing?.hidden) {
-    const pairTxt = '[подключение пк]';
-    statusDisplayW = textWidth(pairTxt);
-    footerItems.push({ id: 'st-pair-open', type: 'button', x: 1, y: statusY, text: pairTxt,
-      onActivate: () => { state.pendingPairing.hidden = false; draw(); } });
-  } else if (state.notice) {
-    const msg = '✦ ' + state.notice;
-    statusDisplayW = Math.min(maxStatusW, textWidth(msg));
-    footerItems.push({ id: 'st-status', type: 'text', x: 1, y: statusY, width: statusDisplayW, text: msg, color: PALETTE.amber });
-  } else {
-    for (const token of connectionTokens(state.clientConnected, state.me?.devices || [], maxStatusW)) {
-      const width = textWidth(token.text);
-      if (statusDisplayW) statusDisplayW++;
-      footerItems.push({ id: 'st-link-' + statusDisplayW, type: 'text', x: 1 + statusDisplayW, y: statusY,
-        width, text: token.text, color: token.online ? PALETTE.green : PALETTE.muted });
-      statusDisplayW += width;
-    }
-  }
+  const footerStatus = buildFooterStatusItems({
+    statusY,
+    maxStatusW,
+    pendingPairingHidden: Boolean(state.pendingPairing?.hidden),
+    notice: state.notice,
+    connected: state.clientConnected,
+    devices: state.me?.devices || [],
+    unreadCount: countUnreadNotices(state.notices),
+    onOpenPairing: () => { if (state.pendingPairing) state.pendingPairing.hidden = false; draw(); },
+    onOpenNotices: () => openNoticesModal(),
+  });
+  const statusDisplayW = footerStatus.width;
+  footerItems.push(...footerStatus.items);
   if (state.musicSource === 'datamosh' && state.midiWanted && state.radioTrack && showMusicInline) {
     const trackStartMin = 1 + (statusDisplayW ? statusDisplayW + 2 : 0);
     const trackEndMax = sxRight - (showEqInline ? 1 : 2);

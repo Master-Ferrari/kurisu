@@ -43,6 +43,7 @@ import "./test-links-tray.mjs";
 import "./test-media-viewer.mjs";
 import "./test-composer-lines.mjs";
 import "./test-composer-tokens.mjs";
+import "./test-notices-modal.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
