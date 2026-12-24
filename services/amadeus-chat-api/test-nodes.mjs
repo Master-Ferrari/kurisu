@@ -931,3 +931,76 @@ test("Node wire drops oversized/backpressured streaming progress without killing
   assert.ok(thirdPrompt, "expected third turn prompt");
   assert.doesNotMatch(thirdPrompt.text, /обратная связь по защитным ограничителям/);
 });
+
+test("native node release manager verifies Hub bundles, switches versions, rolls back failed trials, and cleans old releases", async t => {
+  const { generateKeyPairSync } = await import("node:crypto");
+  const { createNativeReleaseManager } = await import("../amadeus-node/native-release.mjs");
+  const { pack } = await import("../amadeus-node/docker/pack.mjs");
+
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const pubB64 = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-native-rel-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const baseDir = path.join(root, "node");
+  const releasesDir = path.join(baseDir, "releases");
+  fs.mkdirSync(path.join(baseDir, "services/amadeus-node"), { recursive: true });
+  fs.mkdirSync(path.join(baseDir, "services/amadeus-chat-api/persona"), { recursive: true });
+  fs.mkdirSync(path.join(baseDir, "services/amadeus-chat-api/public"), { recursive: true });
+  fs.writeFileSync(path.join(baseDir, "services/amadeus-node/node-version.mjs"), "export const NODE_VERSION = 100;\n");
+  fs.writeFileSync(path.join(baseDir, "services/amadeus-chat-api/persona/kurisu.md"), "persona-v1\n");
+  fs.writeFileSync(path.join(baseDir, "services/amadeus-chat-api/public/framemono-guide.html"), "<html>guide</html>\n");
+
+  const servicesRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const commit = "a".repeat(40);
+  const b101 = pack(101, commit, privateKey, {}, servicesRoot).toString("base64");
+  const b102 = pack(102, commit, privateKey, {}, servicesRoot).toString("base64");
+
+  // 1. Initial boot uses bundled version 100.
+  const m1 = createNativeReleaseManager({ baseDir, releasesDir, publicKey: pubB64 });
+  const r1 = m1.boot();
+  assert.equal(r1.version, 100);
+  assert.equal(r1.isTrial, false);
+  assert.equal(r1.runtimeRoot, path.join(baseDir, "services"));
+
+  // Reject tampered signature and mismatched target version.
+  assert.throws(() => m1.stage(101, Buffer.from("{\"data\":\"eA==\",\"signature\":\"eA==\"}").toString("base64")), /signature/i);
+  assert.throws(() => m1.stage(105, b101), /mismatch/i);
+
+  // 2. Stage & apply v101 -> next boot extracts v101 as trial with static assets copied.
+  assert.equal(m1.stage(101, b101), 101);
+  assert.equal(m1.apply(101), 101);
+
+  const m2 = createNativeReleaseManager({ baseDir, releasesDir, publicKey: pubB64 });
+  const r2 = m2.boot();
+  assert.equal(r2.version, 101);
+  assert.equal(r2.isTrial, true);
+  assert.equal(r2.runtimeRoot, path.join(releasesDir, "v101"));
+  assert.equal(fs.readFileSync(path.join(r2.runtimeRoot, "amadeus-chat-api/persona/kurisu.md"), "utf8"), "persona-v1\n");
+  assert.equal(fs.readFileSync(path.join(r2.runtimeRoot, "amadeus-chat-api/public/framemono-guide.html"), "utf8"), "<html>guide</html>\n");
+  assert.ok(fs.existsSync(path.join(r2.runtimeRoot, "amadeus-node/worker.mjs")));
+  m2.markReady(101);
+
+  // 3. Stage & apply v102, simulate crash before markReady -> next boot rolls back to v101 and won't loop on v102.
+  assert.equal(m2.stage(102, b102), 102);
+  assert.equal(m2.apply(102), 102);
+
+  const m3 = createNativeReleaseManager({ baseDir, releasesDir, publicKey: pubB64 });
+  const r3 = m3.boot();
+  assert.equal(r3.version, 102);
+  assert.equal(r3.isTrial, true);
+  // Crash before markReady(102)!
+
+  // Also leave stale files to verify cleanup.
+  fs.writeFileSync(path.join(releasesDir, "release-99"), "old");
+  fs.mkdirSync(path.join(releasesDir, "v99"), { recursive: true });
+
+  const m4 = createNativeReleaseManager({ baseDir, releasesDir, publicKey: pubB64 });
+  const r4 = m4.boot();
+  assert.equal(r4.version, 101);
+  assert.equal(r4.isTrial, false);
+  assert.equal(m4.stage(102, b102), 0);
+  assert.equal(fs.existsSync(path.join(releasesDir, "release-99")), false);
+  assert.equal(fs.existsSync(path.join(releasesDir, "v99")), false);
+  assert.equal(fs.existsSync(path.join(releasesDir, "v102")), false);
+});
