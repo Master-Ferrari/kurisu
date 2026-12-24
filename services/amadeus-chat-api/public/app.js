@@ -3360,6 +3360,7 @@ function applyMe(me) {
     }
   }
   state.me = { ...me, devices: numberDevices(me.devices || [], me.pairedDevices || []) };
+  if (me?.desktopLatestVersion) state.desktopLatestVersion = String(me.desktopLatestVersion).trim();
   if (getNative()) void syncDescriptions(state, api);
   if (ownerChanged) pluginRuntime.bootFromLocalDevice();
   state.clientConnected = true;
@@ -3431,10 +3432,13 @@ async function checkDesktopRelease(force = false) {
     const ver = parseDesktopReleaseVersion(await res.text());
     if (!ver) return;
     const prev = latestDesktopVersion(state);
-    if (compareSemver(ver, state.desktopLatestVersion || '') > 0) {
+    if (ver !== (state.desktopLatestVersion || '')) {
       state.desktopLatestVersion = ver;
-      if (compareSemver(latestDesktopVersion(state), prev) > 0) {
+      const next = latestDesktopVersion(state);
+      if (compareSemver(next, prev) > 0) {
         announceDesktopUpdate();
+        draw();
+      } else if (next !== prev) {
         draw();
       }
     }

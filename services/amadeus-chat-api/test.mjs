@@ -4204,6 +4204,10 @@ test("live desktop release version updates without reload or server restart", as
   assert.equal(latestDesktopVersion(fakeState), "9.8.7");
   assert.equal(isDesktopOutdated(fakeState, true), true);
   assert.equal(isDesktopOutdated({ ...fakeState, desktopVersion: "9.8.7" }, true), false);
+  // Server-reported live version (e.g. from Hub) must not be overridden by a higher static desktop-release.js
+  const hubLowerState = { desktopVersion: "3.11.8", desktopLatestVersion: "", me: { desktopLatestVersion: "3.11.8" } };
+  assert.equal(latestDesktopVersion(hubLowerState), "3.11.8");
+  assert.equal(isDesktopOutdated(hubLowerState, true), false);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-rel-"));
   try {

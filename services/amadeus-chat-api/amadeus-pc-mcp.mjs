@@ -1278,7 +1278,6 @@ async function toolExec(args = {}) {
       error: `Command exceeds ${MAX_EXEC_CMD_BYTES} bytes. Do not pass large files, text, or base64 data in shell arguments — use amadeus_write, amadeus_transfer, or a script file instead.`,
     };
   }
-  const cmdTooLong = command.length > 4096;
   const timeoutMs = Math.min(Math.max(Number(args.timeoutMs ?? 120000) || 120000, 1000), 132000);
   return new Promise((resolve) => {
     const conn = net.createConnection(ws.sockPath);
@@ -1307,12 +1306,6 @@ async function toolExec(args = {}) {
             stdout: trimOut(parsed.stdout ?? ""),
             stderr: trimOut(parsed.stderr ?? ""),
             ...(parsed.error ? { error: parsed.error } : {}),
-            ...(cmdTooLong
-              ? {
-                  notice:
-                    "Команда превысила лимит 4096 символов и была обрезана в журнале Amadeus. Не передавай большие тексты, файлы или base64 в аргументах shell — используй amadeus_write, amadeus_transfer или скрипт.",
-                }
-              : {}),
           });
         } catch (err) {
           finish({ ok: false, error: `Invalid response from PC shell: ${err.message}` });

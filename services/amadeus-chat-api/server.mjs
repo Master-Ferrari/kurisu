@@ -526,6 +526,15 @@ export function createChatApiServer({
 
       if (req.method === "GET" && /^\/app\/modules\/[A-Za-z0-9._-]+\.js$/.test(pathname)) {
         const modFile = pathname.slice("/app/modules/".length);
+        if (modFile === "desktop-release.js" && hub.desktop()) {
+          res.writeHead(200, {
+            "Content-Type": "application/javascript; charset=utf-8",
+            "Cache-Control": NO_STORE,
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(`export const DESKTOP_LATEST_VERSION = ${JSON.stringify(hub.desktop())};\n`);
+          return;
+        }
         const full = path.join(PUBLIC_DIR, "modules", modFile);
         try {
           const content = await fsp.readFile(full);

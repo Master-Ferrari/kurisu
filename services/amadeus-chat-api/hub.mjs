@@ -4,12 +4,10 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { WEB_VERSION } from "./public/sdk/version.js";
-import { DESKTOP_LATEST_VERSION } from "./public/modules/desktop-release.js";
 import { CORE_VERSION } from "./core-version.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOCAL_WEB_VERSION_PATH = path.join(__dirname, "public/sdk/version.js");
-const LOCAL_DESKTOP_RELEASE_PATH = path.join(__dirname, "public/modules/desktop-release.js");
 
 const official = "https://amadeus-hub.master-ferrari.com";
 const officialKey = "MCowBQYDK2VwAyEAWm8HgT+HqfSCMC9y7erIcVupYtljtppI37zRsf4ay4w=";
@@ -157,7 +155,6 @@ export function createHub(dir, transport = fetch, opts = {}) {
   }
 
   let cachedLocalWeb = { mtimeMs: -1, version: WEB_VERSION };
-  let cachedLocalDesktop = { mtimeMs: -1, version: DESKTOP_LATEST_VERSION };
   function readLocalWebVersion() {
     if (opts.localWebVersion !== undefined) return opts.localWebVersion;
     try {
@@ -171,23 +168,6 @@ export function createHub(dir, transport = fetch, opts = {}) {
     } catch {
       return WEB_VERSION;
     }
-  }
-  function readLocalDesktopVersion() {
-    if (opts.localDesktopVersion !== undefined) return opts.localDesktopVersion;
-    try {
-      const st = fs.statSync(LOCAL_DESKTOP_RELEASE_PATH);
-      if (st.mtimeMs === cachedLocalDesktop.mtimeMs) return cachedLocalDesktop.version;
-      const text = fs.readFileSync(LOCAL_DESKTOP_RELEASE_PATH, "utf8");
-      const m = /DESKTOP_LATEST_VERSION\s*=\s*["']([^"']+)["']/.exec(text);
-      const ver = m ? m[1].trim() : DESKTOP_LATEST_VERSION;
-      cachedLocalDesktop = { mtimeMs: st.mtimeMs, version: ver };
-      return ver;
-    } catch {
-      return DESKTOP_LATEST_VERSION;
-    }
-  }
-  function isHubDesktopStale() {
-    return Boolean(index?.desktop && compareDesktopVersion(index.desktop, readLocalDesktopVersion()) < 0);
   }
   const enabled = () => Boolean(dir && key && config.autoUpdate !== "off");
   const coreNeedsUpdate = (manifest = index) => Boolean(
@@ -347,7 +327,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
       const spec = catalog().find(p => p.sha256 === name);
       return spec ? blob(spec, (controller ??= new AbortController()).signal) : null;
     }
-    if (coreNeedsUpdate() || isHubDesktopStale()) return null;
+    if (coreNeedsUpdate()) return null;
     const spec = Object.hasOwn(index.native || {}, name) && index.native[name];
     return spec ? blob(spec, (controller ??= new AbortController()).signal) : null;
   }
@@ -472,7 +452,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
       sequence: index?.sequence,
       coreUpdate: coreStatus(),
     }),
-    desktop: () => enabled() && !coreNeedsUpdate() && !isHubDesktopStale() && index?.desktop || null,
+    desktop: () => enabled() && !coreNeedsUpdate() && index?.desktop || null,
   };
 }
 

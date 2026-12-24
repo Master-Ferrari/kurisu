@@ -7,7 +7,7 @@ export const callbacks = [
   "onTool", "onQuestion", "onContextBefore", "onTokenUsage", "onCompaction", "onCheckpoint", "onTitle",
 ];
 export const droppableCallbacks = new Set([
-  "onCheckpoint", "onDelta", "onStatus", "onSteps", "onSubagentEvent", "onTool", "onTokenUsage", "onTitle",
+  "onCheckpoint", "onDelta", "onStatus", "onSteps", "onSubagentEvent",
 ]);
 
 export const WIRE_MAX_BYTES = 24 * 1024 * 1024;
@@ -230,8 +230,10 @@ export function channel(socket, handle, closed, opts = {}) {
     const line = JSON.stringify(packet) + "\n";
     const bytes = Buffer.byteLength(line);
     if (bytes > max) {
-      socket.destroy();
-      throw new Error(`превышен лимит размера сообщения ноды (${Math.max(1, Math.round(max / (1024 * 1024)))} МБ)`);
+      throw Object.assign(
+        new Error(`превышен лимит размера сообщения ноды (${Math.max(1, Math.round(max / (1024 * 1024)))} МБ)`),
+        { code: "WIRE_OVERSIZE" }
+      );
     }
     if (socket.writableLength > max) {
       socket.destroy();
@@ -269,7 +271,20 @@ export function channel(socket, handle, closed, opts = {}) {
   function dispatch({ id, method, args, event, value, error }) {
     if (method) {
       Promise.resolve().then(() => handle(method, args, (event, value, notifyOpts) => sendNotify(id, event, value, notifyOpts)))
-        .then(value => send({ id, value }), err => send({ id, error: err.message || "ошибка ноды" }))
+        .then(
+          value => {
+            try {
+              send({ id, value });
+            } catch (err) {
+              if (err?.code === "WIRE_OVERSIZE" && !socket.destroyed) {
+                send({ id, error: err.message });
+                return;
+              }
+              throw err;
+            }
+          },
+          err => send({ id, error: String(err?.message || "ошибка ноды").slice(0, 4096) })
+        )
         .catch(() => socket.destroy());
       return;
     }

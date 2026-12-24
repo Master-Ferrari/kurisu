@@ -410,3 +410,40 @@ test("syncBetaFromCi verifies cli checksum, publishes unified beta once, and ski
   assert.equal(res4.skipped, true);
   assert.equal(downloadedBin, false);
 });
+
+test("hub desktop() and artifact() stay authoritative even when local desktop-release.js is ahead", async t => {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-desktop-auth-"));
+  const old = process.env.AMADEUS_HUB_KEY;
+  process.env.AMADEUS_HUB_KEY = key;
+  t.after(() => {
+    if (old) process.env.AMADEUS_HUB_KEY = old;
+    else delete process.env.AMADEUS_HUB_KEY;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const spec = data => ({ size: data.length, sha256: createHash("sha256").update(data).digest("hex") });
+  const web = gzipSync(JSON.stringify({
+    "app.js": "eA==", "index.html": "eA==",
+    "sdk/version.js": Buffer.from("export const WEB_VERSION = 700;").toString("base64"),
+  }));
+  const exeBytes = Buffer.from("MZ-3.11.8-verified");
+  const manifest = {
+    schema: 1, channel: "beta", sequence: 20, desktop: "3.11.8",
+    native: { "KurisuConnect.exe": spec(exeBytes) }, packages: [],
+    web: { version: 700, minCoreProtocol: 1, ...spec(web) },
+  };
+  const signed = { manifest, signature: sign(null, Buffer.from(JSON.stringify(manifest)), privateKey).toString("base64") };
+  const hub = createHub(dir, async url => {
+    if (url.endsWith("beta/index.json")) return new Response(JSON.stringify(signed));
+    if (url.endsWith(manifest.web.sha256)) return new Response(web);
+    if (url.endsWith(manifest.native["KurisuConnect.exe"].sha256)) return new Response(exeBytes);
+    return new Response("not found", { status: 404 });
+  }, { currentCoreVersion: 99, localWebVersion: 699 });
+  t.after(() => hub.stop());
+  hub.configure({ url: "https://test.example", autoUpdate: "beta", updateMode: "normal" });
+  while (!hub.status().sequence && !hub.status().error) await new Promise(r => setTimeout(r, 5));
+  assert.equal(hub.status().error, "");
+  assert.equal(hub.desktop(), "3.11.8");
+  assert.deepEqual(fs.readFileSync(await hub.artifact("KurisuConnect.exe")), exeBytes);
+});

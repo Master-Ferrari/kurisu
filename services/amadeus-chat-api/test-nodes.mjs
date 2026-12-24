@@ -15,6 +15,7 @@ import { coreFiles } from "./core-files.mjs";
 import {
   credentials,
   channel,
+  droppableCallbacks,
   createTurnLimitTracker,
   createCheckpointThrottle,
   formatLimitFeedbackForAgent,
@@ -798,8 +799,10 @@ test("Node wire drops oversized/backpressured streaming progress without killing
     },
   };
   let capturedNotify;
-  const ch = channel(fakeSocket, (_m, _a, notify) => {
+  const ch = channel(fakeSocket, (method, _a, notify) => {
     capturedNotify = notify;
+    if (method === "big") return { blob: "y".repeat(6000) };
+    if (method === "ping") return { pong: true };
     return new Promise(() => {});
   }, () => {}, { max: 4096, notifyHighWater: 512, droppableMaxBytes: 256 });
   t.after(() => ch.close());
@@ -817,6 +820,21 @@ test("Node wire drops oversized/backpressured streaming progress without killing
   assert.equal(osRes.dropped, true);
   assert.equal(osRes.reason, "oversize");
   assert.equal(fakeDestroyed, false);
+  // Non-snapshot events must not be droppable.
+  assert.equal(droppableCallbacks.has("onTitle"), false);
+  assert.equal(droppableCallbacks.has("onTokenUsage"), false);
+  assert.equal(droppableCallbacks.has("onTool"), false);
+  assert.equal(droppableCallbacks.has("onCheckpoint"), true);
+  // Oversized final response returns per-request error without destroying the shared socket.
+  onData(JSON.stringify({ id: "req-big", method: "big", args: {} }) + "\n");
+  await delay(10);
+  assert.equal(fakeDestroyed, false);
+  const bigReply = written.map(l => JSON.parse(l)).find(m => m.id === "req-big");
+  assert.match(bigReply?.error || "", /превышен лимит размера сообщения ноды/);
+  onData(JSON.stringify({ id: "req-ok", method: "ping", args: {} }) + "\n");
+  await delay(10);
+  const pingReply = written.map(l => JSON.parse(l)).find(m => m.id === "req-ok");
+  assert.deepEqual(pingReply?.value, { pong: true });
 
   const owner = "123456", internalKey = "w".repeat(48);
   const userBase = path.join(root, "core");

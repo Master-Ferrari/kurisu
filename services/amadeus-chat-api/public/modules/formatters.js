@@ -369,11 +369,8 @@ export function parseDesktopReleaseVersion(source) {
 }
 
 export function latestDesktopVersion(state) {
-  let best = DESKTOP_LATEST_VERSION;
-  for (const candidate of [state.me?.desktopLatestVersion, state.desktopLatestVersion]) {
-    if (candidate && compareSemver(candidate, best) > 0) best = candidate;
-  }
-  return best;
+  const live = String(state?.desktopLatestVersion || state?.me?.desktopLatestVersion || '').trim();
+  return live || DESKTOP_LATEST_VERSION;
 }
 
 export function isDesktopOutdated(state, isNative) {
