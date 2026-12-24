@@ -66,6 +66,24 @@ type pendingSaveBlob struct {
 
 var errDownloadUnauthorized = errors.New("download unauthorized")
 
+type sameOriginCookieJar struct {
+	jar        http.CookieJar
+	coreOrigin string
+}
+
+func (j sameOriginCookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	if j.jar != nil && isSameOriginURL(u, j.coreOrigin) {
+		j.jar.SetCookies(u, cookies)
+	}
+}
+
+func (j sameOriginCookieJar) Cookies(u *url.URL) []*http.Cookie {
+	if j.jar == nil || !isSameOriginURL(u, j.coreOrigin) {
+		return nil
+	}
+	return j.jar.Cookies(u)
+}
+
 func newDownloadID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
@@ -296,6 +314,9 @@ func downloadURLToPath(
 	if sameOrigin && client != nil {
 		cloned := *client
 		cloned.Timeout = 0
+		if client.Jar != nil {
+			cloned.Jar = sameOriginCookieJar{jar: client.Jar, coreOrigin: coreOrigin}
+		}
 		cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("слишком много перенаправлений")
