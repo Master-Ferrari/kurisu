@@ -126,6 +126,12 @@ static int runView(NSString *key, NSString *op, NSString *value, NSString *name,
         if (view.window) [view.window orderOut:nil]; else view.page.hidden = YES;
     } else if ([op isEqual:@"show"]) {
         if (view.window) [view.window makeKeyAndOrderFront:nil]; else view.page.hidden = NO;
+    } else if ([op isEqual:@"setZoom"]) {
+        double z = value.doubleValue;
+        if (z < 0.25 || z > 5.0) return 2;
+        if (@available(macOS 11.0, *)) {
+            view.page.pageZoom = z;
+        }
     } else if ([op isEqual:@"destroy"]) {
         if (view.window) [view.window close]; else [view dispose];
     } else return 2;
@@ -138,6 +144,24 @@ int amaView(const char *key, const char *op, const char *value, const char *name
     void (^work)(void) = ^{
         @autoreleasepool {
             result = runView(@(key), @(op), @(value), @(name), x,y,width,height);
+        }
+    };
+    if (NSThread.isMainThread) work();
+    else dispatch_sync(dispatch_get_main_queue(), work);
+    return result;
+}
+
+double amaViewZoom(const char *key) {
+    __block double result = -1.0;
+    void (^work)(void) = ^{
+        @autoreleasepool {
+            AmaPluginView *view = views ? views[@(key)] : nil;
+            if (!view) return;
+            if (@available(macOS 11.0, *)) {
+                result = view.page.pageZoom;
+            } else {
+                result = 1.0;
+            }
         }
     };
     if (NSThread.isMainThread) work();

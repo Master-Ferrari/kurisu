@@ -22,3 +22,35 @@ func TestPluginWebviewBoundary(t *testing.T) {
 		t.Fatal("unknown handle accepted")
 	}
 }
+
+func TestPluginWebviewZoomAndCDPValidation(t *testing.T) {
+	a := &App{}
+	for _, z := range []float64{0, -1, 0.1, 5.1, 100} {
+		if err := a.WebviewSetZoom("invalid", z); err == nil {
+			t.Fatalf("accepted invalid zoom %v", z)
+		}
+	}
+	if err := a.WebviewSetZoom("invalid", 1.25); err != errViewClosed {
+		t.Fatalf("expected errViewClosed, got %v", err)
+	}
+	if _, err := a.WebviewGetZoom("invalid"); err != errViewClosed {
+		t.Fatalf("expected errViewClosed, got %v", err)
+	}
+	for _, m := range []string{"", "123", "Page.eval()", "a b", "bad/method"} {
+		if _, err := a.WebviewCDP("invalid", m, "{}"); err == nil {
+			t.Fatalf("accepted invalid cdp method %q", m)
+		}
+		if err := a.WebviewCDPSubscribe("invalid", m); err == nil {
+			t.Fatalf("accepted invalid cdp event %q", m)
+		}
+	}
+	if _, err := a.WebviewCDP("invalid", "Page.captureScreenshot", "{not-json"); err == nil {
+		t.Fatal("accepted invalid cdp json")
+	}
+	if _, err := a.WebviewCDP("invalid", "Page.captureScreenshot", ""); err != errViewClosed {
+		t.Fatalf("expected errViewClosed, got %v", err)
+	}
+	if err := a.WebviewCDPSubscribe("invalid", "Network.requestWillBeSent"); err != errViewClosed {
+		t.Fatalf("expected errViewClosed, got %v", err)
+	}
+}

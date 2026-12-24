@@ -123,3 +123,70 @@ for (const platform of ['android', 'ios']) {
     assert.equal(new Set(messages.map(m => m.token)).size, 1);
   });
 }
+
+test('zoom, CDP commands, CDP events and screenshots honor permissions and lifecycle', async t => {
+  let zoom = 1.0;
+  let cdpHandler = null;
+  const subscribed = [];
+  const cdpCalls = [];
+  const win = {
+    runtime: {
+      EventsOn(name, fn) {
+        if (name === 'amadeus:webview-cdp') cdpHandler = fn;
+      },
+    },
+    go: { main: { App: {
+      WebviewCreate: async () => 'tok-1',
+      WebviewCommand: async () => {},
+      WebviewSetZoom: async (key, factor) => { assert.equal(key, 'tok-1'); zoom = factor; },
+      WebviewGetZoom: async (key) => { assert.equal(key, 'tok-1'); return zoom; },
+      WebviewCDP: async (key, method, paramsJSON) => {
+        assert.equal(key, 'tok-1');
+        cdpCalls.push([method, JSON.parse(paramsJSON)]);
+        if (method === 'Page.captureScreenshot') return JSON.stringify({ data: 'QUJD' });
+        return JSON.stringify({ ok: true });
+      },
+      WebviewCDPSubscribe: async (key, eventName) => {
+        assert.equal(key, 'tok-1');
+        subscribed.push(eventName);
+      },
+    } } },
+  };
+  const previous = globalThis.window;
+  globalThis.window = win;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  });
+  const cleanups = new Set();
+  let allowDevtools = true;
+  const api = createWebviewApi('sample', cleanups, () => {}, {
+    checkDevtools: () => { if (!allowDevtools) throw new Error('нет разрешения плагина: webview.devtools'); },
+    hasDevtools: true,
+  });
+  const view = await api.create({ url });
+  assert.equal(view.zoomAvailable, true);
+  assert.equal(view.devtoolsAvailable, true);
+  await view.setZoom(1.5);
+  assert.equal(await view.getZoom(), 1.5);
+  await assert.rejects(view.setZoom(0.1));
+  await assert.rejects(view.setZoom(6));
+  const shot = await view.screenshot({ format: 'jpeg', quality: 80, fullPage: true });
+  assert.deepEqual(shot, { data: 'QUJD', mimeType: 'image/jpeg' });
+  assert.deepEqual(cdpCalls[0], ['Page.captureScreenshot', { format: 'jpeg', quality: 80, fromSurface: true, captureBeyondViewport: true }]);
+  const received = [];
+  const off = await view.onCdp('Network.requestWillBeSent', payload => received.push(payload));
+  await view.onCdp('Network.requestWillBeSent', () => {});
+  assert.deepEqual(subscribed, ['Network.requestWillBeSent']);
+  cdpHandler('tok-1', 'Network.requestWillBeSent', JSON.stringify({ requestId: 'r1' }));
+  cdpHandler('other', 'Network.requestWillBeSent', JSON.stringify({ requestId: 'r2' }));
+  assert.deepEqual(received, [{ requestId: 'r1' }]);
+  off();
+  cdpHandler('tok-1', 'Network.requestWillBeSent', JSON.stringify({ requestId: 'r3' }));
+  assert.equal(received.length, 1);
+  allowDevtools = false;
+  await assert.rejects(view.cdp('Runtime.evaluate', { expression: '1+1' }), /webview\.devtools/);
+  await view.destroy();
+  allowDevtools = true;
+  await assert.rejects(view.cdp('Runtime.evaluate', { expression: '1+1' }), /окно закрыто/);
+});

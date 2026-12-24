@@ -1,12 +1,25 @@
-// The host owns the web content. Never expose its document, cookies, bridge
-// handle or script execution to plugin code.
+// The host owns the web content. Access to CDP/DevTools requires explicit
+// `webview.devtools` permission approved by the user.
 const embedded = new Set();
+const cdpDispatchers = new Map();
+let cdpEventHooked = false;
 let covered = false;
 
 export function coverPluginViews(value) {
   if (covered === value) return;
   covered = value;
   for (const sync of embedded) sync().catch(console.error);
+}
+
+function ensureCdpEventHook() {
+  if (cdpEventHooked) return;
+  const on = globalThis.window?.runtime?.EventsOn;
+  if (typeof on !== 'function') return;
+  cdpEventHooked = true;
+  on('amadeus:webview-cdp', (token, eventName, paramsJSON) => {
+    const dispatch = cdpDispatchers.get(token);
+    if (dispatch) dispatch(eventName, paramsJSON);
+  });
 }
 
 function address(raw) {
@@ -47,8 +60,17 @@ function transport(win) {
       const token = await desktop.WebviewCreate(id, mode, url);
       const send = (op, value = '', x = 0, y = 0, width = 0, height = 0) =>
         desktop.WebviewCommand(token, op, value, x, y, width, height);
+      send.token = token;
       if (mode === 'embedded' && desktop.WebviewSetInteractive) {
         send.setInteractive = enabled => desktop.WebviewSetInteractive(token, enabled);
+      }
+      if (desktop.WebviewSetZoom && desktop.WebviewGetZoom) {
+        send.setZoom = factor => desktop.WebviewSetZoom(token, factor);
+        send.getZoom = () => desktop.WebviewGetZoom(token);
+      }
+      if (desktop.WebviewCDP && desktop.WebviewCDPSubscribe) {
+        send.cdp = (method, paramsJSON) => desktop.WebviewCDP(token, method, paramsJSON);
+        send.cdpSubscribe = eventName => desktop.WebviewCDPSubscribe(token, eventName);
       }
       return send;
     };
@@ -68,7 +90,9 @@ function transport(win) {
   };
 }
 
-export function createWebviewApi(id, cleanups, check) {
+export function createWebviewApi(id, cleanups, check, options = {}) {
+  const checkDevtools = typeof options.checkDevtools === 'function' ? options.checkDevtools : check;
+  const hasDevtools = options.hasDevtools !== false;
   const open = transport(globalThis.window);
   return Object.freeze({
     available: Boolean(open),
@@ -83,6 +107,20 @@ export function createWebviewApi(id, cleanups, check) {
       let hidden = false;
       let visible = mode === 'window';
       let tail = Promise.resolve();
+      const cdpSubs = new Map();
+      const cdpSubscribed = new Set();
+      if (send.token && send.cdpSubscribe) {
+        cdpDispatchers.set(send.token, (eventName, paramsJSON) => {
+          if (destroyed) return;
+          const set = cdpSubs.get(eventName);
+          if (!set || !set.size) return;
+          let parsed = {};
+          try { parsed = paramsJSON ? JSON.parse(paramsJSON) : {}; } catch {}
+          for (const fn of [...set]) {
+            try { fn(parsed, eventName); } catch (err) { console.error(err); }
+          }
+        });
+      }
       function enqueue(fn) {
         const p = tail.then(() => {
           if (destroyed) throw new Error('окно закрыто');
@@ -105,6 +143,9 @@ export function createWebviewApi(id, cleanups, check) {
         destroyed = true;
         embedded.delete(sync);
         cleanups.delete(dispose);
+        cdpSubs.clear();
+        cdpSubscribed.clear();
+        if (send.token) cdpDispatchers.delete(send.token);
         await tail;
         await send('destroy');
       }
@@ -122,6 +163,58 @@ export function createWebviewApi(id, cleanups, check) {
           await visibility();
         });
       }
+      async function cdp(method, params = {}) {
+        if (destroyed) throw new Error('окно закрыто');
+        checkDevtools();
+        if (!send.cdp) throw new Error('CDP недоступен в этом клиенте Amadeus');
+        if (typeof method !== 'string' || !method || method.length > 128) {
+          throw new Error('неверное имя метода CDP');
+        }
+        const json = typeof params === 'string' ? params : JSON.stringify(params ?? {});
+        const raw = await send.cdp(method, json);
+        if (!raw) return {};
+        try { return JSON.parse(raw); } catch { return { raw }; }
+      }
+      async function onCdp(eventName, listener) {
+        if (destroyed) throw new Error('окно закрыто');
+        checkDevtools();
+        if (!send.cdpSubscribe) throw new Error('CDP недоступен в этом клиенте Amadeus');
+        if (typeof eventName !== 'string' || !eventName || eventName.length > 128) {
+          throw new Error('неверное имя события CDP');
+        }
+        if (typeof listener !== 'function') throw new Error('нужен обработчик события CDP');
+        ensureCdpEventHook();
+        let set = cdpSubs.get(eventName);
+        if (!set) {
+          set = new Set();
+          cdpSubs.set(eventName, set);
+        }
+        set.add(listener);
+        if (!cdpSubscribed.has(eventName)) {
+          cdpSubscribed.add(eventName);
+          try {
+            await send.cdpSubscribe(eventName);
+          } catch (err) {
+            cdpSubscribed.delete(eventName);
+            set.delete(listener);
+            throw err;
+          }
+        }
+        return () => { set.delete(listener); };
+      }
+      async function screenshot({ format = 'jpeg', quality = 85, fullPage = false, clip } = {}) {
+        const fmt = format === 'png' ? 'png' : 'jpeg';
+        const q = Math.max(10, Math.min(100, Math.round(Number(quality) || 85)));
+        const params = { format: fmt, fromSurface: true };
+        if (fmt === 'jpeg') params.quality = q;
+        if (fullPage) params.captureBeyondViewport = true;
+        if (clip && typeof clip === 'object') params.clip = clip;
+        const res = await cdp('Page.captureScreenshot', params);
+        if (typeof res?.data !== 'string' || !res.data) {
+          throw new Error('не удалось получить снимок страницы');
+        }
+        return { data: res.data, mimeType: fmt === 'png' ? 'image/png' : 'image/jpeg' };
+      }
       try {
         check();
         cleanups.add(dispose);
@@ -133,13 +226,30 @@ export function createWebviewApi(id, cleanups, check) {
         throw err;
       }
       return Object.freeze({
-        mode, setBounds, destroy,
+        mode,
+        zoomAvailable: Boolean(send.setZoom && send.getZoom),
+        devtoolsAvailable: Boolean(hasDevtools && send.cdp && send.cdpSubscribe),
+        setBounds,
+        destroy,
         ...(send.setInteractive && {
           setInteractive: enabled => enqueue(() => {
             if (typeof enabled !== 'boolean') throw new Error('нужен логический флаг ввода');
             return send.setInteractive(enabled);
           }),
         }),
+        ...(send.setZoom && {
+          setZoom: factor => enqueue(() => {
+            if (typeof factor !== 'number' || !Number.isFinite(factor) || factor < 0.25 || factor > 5.0) {
+              throw new Error('масштаб должен быть от 0.25 до 5.0');
+            }
+            return send.setZoom(factor);
+          }),
+        }),
+        ...(send.getZoom && {
+          getZoom: () => enqueue(() => send.getZoom()),
+        }),
+        ...(send.cdp && { cdp, screenshot }),
+        ...(send.cdpSubscribe && { onCdp }),
         navigate: url => enqueue(() => send('navigate', address(url))),
         back: () => enqueue(() => send('back')),
         forward: () => enqueue(() => send('forward')),

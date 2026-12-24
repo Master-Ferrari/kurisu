@@ -283,7 +283,10 @@ export function pluginServices(
     msg => host.showNotice?.(id + ' · ' + label + ' · ' + msg, 10000));
   const localMedia = createLocalMedia(owner, id, cleanups, () => checkPerm('media.local'),
     msg => host.showNotice?.(id + ' · устройство · ' + msg, 10000));
-  const rawWebview = createWebviewApi(id, cleanups, () => checkPerm('webview'));
+  const rawWebview = createWebviewApi(id, cleanups, () => checkPerm('webview'), {
+    checkDevtools: () => { checkPerm('webview'); checkPerm('webview.devtools'); },
+    hasDevtools: !enforcedPermissions || enforcedPermissions.has('webview.devtools'),
+  });
   const webview = enforcedPermissions && !enforcedPermissions.has('webview')
     ? Object.freeze({
         available: false,

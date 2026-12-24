@@ -3,21 +3,28 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 )
 
 type viewCommand struct {
-	op, url             string
-	x, y, width, height int
+	op, url, method, params string
+	x, y, width, height     int
+	zoom                    float64
+	outZoom                 *float64
+	outJSON                 *string
 }
 
 type viewDriver func(viewCommand) error
 
 var errViewClosed = errors.New("окно закрыто")
 var errViewURL = errors.New("нужен адрес HTTP или HTTPS")
+var cdpNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,127}$`)
 
 // Each opaque handle is scoped to a single secondary view, never the Wails host.
 var pluginViews = struct {
@@ -86,7 +93,7 @@ func (a *App) WebviewCommand(key, op, address string, x, y, width, height int) e
 	default:
 		return errors.New("неизвестная команда окна")
 	}
-	return dispatchViewCommand(key, viewCommand{op, address, x, y, width, height})
+	return dispatchViewCommand(key, viewCommand{op: op, url: address, x: x, y: y, width: width, height: height})
 }
 
 // Inactive embedded views stay visible, but the host pane owns the first click.
@@ -96,6 +103,46 @@ func (a *App) WebviewSetInteractive(key string, enabled bool) error {
 		op = "interactive"
 	}
 	return dispatchViewCommand(key, viewCommand{op: op})
+}
+
+func (a *App) WebviewSetZoom(key string, factor float64) error {
+	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor < 0.25 || factor > 5.0 {
+		return errors.New("масштаб должен быть от 0.25 до 5.0")
+	}
+	return dispatchViewCommand(key, viewCommand{op: "setZoom", zoom: factor})
+}
+
+func (a *App) WebviewGetZoom(key string) (float64, error) {
+	var zoom float64
+	if err := dispatchViewCommand(key, viewCommand{op: "getZoom", outZoom: &zoom}); err != nil {
+		return 0, err
+	}
+	return zoom, nil
+}
+
+func (a *App) WebviewCDP(key, method, paramsJSON string) (string, error) {
+	if !cdpNameRe.MatchString(method) {
+		return "", errors.New("неверное имя метода CDP")
+	}
+	params := strings.TrimSpace(paramsJSON)
+	if params == "" {
+		params = "{}"
+	}
+	if len(params) > 1024*1024 || !json.Valid([]byte(params)) {
+		return "", errors.New("неверный JSON параметров CDP")
+	}
+	var out string
+	if err := dispatchViewCommand(key, viewCommand{op: "cdp", method: method, params: params, outJSON: &out}); err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+func (a *App) WebviewCDPSubscribe(key, eventName string) error {
+	if !cdpNameRe.MatchString(eventName) {
+		return errors.New("неверное имя события CDP")
+	}
+	return dispatchViewCommand(key, viewCommand{op: "cdpSubscribe", method: eventName})
 }
 
 func dispatchViewCommand(key string, cmd viewCommand) error {

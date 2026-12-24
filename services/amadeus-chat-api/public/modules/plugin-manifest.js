@@ -22,6 +22,7 @@ export const PLUGIN_PERMISSION_ORDER = Object.freeze([
   'llm',
   'mcp',
   'webview',
+  'webview.devtools',
   'db.local',
   'db.cloud',
   'db.shared',
@@ -85,6 +86,11 @@ export const PLUGIN_PERMISSIONS = Object.freeze({
     id: 'webview',
     level: 'normal',
     label: 'открывать встроенные и отдельные окна WebView',
+  }),
+  'webview.devtools': Object.freeze({
+    id: 'webview.devtools',
+    level: 'warn',
+    label: 'инспектировать страницы WebView (скриншоты, сеть, консоль, DOM, JS)',
   }),
   'db.local': Object.freeze({
     id: 'db.local',
@@ -165,6 +171,7 @@ function inferLegacyPermissions(code, isolated, id) {
   if (id === 'localhost' || /\bnative\s*\.\s*connect\b/.test(code)) perms.add('native');
   if (/\bmcp\s*\.\s*register\b/.test(code)) perms.add('mcp');
   if (/\bwebview\s*\.\s*create\b/.test(code)) perms.add('webview');
+  if (/\b(?:cdp|onCdp)\s*\(/.test(code)) perms.add('webview.devtools');
   if (/\bfiles\s*\.\s*(?:list|read)\b/.test(code)) perms.add('files.read');
   if (/\bfiles\s*\.\s*(?:mkdir|upload)\b/.test(code)) perms.add('files.write');
   if (/\bdialogs\s*\.\s*(?:list|history)\b/.test(code)) perms.add('dialogs.read');

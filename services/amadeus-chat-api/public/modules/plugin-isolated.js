@@ -757,6 +757,9 @@ function bootstrap() {
                 back: () => call('back'), forward: () => call('forward'),
                 reload: () => call('reload'), show: () => call('show'),
                 hide: () => call('hide'), destroy: () => call('destroy'),
+                setZoom: factor => call('setZoom', factor), getZoom: () => call('getZoom'),
+                cdp: (method, params) => call('cdp', method, params),
+                screenshot: opts => call('screenshot', opts),
               });
             },
           },
@@ -1258,7 +1261,7 @@ export function runIsolated(code, handle, cleanups) {
       }
       case 'view': {
         const view = views.get(first);
-        if (!view || !['navigate', 'setBounds', 'back', 'forward', 'reload', 'show', 'hide', 'destroy'].includes(second)
+        if (!view || !['navigate', 'setBounds', 'back', 'forward', 'reload', 'show', 'hide', 'destroy', 'setZoom', 'getZoom', 'cdp', 'screenshot'].includes(second)
             || !Array.isArray(third)) throw new Error('неверная команда окна');
         if (second === 'destroy') views.delete(first);
         return view[second](...third);

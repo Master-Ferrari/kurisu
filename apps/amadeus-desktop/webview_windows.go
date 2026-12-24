@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"math"
 	"os"
 	"runtime"
 	"sync"
@@ -49,9 +50,15 @@ var (
 	viewEnable         = user32DLL.NewProc("EnableWindow")
 )
 
+type cdpResult struct {
+	json string
+	err  error
+}
+
 type viewRequest struct {
-	cmd    viewCommand
-	result chan error
+	cmd     viewCommand
+	result  chan error
+	cdpDone chan cdpResult
 }
 type winView struct {
 	closing            bool
@@ -62,6 +69,8 @@ type winView struct {
 	done, cancel       chan struct{}
 	controller, core   *viewCOM
 	onFailure          func(int32)
+	onCDPEvent         func(string, string)
+	cdpSubs            map[string]*cdpEventSub
 	logicalVisible     bool
 	hostMinimized      bool
 	controllerVisible  bool
@@ -103,7 +112,7 @@ func viewWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		case viewMessage:
 			select {
 			case req := <-v.commands:
-				req.result <- v.run(req.cmd)
+				req.result <- v.run(req.cmd, req.cdpDone)
 			default:
 			}
 			return 0
@@ -118,6 +127,9 @@ func (a *App) openPluginView(key, id, mode, address string) (viewDriver, error) 
 	if a.ctx != nil {
 		v.onFailure = func(status int32) {
 			wails.EventsEmit(a.ctx, "amadeus:webview-error", id, status)
+		}
+		v.onCDPEvent = func(eventName, paramsJSON string) {
+			wails.EventsEmit(a.ctx, "amadeus:webview-cdp", key, eventName, paramsJSON)
 		}
 	}
 	// Cache the Wails HWND before another top-level window can be discovered.
@@ -148,7 +160,11 @@ func (a *App) openPluginView(key, id, mode, address string) (viewDriver, error) 
 }
 
 func (v *winView) send(cmd viewCommand) error {
-	req := viewRequest{cmd, make(chan error, 1)}
+	var cdpDone chan cdpResult
+	if cmd.op == "cdp" {
+		cdpDone = make(chan cdpResult, 1)
+	}
+	req := viewRequest{cmd: cmd, result: make(chan error, 1), cdpDone: cdpDone}
 	select {
 	case v.commands <- req:
 	case <-v.done:
@@ -170,7 +186,9 @@ func (v *winView) send(cmd viewCommand) error {
 			case <-time.After(2 * time.Second):
 			}
 		}
-		return err
+		if err != nil || cdpDone == nil {
+			return err
+		}
 	case <-v.done:
 		if cmd.op == "destroy" {
 			return nil
@@ -178,6 +196,20 @@ func (v *winView) send(cmd viewCommand) error {
 		return errViewClosed
 	case <-time.After(10 * time.Second):
 		return errors.New("окно не отвечает")
+	}
+	select {
+	case res := <-cdpDone:
+		if res.err != nil {
+			return res.err
+		}
+		if cmd.outJSON != nil {
+			*cmd.outJSON = res.json
+		}
+		return nil
+	case <-v.done:
+		return errViewClosed
+	case <-time.After(30 * time.Second):
+		return errors.New("таймаут команды CDP")
 	}
 }
 
@@ -234,6 +266,13 @@ func (v *winView) loop(key, id string) {
 	defer func() {
 		forgetView(key)
 		viewHosts.Delete(hwnd)
+		for _, sub := range v.cdpSubs {
+			if sub.receiver != nil {
+				_ = sub.receiver.call(4, uintptr(sub.token))
+				_ = sub.receiver.call(2)
+			}
+		}
+		v.cdpSubs = nil
 		if v.controller != nil {
 			v.controller.call(24) // Close
 			if v.core != nil {
@@ -271,7 +310,7 @@ func (v *winView) resize() error {
 	return v.controller.call(6, uintptr(unsafe.Pointer(&r))) // put_Bounds, RECT by value on Win64
 }
 
-func (v *winView) run(cmd viewCommand) error {
+func (v *winView) run(cmd viewCommand, cdpDone chan cdpResult) error {
 	if cmd.op == "destroy" {
 		v.closing = true
 		return nil
@@ -315,6 +354,57 @@ func (v *winView) run(cmd viewCommand) error {
 		return v.setVisible(false)
 	case "show":
 		return v.setVisible(true)
+	case "setZoom":
+		return v.controller.call(8, uintptr(math.Float64bits(cmd.zoom)))
+	case "getZoom":
+		var bits uint64
+		if err := v.controller.call(7, uintptr(unsafe.Pointer(&bits))); err != nil {
+			return err
+		}
+		if cmd.outZoom != nil {
+			*cmd.outZoom = math.Float64frombits(bits)
+		}
+		return nil
+	case "cdp":
+		methodPtr, err := windows.UTF16PtrFromString(cmd.method)
+		if err != nil {
+			return err
+		}
+		paramsPtr, err := windows.UTF16PtrFromString(cmd.params)
+		if err != nil {
+			return err
+		}
+		pending := &cdpPending{done: cdpDone}
+		handler := combridge.New[viewCDPCompleted](pending)
+		defer handler.Close()
+		return v.core.call(36, uintptr(unsafe.Pointer(methodPtr)), uintptr(unsafe.Pointer(paramsPtr)), uintptr(handler.Ref()))
+	case "cdpSubscribe":
+		if v.cdpSubs == nil {
+			v.cdpSubs = make(map[string]*cdpEventSub)
+		}
+		if _, exists := v.cdpSubs[cmd.method]; exists {
+			return nil
+		}
+		eventPtr, err := windows.UTF16PtrFromString(cmd.method)
+		if err != nil {
+			return err
+		}
+		var receiver *viewCOM
+		if err := v.core.call(42, uintptr(unsafe.Pointer(eventPtr)), uintptr(unsafe.Pointer(&receiver))); err != nil {
+			return err
+		}
+		if receiver == nil {
+			return errors.New("не удалось получить приёмник событий CDP")
+		}
+		sub := &cdpEventSub{view: v, eventName: cmd.method, receiver: receiver}
+		handler := combridge.New[viewCDPEvent](sub)
+		defer handler.Close()
+		if err := receiver.call(3, uintptr(handler.Ref()), uintptr(unsafe.Pointer(&sub.token))); err != nil {
+			_ = receiver.call(2)
+			return err
+		}
+		v.cdpSubs[cmd.method] = sub
+		return nil
 	}
 	return nil
 }
@@ -404,6 +494,8 @@ type viewStarting interface{ starting(*viewCOM) }
 type viewCompleted interface{ completed(*viewCOM) }
 type viewPopup interface{ popup(*viewCOM) }
 type viewPermission interface{ permission(*viewCOM) }
+type viewCDPCompleted interface{ cdpCompleted(uintptr, *uint16) }
+type viewCDPEvent interface{ cdpEvent(*viewCOM) }
 
 func init() {
 	combridge.RegisterVTable[combridge.IUnknown, viewCreated]("{6c4819f3-c9b7-4260-8127-c9f5bde7f68c}", func(this, code uintptr, c *viewCOM) uintptr {
@@ -424,6 +516,14 @@ func init() {
 	})
 	combridge.RegisterVTable[combridge.IUnknown, viewPermission]("{15e1c6a3-c72a-4df3-91d7-d097fbec6bfd}", func(this, _ uintptr, args *viewCOM) uintptr {
 		combridge.Resolve[viewPermission](this).permission(args)
+		return 0
+	})
+	combridge.RegisterVTable[combridge.IUnknown, viewCDPCompleted]("{5c4889f0-5ef6-4c5a-952c-d8f1b92d0574}", func(this, code uintptr, jsonPtr *uint16) uintptr {
+		combridge.Resolve[viewCDPCompleted](this).cdpCompleted(code, jsonPtr)
+		return 0
+	})
+	combridge.RegisterVTable[combridge.IUnknown, viewCDPEvent]("{e2fda4be-5456-406c-a261-3d452138362c}", func(this, _ uintptr, args *viewCOM) uintptr {
+		combridge.Resolve[viewCDPEvent](this).cdpEvent(args)
 		return 0
 	})
 }
@@ -542,3 +642,53 @@ func (v *winView) completed(args *viewCOM) {
 
 func (v *winView) popup(args *viewCOM)      { args.call(6, 1) } // Handled
 func (v *winView) permission(args *viewCOM) { args.call(7, 2) } // Deny
+
+type cdpPending struct {
+	done chan cdpResult
+}
+
+func (p *cdpPending) cdpCompleted(code uintptr, jsonPtr *uint16) {
+	if int32(code) < 0 {
+		select {
+		case p.done <- cdpResult{err: syscall.Errno(code)}:
+		default:
+		}
+		return
+	}
+	var out string
+	if jsonPtr != nil {
+		out = windows.UTF16PtrToString(jsonPtr)
+	}
+	select {
+	case p.done <- cdpResult{json: out}:
+	default:
+	}
+}
+
+type cdpEventSub struct {
+	view      *winView
+	eventName string
+	receiver  *viewCOM
+	token     int64
+}
+
+func (s *cdpEventSub) cdpEvent(args *viewCOM) {
+	if s.view.closing || s.view.onCDPEvent == nil || args == nil {
+		return
+	}
+	var ptr *uint16
+	if err := args.call(3, uintptr(unsafe.Pointer(&ptr))); err != nil {
+		return
+	}
+	if ptr != nil {
+		defer windows.CoTaskMemFree(unsafe.Pointer(ptr))
+	}
+	payload := "{}"
+	if ptr != nil {
+		payload = windows.UTF16PtrToString(ptr)
+	}
+	if len(payload) > 1024*1024 {
+		return
+	}
+	s.view.onCDPEvent(s.eventName, payload)
+}
