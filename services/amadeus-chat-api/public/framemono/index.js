@@ -85,7 +85,7 @@ const BOX_GLYPHS = new Set([
   '╭', '╮', '╯', '╰',
   '├', '┤', '┬', '┴', '┼',
   '═', '║',
-  '−', '□', '❐', '⛶', '×', '↻', '⌕', '‖', '▸', '▾', '▴', '■', '🔒', '🔓',
+  '−', '□', '❐', '⛶', '×', '↗', '↻', '⌕', '‖', '▸', '▾', '▴', '■', '🔒', '🔓',
 ]);
 
 const INPUT_GLYPHS = ['░', ...STATUS_GLYPHS, ...[...BOX_GLYPHS].filter(g => g >= '─' && g <= '╿')];
@@ -310,6 +310,22 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel, bold = false
       c.lineTo(cx + d, cy + d);
       c.moveTo(cx + d, cy - d);
       c.lineTo(cx - d, cy + d);
+      break;
+    }
+    case '↗': {
+      const d = Math.max(2.5, Math.min(cw * 0.34, ch * 0.22));
+      const ah = Math.max(2.2, d * 0.82);
+      const xStart = cx - d;
+      const yStart = cy + d;
+      const xTip = cx + d;
+      const yTip = cy - d;
+      c.lineCap = 'round';
+      c.lineJoin = 'round';
+      c.moveTo(xStart, yStart);
+      c.lineTo(xTip, yTip);
+      c.moveTo(xTip - ah, yTip);
+      c.lineTo(xTip, yTip);
+      c.lineTo(xTip, yTip + ah);
       break;
     }
     case '↻': {

@@ -134,7 +134,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.98';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.99';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -150,11 +150,14 @@ import {
   countUnreadNotices,
   loadNoticeHistory,
   markAllNoticesRead,
+  dispatchNoticeLink,
+  parseShowNoticeArgs,
   recordNotice,
+  removeNoticeById,
   saveNoticeHistory,
-} from './modules/notices-modal.js?v=1.0.0';
+} from './modules/notices-modal.js?v=1.1.0';
 import { createClientLogs } from './modules/client-logs.js';
-import { createPluginRuntime } from './modules/plugin-runtime.js?v=media1';
+import { createPluginRuntime } from './modules/plugin-runtime.js?v=notices1';
 import {
   pluginInstallOverlay,
   requestPluginInstall,
@@ -200,7 +203,7 @@ const api = createApiClient({
 const clientsStore = createClientsStore({
   api,
   draw: () => draw(),
-  showNotice: (msg, ms) => showNotice(msg, ms),
+  showNotice: (msg, msOrOpts, opts) => showNotice(msg, msOrOpts, opts),
 });
 
 function loadPref(key, fallback) {
@@ -1255,13 +1258,13 @@ function updateResizeHandlesVisibility() {
   document.body.classList.toggle('win-resizable', canResize);
 }
 
-function showNotice(msg, ms = 3600) {
-  const text = String(msg || '');
+function showNotice(msg, msOrOpts = 3600, maybeOpts = null) {
+  const { text, ms, link } = parseShowNoticeArgs(msg, msOrOpts, maybeOpts);
   state.notice = text;
   clearTimeout(state.noticeTimer);
   if (text) {
     const modalOpen = state.modal?.kind === 'notices';
-    const { list, entry } = recordNotice(state.notices, text, { markRead: modalOpen });
+    const { list, entry } = recordNotice(state.notices, text, { markRead: modalOpen, link });
     if (entry) {
       state.notices = list;
       saveNoticeHistory(state.notices);
@@ -1284,8 +1287,40 @@ function openNoticesModal() {
     state.notices = list;
     saveNoticeHistory(state.notices);
   }
-  state.modal = { kind: 'notices', freshIds: unreadIds, feedback: '', feedbackTimer: null };
+  state.modal = { kind: 'notices', freshIds: unreadIds, expandedIds: new Set(), feedback: '', feedbackTimer: null };
   draw();
+}
+
+function removeNotice(id) {
+  const { list, removed } = removeNoticeById(state.notices, id);
+  if (!removed) return;
+  state.notices = list;
+  saveNoticeHistory(state.notices);
+  draw();
+}
+
+function openNoticeLink(link) {
+  return dispatchNoticeLink(link, {
+    openWebLink,
+    closeNoticesModal: () => { if (state.modal?.kind === 'notices') { if (state.modal.feedbackTimer) clearTimeout(state.modal.feedbackTimer); state.modal = null; draw(); } },
+    openChatRef,
+    openPluginsView,
+    openPluginSettings: (id) => openPluginSettings(getUiCtx(), id),
+    openSettingsModal,
+    openClientsModal,
+    openMcpModal,
+    openLimitsModal,
+    openHelpModal,
+    openPromptTemplatesModal,
+    openStorageView,
+    openArtifactsView,
+    openConsoleView,
+    openSnapshotsView,
+    openWebArtifacts,
+    openViewerView,
+    openAudioModal: () => { state.modal = { kind: 'footer-audio' }; draw(); },
+    openRadioTrackModal,
+  });
 }
 
 function clearNotices() {
@@ -1823,7 +1858,7 @@ function copyMessageRefLink(session, msgNum) {
   if (!base || num < 1) return;
   const ref = `${base}/${num}`;
   copyTextToClipboard(ref);
-  showNotice(`ссылка скопирована: ${ref}`);
+  showNotice(`ссылка скопирована: ${ref}`, { url: ref });
 }
 
 function copySessionRefLink(session) {
@@ -1833,7 +1868,7 @@ function copySessionRefLink(session) {
   copyTextToClipboard(ref);
   const copyKey = `sess-ref:${s.key}`;
   state.copiedCodeKey = copyKey;
-  showNotice(`ссылка скопирована: ${ref}`);
+  showNotice(`ссылка скопирована: ${ref}`, { url: ref });
   draw();
   setTimeout(() => {
     if (state.copiedCodeKey === copyKey) {
@@ -3297,7 +3332,7 @@ function announceDesktopUpdate() {
   savePref('amadeus.announcedDesktopVersion', latest);
   const message = `доступно обновление Amadeus · v${latest}`;
   notifyUser('Amadeus', message, { force: true });
-  showNotice(message, 8000);
+  showNotice(message, 8000, { url: 'amadeus://clients' });
 }
 
 function applyMe(me) {
@@ -3438,7 +3473,7 @@ async function checkWebRelease(force = false) {
     if (changed && isWebUiOutdated(state, WEB_VERSION)) {
       if (!wasOutdated) {
         const tag = '/' + state.webLatestVersion;
-        showNotice(`доступно обновление UI ${tag} — нажми «↑ обновить» в шапке`, 6000);
+        showNotice(`доступно обновление UI ${tag} — нажми «↑ обновить» в шапке`, 6000, { url: 'amadeus://clients' });
       }
       draw();
     }
@@ -3598,6 +3633,8 @@ function getUiCtx(pane = state) {
     openPromptTemplatesModal,
     openSettingsModal,
     openNoticesModal,
+    removeNotice,
+    openNoticeLink,
     clearNotices,
     openLegacyPluginSettings: (id) => openLegacyPluginSettings(getUiCtx(), id),
     pluginRuntime,
@@ -9289,7 +9326,7 @@ const pluginRuntime = createPluginRuntime({
   getClientId: () => state.clientId,
   api,
   draw: () => draw(),
-  showNotice: (msg, ms) => showNotice(msg, ms),
+  showNotice: (msg, msOrOpts, opts) => showNotice(msg, msOrOpts, opts),
   openPluginSettingsTab: (pluginId) => openSettingsModal(`plugin:${pluginId}`),
   openPluginSettings: (pluginId) => openPluginSettings(getUiCtx(), pluginId),
   closePluginSettingsTab: (pluginId) => {
@@ -9328,7 +9365,7 @@ const pluginRuntime = createPluginRuntime({
     savePaneLayout: (opts) => savePaneLayout(opts),
     draw: () => draw(),
     requestDraw: (scope = 'content') => requestDraw(scope),
-    showNotice: (msg, ms) => showNotice(msg, ms),
+    showNotice: (msg, msOrOpts, opts) => showNotice(msg, msOrOpts, opts),
     api,
   }),
 });

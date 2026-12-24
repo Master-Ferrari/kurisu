@@ -1,3 +1,4 @@
+import { parseShowNoticeArgs } from './notices-modal.js';
 // This bootstrap runs in a data: module worker, never in the UI realm.
 function bootstrap() {
   let next = 0;
@@ -577,7 +578,7 @@ function bootstrap() {
           id: data.id, name: data.name,
           ui: uiHelpers,
           db: { local: database('local'), cloud: database('cloud'), shared: database('shared') },
-          showNotice: msg => rpc('notice', String(msg)),
+          showNotice: (msg, msOrOpts, opts) => rpc('notice', msg, msOrOpts, opts),
           sidebar: Object.freeze({
             async setRow(spec) {
               if (spec === null || spec === undefined || spec === false) {
@@ -1262,7 +1263,7 @@ export function runIsolated(code, handle, cleanups) {
         if (second === 'destroy') views.delete(first);
         return view[second](...third);
       }
-      case 'notice': handle.showNotice?.(String(first).slice(0, 500)); return;
+      case 'notice': { const parsed = parseShowNoticeArgs(first, second, third); const msgText = parsed.text.slice(0, 500); if (parsed.link) handle.showNotice?.(msgText, parsed.ms, { link: parsed.link }); else handle.showNotice?.(msgText, parsed.ms); return; }
       case 'connect':
         if (connection) throw new Error('программа уже подключена');
         connection = await handle.native.connect(first);

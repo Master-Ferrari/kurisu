@@ -2,7 +2,7 @@
 // Each device stores its own installed JS modules in IndexedDB (with localStorage fallback)
 // and runs them directly via native ES module dynamic import().
 
-import { runIsolated } from './plugin-isolated.js?v=media1';
+import { runIsolated } from './plugin-isolated.js?v=notices1';
 import { attachPluginSidebarRows } from './sidebar-navigation.js';
 import { SETTINGS_BODY_BOUNDS } from './constants.js';
 import { createPluginMcp } from './plugin-mcp.js?v=2.6.0-native1';
@@ -1098,7 +1098,7 @@ export function createPluginRuntime(host) {
     } catch (err) {
       if (active.get(id) !== rec) return false;
       const message = String(err?.message || err).slice(0, 200);
-      host.showNotice?.(`ошибка плагина ${meta.name}: ${message}`);
+      host.showNotice?.(`ошибка плагина ${meta.name}: ${message}`, { url: 'amadeus://plugins' });
       return failActivation(id, rec, message, rec.requiresNative);
     }
   }
@@ -1549,7 +1549,7 @@ export function createPluginRuntime(host) {
                 : 'нужно подтвердить разрешения в разделе плагины';
           issues.set(bundle.id, { message: msg, setup: true });
           host.draw();
-          if (notify) host.showNotice?.('заверши установку в разделе плагины');
+          if (notify) host.showNotice?.('заверши установку в разделе плагины', { url: 'amadeus://plugins' });
           return false;
         }
         return false;
@@ -1588,7 +1588,7 @@ export function createPluginRuntime(host) {
     const ok = nextMeta.enabled
       ? await runPlugin(bundle.id, interactive, { approvedNativeHash: effectiveNativeHash, nativeSource: source })
       : (teardownPlugin(bundle.id), teardownDependents(bundle.id), host.draw(), true);
-    if (notify && issues.get(bundle.id)?.setup) host.showNotice?.('заверши установку в разделе плагины');
+    if (notify && issues.get(bundle.id)?.setup) host.showNotice?.('заверши установку в разделе плагины', { url: 'amadeus://plugins' });
     if (notify && ok) {
       host.showNotice?.(
         nextMeta.enabled ? `плагин «${nextMeta.name}» применён` : `плагин «${nextMeta.name}» выключен`

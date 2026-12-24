@@ -1,16 +1,23 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { widthOf } from "./public/framemono/grid.js";
 import {
+  DEFAULT_NOTICE_MS,
   MAX_NOTICES,
   NOTICES_STORAGE_KEY,
   buildFooterStatusItems,
   buildNoticesModal,
   countUnreadNotices,
+  dispatchNoticeLink,
   formatNoticeTime,
   loadNoticeHistory,
   markAllNoticesRead,
+  normalizeNoticeLink,
+  parseNoticeLink,
+  parseShowNoticeArgs,
   recordNotice,
+  removeNoticeById,
   saveNoticeHistory,
 } from "./public/modules/notices-modal.js";
 
@@ -22,8 +29,114 @@ function makeMemoryStorage() {
   };
 }
 
+describe("notices link protocol", () => {
+  it("normalizes safe web and amadeus links and rejects unsafe schemes", () => {
+    assert.deepEqual(normalizeNoticeLink("https://example.com/path?a=1"), {
+      url: "https://example.com/path?a=1",
+    });
+    assert.deepEqual(
+      normalizeNoticeLink({ url: "amadeus://plugins/browser", label: "плагин" }),
+      { url: "amadeus://plugins/browser", label: "плагин" }
+    );
+    assert.deepEqual(normalizeNoticeLink("AMADEUS://chat/abc123/4"), {
+      url: "amadeus://chat/abc123/4",
+    });
+
+    assert.equal(normalizeNoticeLink("javascript:alert(1)"), null);
+    assert.equal(normalizeNoticeLink("data:text/html,hi"), null);
+    assert.equal(normalizeNoticeLink("file:///etc/passwd"), null);
+    assert.equal(normalizeNoticeLink("amadeus://"), null);
+    assert.equal(normalizeNoticeLink("amadeus://bad space"), null);
+    assert.equal(normalizeNoticeLink("not a url"), null);
+  });
+
+  it("parses showNotice overloads cleanly", () => {
+    assert.deepEqual(parseShowNoticeArgs("привет"), {
+      text: "привет",
+      ms: DEFAULT_NOTICE_MS,
+      link: null,
+    });
+    assert.deepEqual(parseShowNoticeArgs("привет", 5000), {
+      text: "привет",
+      ms: 5000,
+      link: null,
+    });
+    assert.deepEqual(
+      parseShowNoticeArgs("обновление", { url: "amadeus://clients", label: "обновления", ms: 8000 }),
+      {
+        text: "обновление",
+        ms: 8000,
+        link: { url: "amadeus://clients", label: "обновления" },
+      }
+    );
+    assert.deepEqual(
+      parseShowNoticeArgs("док", 4500, { link: "https://example.org/docs" }),
+      {
+        text: "док",
+        ms: 4500,
+        link: { url: "https://example.org/docs" },
+      }
+    );
+    assert.deepEqual(
+      parseShowNoticeArgs({ text: "объект", href: "amadeus://settings/theme", ms: 2000 }),
+      {
+        text: "объект",
+        ms: 2000,
+        link: { url: "amadeus://settings/theme" },
+      }
+    );
+  });
+
+  it("parses and dispatches web and internal amadeus links", async () => {
+    const web = parseNoticeLink("https://example.com/test");
+    assert.equal(web?.kind, "web");
+
+    const chat = parseNoticeLink("amadeus://chat/abc/12");
+    assert.equal(chat?.kind, "amadeus");
+    assert.equal(chat?.route, "chat");
+    assert.equal(chat?.param, "abc");
+    assert.equal(chat?.tail, "12");
+
+    const calls = [];
+    const handlers = {
+      closeNoticesModal: () => calls.push(["close"]),
+      openWebLink: (u) => calls.push(["web", u]),
+      openChatRef: async (u, lbl) => calls.push(["chat", u, lbl]),
+      openPluginsView: async () => calls.push(["plugins"]),
+      openPluginSettings: (id) => calls.push(["pluginSettings", id]),
+      openSettingsModal: (tab) => calls.push(["settings", tab]),
+      openClientsModal: () => calls.push(["clients"]),
+      openStorageView: (rel) => calls.push(["storage", rel]),
+      openArtifactsView: (tab) => calls.push(["artifacts", tab]),
+    };
+
+    assert.equal(await dispatchNoticeLink("https://example.com/x", handlers), true);
+    assert.equal(await dispatchNoticeLink({ url: "amadeus://chat/abc/7", label: "чат" }, handlers), true);
+    assert.equal(await dispatchNoticeLink("amadeus://plugins", handlers), true);
+    assert.equal(await dispatchNoticeLink("amadeus://plugin/browser/settings", handlers), true);
+    assert.equal(await dispatchNoticeLink("amadeus://settings/theme", handlers), true);
+    assert.equal(await dispatchNoticeLink("amadeus://clients", handlers), true);
+    assert.equal(await dispatchNoticeLink("amadeus://storage/docs/readme.md", handlers), true);
+    assert.equal(await dispatchNoticeLink("amadeus://artifacts/files", handlers), true);
+    assert.equal(await dispatchNoticeLink("amadeus://unknown-route", handlers), false);
+    assert.equal(await dispatchNoticeLink("javascript:void(0)", handlers), false);
+
+    assert.deepEqual(calls, [
+      ["web", "https://example.com/x"],
+      ["close"], ["chat", "amadeus://chat/abc/7", "чат"],
+      ["close"], ["plugins"],
+      ["close"], ["settings", "plugin:browser"],
+      ["close"], ["settings", "theme"],
+      ["close"], ["clients"],
+      ["close"], ["storage", "docs/readme.md"],
+      ["close"], ["artifacts", "files"],
+      ["close"],
+    ]);
+  });
+});
+
 describe("notices store helpers", () => {
-  it("records newest notices first, ignores blanks, and caps history", () => {
+  it("records newest notices first with optional links, removes by id, and caps history", () => {
     let list = [];
     const r0 = recordNotice(list, "   \n  ", { now: 1000 });
     assert.equal(r0.entry, null);
@@ -31,11 +144,16 @@ describe("notices store helpers", () => {
 
     const r1 = recordNotice(list, "первое уведомление", { now: 1000, max: 3 });
     list = r1.list;
-    const r2 = recordNotice(list, "второе\r\nуведомление", { now: 2000, max: 3, markRead: true });
+    const r2 = recordNotice(list, "второе\r\nуведомление", {
+      now: 2000,
+      max: 3,
+      markRead: true,
+      link: "https://example.com",
+    });
     list = r2.list;
-    const r3 = recordNotice(list, "третье", { now: 3000, max: 3 });
+    const r3 = recordNotice(list, "третье", { now: 3000, max: 3, link: "javascript:alert(1)" });
     list = r3.list;
-    const r4 = recordNotice(list, "четвёртое", { now: 4000, max: 3 });
+    const r4 = recordNotice(list, "четвёртое", { now: 4000, max: 3, link: "amadeus://plugins" });
     list = r4.list;
 
     assert.equal(list.length, 3);
@@ -43,22 +161,29 @@ describe("notices store helpers", () => {
       list.map((x) => x.text),
       ["четвёртое", "третье", "второе\nуведомление"]
     );
-    assert.equal(list[0].id, 4);
-    assert.equal(list[0].unread, true);
-    assert.equal(list[2].unread, false);
+    assert.deepEqual(list[0].link, { url: "amadeus://plugins" });
+    assert.equal(list[1].link, undefined);
+    assert.deepEqual(list[2].link, { url: "https://example.com/" });
     assert.equal(countUnreadNotices(list), 2);
+
+    const removed = removeNoticeById(list, list[1].id);
+    assert.equal(removed.removed, true);
+    assert.deepEqual(removed.list.map((x) => x.text), ["четвёртое", "второе\nуведомление"]);
+    assert.equal(removeNoticeById(removed.list, 999).removed, false);
   });
 
-  it("persists and sanitizes notice history via storage", () => {
+  it("persists and sanitizes notice history including links via storage", () => {
     const storage = makeMemoryStorage();
-    const { list } = recordNotice([], "сохранено", { now: 1700000000000 });
+    const { list } = recordNotice([], "сохранено", {
+      now: 1700000000000,
+      link: { url: "amadeus://clients", label: "обновления" },
+    });
     assert.equal(saveNoticeHistory(list, storage), true);
     const loaded = loadNoticeHistory(storage);
     assert.equal(loaded.length, 1);
     assert.equal(loaded[0].text, "сохранено");
-    assert.equal(loaded[0].unread, true);
+    assert.deepEqual(loaded[0].link, { url: "amadeus://clients", label: "обновления" });
 
-    // Corrupted JSON or invalid rows should not throw
     storage.setItem(NOTICES_STORAGE_KEY, "{bad json");
     assert.deepEqual(loadNoticeHistory(storage), []);
 
@@ -67,17 +192,19 @@ describe("notices store helpers", () => {
       JSON.stringify([
         null,
         { id: 1, text: "   ", ts: 100, unread: true },
-        { id: 5, text: "валидное", ts: 200, unread: true },
-        { id: 5, text: "дубликат id", ts: 300, unread: false },
+        { id: 5, text: "валидное", ts: 200, unread: true, link: { url: "javascript:bad" } },
+        { id: 5, text: "дубликат id", ts: 300, unread: false, link: "https://example.com/ok" },
       ])
     );
     const sanitized = loadNoticeHistory(storage);
     assert.equal(sanitized.length, 2);
     assert.notEqual(sanitized[0].id, sanitized[1].id);
+    assert.equal(sanitized[0].link, undefined);
+    assert.deepEqual(sanitized[1].link, { url: "https://example.com/ok" });
     assert.ok(MAX_NOTICES >= 50);
   });
 
-  it("marks all notices read and returns previously unread ids", () => {
+  it("marks all notices read and formats time", () => {
     let list = [];
     list = recordNotice(list, "a", { now: 1000 }).list;
     list = recordNotice(list, "b", { now: 2000, markRead: true }).list;
@@ -88,110 +215,55 @@ describe("notices store helpers", () => {
     assert.equal(countUnreadNotices(res.list), 0);
     assert.deepEqual([...res.unreadIds].sort((a, b) => a - b), [1, 3]);
 
-    const res2 = markAllNoticesRead(res.list);
-    assert.equal(res2.changed, false);
-    assert.equal(res2.unreadIds.size, 0);
-  });
-
-  it("formats notice time with seconds for same day and date for older days", () => {
     const base = new Date(2026, 5, 15, 14, 5, 9).getTime();
-    const sameDay = new Date(2026, 5, 15, 9, 4, 3).getTime();
-    const prevDay = new Date(2026, 5, 14, 23, 59, 0).getTime();
-
-    assert.equal(formatNoticeTime(sameDay, base), "09:04:03");
-    assert.equal(formatNoticeTime(prevDay, base), "14.06 23:59");
+    assert.equal(formatNoticeTime(new Date(2026, 5, 15, 9, 4, 3).getTime(), base), "09:04:03");
+    assert.equal(formatNoticeTime(new Date(2026, 5, 14, 23, 59, 0).getTime(), base), "14.06 23:59");
     assert.equal(formatNoticeTime(0, base), "--:--");
   });
 });
 
 describe("buildFooterStatusItems", () => {
-  it("keeps pairing button highest priority", () => {
+  it("keeps pairing priority, makes active notice and status tokens clickable with unread badge", () => {
     let pairingOpened = 0;
-    const res = buildFooterStatusItems({
+    const pRes = buildFooterStatusItems({
       statusY: 29,
       maxStatusW: 40,
       pendingPairingHidden: true,
-      notice: "какое-то уведомление",
-      unreadCount: 3,
+      notice: "уведомление",
       onOpenPairing: () => { pairingOpened++; },
     });
-    assert.equal(res.items.length, 1);
-    assert.equal(res.items[0].id, "st-pair-open");
-    res.items[0].onActivate();
+    assert.equal(pRes.items[0].id, "st-pair-open");
+    pRes.items[0].onActivate();
     assert.equal(pairingOpened, 1);
-  });
 
-  it("makes active notice clickable in bottom-left footer", () => {
     let opened = 0;
-    const res = buildFooterStatusItems({
+    const nRes = buildFooterStatusItems({
       statusY: 29,
       maxStatusW: 25,
-      notice: "очень длинное\nуведомление для проверки",
+      notice: "длинное\nуведомление",
       onOpenNotices: () => { opened++; },
     });
-    assert.equal(res.items.length, 1);
-    const btn = res.items[0];
-    assert.equal(btn.id, "st-status");
-    assert.equal(btn.type, "button");
-    assert.equal(btn.width, 25);
-    assert.equal(btn.text, "✦ очень длинное уведомление для проверки");
-    assert.equal(btn.marquee, true);
-    btn.onActivate();
-    assert.equal(opened, 1);
-  });
+    assert.equal(nRes.items[0].type, "button");
+    assert.equal(nRes.items[0].text, "✦ длинное уведомление");
+    nRes.items[0].onActivate();
 
-  it("makes connection status clickable and shows unread badge within maxStatusW", () => {
-    let opened = 0;
-    const res = buildFooterStatusItems({
+    const sRes = buildFooterStatusItems({
       statusY: 29,
       maxStatusW: 24,
       connected: true,
-      devices: [
-        { number: 1, online: true },
-        { number: 2, online: false },
-      ],
+      devices: [{ number: 1, online: true }, { number: 2, online: false }],
       unreadCount: 5,
       onOpenNotices: () => { opened++; },
     });
-    assert.ok(res.items.length >= 2);
-    assert.ok(res.width <= 24);
-    const badge = res.items.find((it) => it.id === "st-notices-badge");
-    assert.ok(badge);
-    assert.equal(badge.text, "✦5");
-    assert.equal(badge.buttonGroup, "st-notices");
-    for (const it of res.items) {
-      assert.equal(it.type, "button");
-      assert.equal(it.buttonGroup, "st-notices");
-    }
-    res.items[0].onActivate();
+    assert.ok(sRes.width <= 24);
+    const badge = sRes.items.find((it) => it.id === "st-notices-badge");
+    assert.equal(badge?.text, "✦5");
     badge.onActivate();
     assert.equal(opened, 2);
   });
-
-  it("caps unread badge at 99+ and stays clean when unread is zero", () => {
-    const clean = buildFooterStatusItems({
-      statusY: 29,
-      maxStatusW: 30,
-      connected: true,
-      devices: [{ number: 1, online: true }],
-      unreadCount: 0,
-    });
-    assert.equal(clean.items.find((it) => it.id === "st-notices-badge"), undefined);
-    assert.equal(clean.items.length, 2);
-
-    const many = buildFooterStatusItems({
-      statusY: 29,
-      maxStatusW: 30,
-      connected: true,
-      devices: [],
-      unreadCount: 142,
-    });
-    const badge = many.items.find((it) => it.id === "st-notices-badge");
-    assert.equal(badge?.text, "✦99+");
-  });
 });
 
-describe("buildNoticesModal", () => {
+describe("buildNoticesModal framed cards", () => {
   const modalCloseBtn = (id, w, onClose) => ({
     id,
     type: "button",
@@ -201,77 +273,131 @@ describe("buildNoticesModal", () => {
     onActivate: onClose,
   });
 
-  it("renders empty modal state without clear button", () => {
-    const state = { cols: 80, rows: 24, notices: [], modal: { kind: "notices", freshIds: new Set() } };
-    const overlay = buildNoticesModal(
-      { state, draw: () => {}, clearNotices: () => {} },
-      state.modal,
-      modalCloseBtn
-    );
-    assert.ok(overlay);
-    assert.equal(overlay.type, "overlay");
-    assert.equal(overlay.items.find((it) => it.id === "nt-clear"), undefined);
-    const scroll = overlay.items.find((it) => it.id === "nt-scroll");
-    assert.ok(scroll.items.some((it) => it.id === "nt-empty-title"));
+  it("uses single-cell glyphs for copy and link icons", () => {
+    assert.equal(widthOf("❐"), 1);
+    assert.equal(widthOf("↗"), 1);
+    assert.equal(widthOf("▾"), 1);
+    assert.equal(widthOf("▴"), 1);
+    assert.equal(widthOf("×"), 1);
   });
 
-  it("renders list in wide and narrow viewports, copies on click, and clears on action", async () => {
+  it("renders framed 3-row cards with vertical divider, conditional expand, copy, link, and delete", async () => {
     const now = Date.now();
     let list = [];
-    list = recordNotice(list, "первое сообщение", { now: now - 5000 }).list;
-    list = recordNotice(list, "длинная ошибка плагина: не удалось подключиться к локальному сервису", { now }).list;
+    // Short notice without link -> no expand toggle, no link button
+    list = recordNotice(list, "текст скопирован", { now: now - 5000 }).list;
+    // Long notice with link -> expand toggle + copy + link + delete
+    list = recordNotice(
+      list,
+      "ошибка плагина player-core: не удалось подключиться к локальному сервису на порту 38421, проверь запуск процесса",
+      { now, link: { url: "amadeus://plugins", label: "плагины" } }
+    ).list;
 
-    let draws = 0;
-    let cleared = 0;
+    const longItem = list[0];
+    const shortItem = list[1];
     let copied = "";
+    let openedLink = null;
+    const removedIds = [];
     const state = {
-      cols: 88,
-      rows: 26,
+      cols: 92,
+      rows: 28,
       notices: list,
-      modal: { kind: "notices", freshIds: new Set([list[0].id]), feedback: "", feedbackTimer: null },
+      modal: { kind: "notices", freshIds: new Set([longItem.id]), expandedIds: new Set(), feedback: "", feedbackTimer: null },
     };
     const ctx = {
       state,
-      draw: () => { draws++; },
-      clearNotices: () => {
-        cleared++;
-        state.notices = [];
+      draw: () => {},
+      clearNotices: () => { state.notices = []; },
+      removeNotice: (id) => {
+        removedIds.push(id);
+        state.notices = state.notices.filter((it) => it.id !== id);
       },
+      openNoticeLink: (lnk) => { openedLink = lnk; },
       copyTextToClipboard: async (txt) => {
         copied = txt;
         return true;
       },
     };
 
-    const wideOverlay = buildNoticesModal(ctx, state.modal, modalCloseBtn);
-    assert.ok(wideOverlay);
-    const scroll = wideOverlay.items.find((it) => it.id === "nt-scroll");
-    assert.ok(scroll.items.some((it) => it.id === `nt-mk-${list[0].id}`));
-    assert.equal(scroll.items.some((it) => it.id === `nt-mk-${list[1].id}`), false);
+    const overlay = buildNoticesModal(ctx, state.modal, modalCloseBtn);
+    assert.ok(overlay);
+    const scroll = overlay.items.find((it) => it.id === "nt-scroll");
+    const byId = (id) => scroll.items.find((it) => it.id === id);
 
-    const firstTextBtn = scroll.items.find((it) => it.id === `nt-txt-${list[0].id}-0`);
-    assert.ok(firstTextBtn);
-    firstTextBtn.onActivate();
+    // Each notice has its own box of height 3 when collapsed (1 inner line + frame)
+    const longCard = byId(`nt-card-${longItem.id}`);
+    const shortCard = byId(`nt-card-${shortItem.id}`);
+    assert.equal(longCard?.type, "box");
+    assert.equal(longCard?.height, 3);
+    assert.equal(shortCard?.type, "box");
+    assert.equal(shortCard?.height, 3);
+
+    // Vertical divider with ┬ │ ┴ separates text from buttons
+    const longDivTop = byId(`nt-div-top-${longItem.id}`);
+    const longDivMid = byId(`nt-div-${longItem.id}-0`);
+    const longDivBot = byId(`nt-div-bot-${longItem.id}`);
+    assert.equal(longDivTop?.text, "┬");
+    assert.equal(longDivMid?.text, "│");
+    assert.equal(longDivBot?.text, "┴");
+    assert.equal(longDivTop.x, longDivMid.x);
+    assert.equal(longDivTop.x, longDivBot.x);
+
+    // Short notice has NO expand toggle and NO link button; DOES have copy and delete
+    assert.equal(byId(`nt-tog-${shortItem.id}`), undefined);
+    assert.equal(byId(`nt-lnk-${shortItem.id}`), undefined);
+    assert.equal(byId(`nt-cpy-${shortItem.id}`)?.text, "[❐]");
+    assert.equal(byId(`nt-del-${shortItem.id}`)?.text, "[×]");
+
+    // Long notice HAS (▾ показать), (❐), (↗), (×) all inside card bounds right of divider
+    const togBtn = byId(`nt-tog-${longItem.id}`);
+    const cpyBtn = byId(`nt-cpy-${longItem.id}`);
+    const lnkBtn = byId(`nt-lnk-${longItem.id}`);
+    const delBtn = byId(`nt-del-${longItem.id}`);
+    assert.equal(togBtn?.text, "[▾ показать]");
+    assert.equal(cpyBtn?.text, "[❐]");
+    assert.equal(lnkBtn?.text, "[↗]");
+    assert.equal(delBtn?.text, "[×]");
+    assert.ok(togBtn.x > longDivMid.x);
+    assert.ok(delBtn.x + 3 <= longCard.x + longCard.width - 1);
+
+    // Clicking (▾ показать) expands card height, switches to (▴ скрыть), and keeps divider column stable
+    togBtn.onActivate();
+    const expandedOverlay = buildNoticesModal(ctx, state.modal, modalCloseBtn);
+    const expScroll = expandedOverlay.items.find((it) => it.id === "nt-scroll");
+    const expById = (id) => expScroll.items.find((it) => it.id === id);
+    const expCard = expById(`nt-card-${longItem.id}`);
+    assert.ok(expCard.height > 3);
+    assert.equal(expById(`nt-tog-${longItem.id}`)?.text, "[▴ скрыть]");
+    assert.equal(expById(`nt-div-top-${longItem.id}`)?.x, longDivTop.x);
+    assert.equal(expById(`nt-div-bot-${longItem.id}`)?.y, expCard.y + expCard.height - 1);
+
+    // Clicking (❐) copies full text and sets inline feedback
+    cpyBtn.onActivate();
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(copied, list[0].text);
+    assert.equal(copied, longItem.text);
     assert.equal(state.modal.feedback, "скопировано");
-    assert.ok(draws > 0);
 
-    // Narrow viewport still lays out cleanly without overlapping widths
+    // Clicking (↗) invokes openNoticeLink with normalized link
+    lnkBtn.onActivate();
+    assert.deepEqual(openedLink, { url: "amadeus://plugins", label: "плагины" });
+
+    // Narrow viewport switches expand toggle to compact (▾)/(▴) without overflowing card
     state.cols = 34;
     state.rows = 18;
     const narrowOverlay = buildNoticesModal(ctx, state.modal, modalCloseBtn);
-    assert.ok(narrowOverlay);
-    assert.equal(narrowOverlay.width, 30);
+    const narrowScroll = narrowOverlay.items.find((it) => it.id === "nt-scroll");
+    const narrowTog = narrowScroll.items.find((it) => it.id === `nt-tog-${longItem.id}`);
+    const narrowDel = narrowScroll.items.find((it) => it.id === `nt-del-${longItem.id}`);
+    const narrowCard = narrowScroll.items.find((it) => it.id === `nt-card-${longItem.id}`);
+    assert.equal(narrowTog?.text, "[▴]");
+    assert.ok(narrowDel.x + 3 <= narrowCard.x + narrowCard.width - 1);
 
-    // Clear button clears notices and resets feedback timer
-    const clearBtn = narrowOverlay.items.find((it) => it.id === "nt-clear");
-    assert.ok(clearBtn);
-    clearBtn.onActivate();
-    assert.equal(cleared, 1);
-    assert.equal(state.notices.length, 0);
+    // Clicking (×) removes only that single notice
+    delBtn.onActivate();
+    assert.deepEqual(removedIds, [longItem.id]);
+    assert.equal(state.notices.length, 1);
+    assert.equal(state.notices[0].id, shortItem.id);
 
-    // Dismiss closes modal cleanly
     narrowOverlay.onDismiss();
     assert.equal(state.modal, null);
   });

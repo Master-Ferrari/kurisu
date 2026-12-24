@@ -4,9 +4,195 @@ import { connectionTokens } from './workspace.js';
 
 export const NOTICES_STORAGE_KEY = 'amadeus.notices.v1';
 export const MAX_NOTICES = 200;
+export const DEFAULT_NOTICE_MS = 3600;
 
 function normalizeNoticeText(raw) {
   return String(raw ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+}
+
+function decodeURIComponentSafe(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function normalizeNoticeLink(raw, fallbackLabel = '') {
+  if (!raw) return null;
+  let urlRaw = '';
+  let labelRaw = fallbackLabel;
+  if (typeof raw === 'string') {
+    urlRaw = raw;
+  } else if (typeof raw === 'object') {
+    urlRaw = raw.url ?? raw.href ?? raw.link ?? '';
+    if (raw.label !== undefined || raw.title !== undefined) {
+      labelRaw = raw.label ?? raw.title ?? '';
+    }
+  } else {
+    return null;
+  }
+
+  const trimmed = String(urlRaw || '').trim();
+  if (!trimmed || trimmed.length > 2048 || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+
+  let url = '';
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      url = parsed.href;
+    } catch {
+      return null;
+    }
+  } else if (/^amadeus:\/\//i.test(trimmed)) {
+    const rest = trimmed.slice('amadeus://'.length);
+    if (!rest || /\s/.test(rest)) return null;
+    const host = rest.split(/[/?#]/)[0];
+    if (!host || !/^[a-z0-9][a-z0-9._-]*$/i.test(host)) return null;
+    url = 'amadeus://' + rest;
+  } else {
+    return null;
+  }
+
+  const label = String(labelRaw || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return label ? { url, label } : { url };
+}
+
+export function parseNoticeLink(raw) {
+  const norm = normalizeNoticeLink(raw);
+  if (!norm) return null;
+  if (/^https?:\/\//i.test(norm.url)) {
+    return { kind: 'web', url: norm.url, label: norm.label || '' };
+  }
+  const rest = norm.url.slice('amadeus://'.length);
+  const pathPart = rest.split(/[?#]/)[0].replace(/\/+$/, '');
+  const rawParts = pathPart.split('/').filter(Boolean);
+  const route = String(rawParts[0] || '').toLowerCase();
+  const decodedParts = rawParts.map(decodeURIComponentSafe);
+  const param = decodedParts[1] || '';
+  const subpath = decodedParts.slice(1).join('/');
+  const tail = decodedParts.slice(2).join('/');
+  return {
+    kind: 'amadeus',
+    url: norm.url,
+    label: norm.label || '',
+    route,
+    param,
+    subpath,
+    tail,
+    parts: decodedParts,
+  };
+}
+
+export async function dispatchNoticeLink(link, handlers = {}) {
+  const parsed = parseNoticeLink(link);
+  if (!parsed) return false;
+  if (parsed.kind === 'web') {
+    handlers.openWebLink?.(parsed.url);
+    return true;
+  }
+  handlers.closeNoticesModal?.();
+  switch (parsed.route) {
+    case 'chat':
+    case 'legacy':
+    case 'self':
+      await handlers.openChatRef?.(parsed.url, parsed.label);
+      return true;
+    case 'plugins':
+      if (parsed.param) handlers.openPluginSettings?.(parsed.param);
+      else await handlers.openPluginsView?.();
+      return true;
+    case 'plugin':
+      if (parsed.param) {
+        if (parsed.tail === 'settings') handlers.openSettingsModal?.(`plugin:${parsed.param}`);
+        else handlers.openPluginSettings?.(parsed.param);
+      } else {
+        await handlers.openPluginsView?.();
+      }
+      return true;
+    case 'settings':
+      handlers.openSettingsModal?.(parsed.subpath || 'appearance');
+      return true;
+    case 'clients':
+      handlers.openClientsModal?.();
+      return true;
+    case 'mcp':
+      handlers.openMcpModal?.();
+      return true;
+    case 'limits':
+      await handlers.openLimitsModal?.();
+      return true;
+    case 'help':
+      handlers.openHelpModal?.();
+      return true;
+    case 'prompts':
+      handlers.openPromptTemplatesModal?.();
+      return true;
+    case 'storage':
+      handlers.openStorageView?.(parsed.subpath || null);
+      return true;
+    case 'artifacts':
+      handlers.openArtifactsView?.(parsed.param === 'files' || parsed.param === 'media' ? parsed.param : null);
+      return true;
+    case 'console':
+      handlers.openConsoleView?.();
+      return true;
+    case 'snapshots':
+      await handlers.openSnapshotsView?.();
+      return true;
+    case 'pages':
+    case 'web-artifacts':
+      handlers.openWebArtifacts?.();
+      return true;
+    case 'viewer':
+      handlers.openViewerView?.();
+      return true;
+    case 'audio':
+      handlers.openAudioModal?.();
+      return true;
+    case 'radio':
+      handlers.openRadioTrackModal?.();
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function parseShowNoticeArgs(msg, msOrOpts = DEFAULT_NOTICE_MS, maybeOpts = null) {
+  let rawText = msg;
+  let opts = null;
+  let ms = DEFAULT_NOTICE_MS;
+
+  if (msg && typeof msg === 'object') {
+    rawText = msg.text ?? msg.message ?? '';
+    opts = msg;
+  }
+  if (typeof msOrOpts === 'number' && Number.isFinite(msOrOpts) && msOrOpts > 0) {
+    ms = msOrOpts;
+  } else if (msOrOpts && typeof msOrOpts === 'object') {
+    opts = opts ? { ...opts, ...msOrOpts } : msOrOpts;
+  }
+  if (maybeOpts && typeof maybeOpts === 'object') {
+    opts = opts ? { ...opts, ...maybeOpts } : maybeOpts;
+  }
+  if (opts && typeof opts.ms === 'number' && Number.isFinite(opts.ms) && opts.ms > 0) {
+    ms = opts.ms;
+  }
+
+  const linkSource = opts
+    ? opts.link !== undefined
+      ? opts.link
+      : opts.url !== undefined || opts.href !== undefined
+        ? { url: opts.url ?? opts.href, label: opts.label }
+        : null
+    : null;
+  const link = normalizeNoticeLink(linkSource, opts?.label || '');
+  return {
+    text: String(rawText ?? ''),
+    ms,
+    link,
+  };
 }
 
 export function loadNoticeHistory(storage = globalThis?.localStorage) {
@@ -30,11 +216,13 @@ export function loadNoticeHistory(storage = globalThis?.localStorage) {
         id = fallbackId++;
       }
       usedIds.add(id);
+      const link = normalizeNoticeLink(item.link);
       out.push({
         id,
         text,
         ts: Number.isFinite(ts) && ts > 0 ? ts : 0,
         unread: Boolean(item.unread),
+        ...(link ? { link } : {}),
       });
       if (out.length >= MAX_NOTICES) break;
     }
@@ -55,7 +243,7 @@ export function saveNoticeHistory(list, storage = globalThis?.localStorage) {
   }
 }
 
-export function recordNotice(list, msg, { now = Date.now(), max = MAX_NOTICES, markRead = false } = {}) {
+export function recordNotice(list, msg, { now = Date.now(), max = MAX_NOTICES, markRead = false, link = null } = {}) {
   const prev = Array.isArray(list) ? list : [];
   const text = normalizeNoticeText(msg);
   if (!text) return { list: prev, entry: null };
@@ -64,14 +252,22 @@ export function recordNotice(list, msg, { now = Date.now(), max = MAX_NOTICES, m
     const id = Number(item?.id || 0);
     if (id > maxId) maxId = id;
   }
+  const normLink = normalizeNoticeLink(link);
   const entry = {
     id: maxId + 1,
     text,
     ts: Number.isFinite(Number(now)) && Number(now) > 0 ? Number(now) : Date.now(),
     unread: !markRead,
+    ...(normLink ? { link: normLink } : {}),
   };
   const limit = Math.max(1, Number(max) || MAX_NOTICES);
   return { list: [entry, ...prev].slice(0, limit), entry };
+}
+
+export function removeNoticeById(list, id) {
+  const prev = Array.isArray(list) ? list : [];
+  const next = prev.filter((item) => item && item.id !== id);
+  return { list: next, removed: next.length !== prev.length };
 }
 
 export function countUnreadNotices(list) {
@@ -226,14 +422,16 @@ export function buildFooterStatusItems({
 }
 
 export function buildNoticesModal(ctx, m, modalCloseBtn) {
-  const { state, draw, clearNotices, copyTextToClipboard } = ctx;
+  const { state, draw, clearNotices, removeNotice, openNoticeLink, copyTextToClipboard } = ctx;
   if (!m || m.kind !== 'notices') return null;
 
   const list = Array.isArray(state.notices) ? state.notices : [];
   const freshIds = m.freshIds instanceof Set ? m.freshIds : new Set();
+  if (!(m.expandedIds instanceof Set)) m.expandedIds = new Set();
+  const expandedIds = m.expandedIds;
 
-  const w = Math.max(28, Math.min(state.cols - 4, 84));
-  const h = Math.max(12, Math.min(state.rows - 4, 30));
+  const w = Math.max(30, Math.min(state.cols - 4, 90));
+  const h = Math.max(12, Math.min(state.rows - 4, 32));
   const x = Math.floor((state.cols - w) / 2);
   const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -308,6 +506,7 @@ export function buildNoticesModal(ctx, m, modalCloseBtn) {
         }
         m.feedback = '';
         m.freshIds = new Set();
+        m.expandedIds = new Set();
         clearNotices?.();
       },
     });
@@ -336,175 +535,213 @@ export function buildNoticesModal(ctx, m, modalCloseBtn) {
         color: PALETTE.dim,
       });
     } else {
-      const countTxt = `всего: ${list.length}`;
-      const hintTxt = ' · клик копирует';
-      if (textWidth(countTxt) + textWidth(hintTxt) <= leftAvail) {
-        items.push({
-          id: 'nt-summary',
-          type: 'rich',
-          x: 3,
-          y: 1,
-          width: leftAvail,
-          runs: [
-            { text: countTxt, color: PALETTE.muted },
-            { text: hintTxt, color: PALETTE.dim },
-          ],
-        });
-      } else {
-        items.push({
-          id: 'nt-summary',
-          type: 'text',
-          x: 3,
-          y: 1,
-          width: leftAvail,
-          text: fitText(countTxt, leftAvail, true),
-          color: PALETTE.muted,
-        });
-      }
+      items.push({
+        id: 'nt-summary',
+        type: 'text',
+        x: 3,
+        y: 1,
+        width: leftAvail,
+        text: fitText(`всего: ${list.length}`, leftAvail, true),
+        color: PALETTE.muted,
+      });
     }
   }
 
   const scrollY = 3;
   const scrollW = Math.max(10, w - 2);
   const scrollH = Math.max(3, h - 4);
-  const listInnerW = Math.max(10, scrollW - 4);
+  const cardX = 1;
+  const cardW = Math.max(20, scrollW - 3);
   const scrollItems = [];
-  let ry = 1;
+  let ry = 0;
 
   if (list.length === 0) {
+    const emptyW = Math.max(10, scrollW - 4);
+    ry = 1;
     scrollItems.push({
       id: 'nt-empty-title',
       type: 'text',
       x: 2,
       y: ry++,
-      width: listInnerW,
+      width: emptyW,
       text: 'уведомлений пока нет',
       color: PALETTE.muted,
     });
     ry++;
-    for (const [li, ln] of wrapWords('здесь собираются все уведомления из нижней строки статуса', listInnerW).entries()) {
+    for (const [li, ln] of wrapWords('здесь собираются все уведомления из нижней строки статуса', emptyW).entries()) {
       scrollItems.push({
         id: `nt-empty-hint-${li}`,
         type: 'text',
         x: 2,
         y: ry++,
-        width: listInnerW,
+        width: emptyW,
         text: ln,
         color: PALETTE.dim,
       });
     }
   } else {
-    const wide = listInnerW >= 36;
     const now = Date.now();
+    const FULL_SHOW_TXT = '[▾ показать]';
+    const FULL_HIDE_TXT = '[▴ скрыть]';
+    const FULL_TOGGLE_SLOT_W = Math.max(textWidth(FULL_SHOW_TXT), textWidth(FULL_HIDE_TXT));
 
     list.forEach((entry) => {
       const isFresh = freshIds.has(entry.id);
+      const isExpanded = expandedIds.has(entry.id);
       const timeStr = formatNoticeTime(entry.ts, now);
-      const timeW = textWidth(timeStr);
-      const groupKey = `nt-item-${entry.id}`;
-      const textColor = isFresh ? PALETTE.foreground : PALETTE.muted;
+      const link = normalizeNoticeLink(entry.link);
+      const hasLink = Boolean(link);
       const rawLines = normalizeNoticeText(entry.text).split('\n');
-      const onActivate = () => { void copyNotice(entry.text); };
+      const singleLine = rawLines.map((ln) => ln.trim()).filter(Boolean).join(' ');
 
-      if (wide) {
-        const prefixW = 2 + timeW + 2;
-        const textX = 2 + prefixW;
-        const textW = Math.max(10, listInnerW - prefixW);
-        const wrapped = [];
-        for (const ln of rawLines) {
-          wrapped.push(...wrapWords(ln || ' ', textW));
-        }
-        if (!wrapped.length) wrapped.push('');
+      const fixedBtnsW = 3 + (hasLink ? 3 : 0) + 3; // (❐) + optional (↗) + (×)
+      const textWNoToggle = Math.max(4, cardW - fixedBtnsW - 7);
+      const needsExpand = rawLines.length > 1 || textWidth(singleLine) > textWNoToggle;
 
-        if (isFresh) {
-          scrollItems.push({
-            id: `nt-mk-${entry.id}`,
-            type: 'text',
-            x: 2,
-            y: ry,
-            width: 2,
-            text: '✦ ',
-            color: PALETTE.amber,
-          });
-        }
-        scrollItems.push({
-          id: `nt-tm-${entry.id}`,
-          type: 'text',
-          x: 4,
-          y: ry,
-          width: timeW,
-          text: timeStr,
-          color: PALETTE.dim,
-        });
-
-        wrapped.forEach((wl, wi) => {
-          scrollItems.push({
-            id: `nt-txt-${entry.id}-${wi}`,
-            type: 'button',
-            x: textX,
-            y: ry + wi,
-            width: textW,
-            fullHitWidth: true,
-            ellipsis: false,
-            marquee: false,
-            buttonGroup: groupKey,
-            text: wl,
-            color: textColor,
-            hoverColor: PALETTE.amber,
-            label: `скопировать уведомление: ${entry.text}`,
-            onActivate,
-          });
-        });
-        ry += wrapped.length + 1;
-      } else {
-        if (isFresh) {
-          scrollItems.push({
-            id: `nt-mk-${entry.id}`,
-            type: 'text',
-            x: 2,
-            y: ry,
-            width: 2,
-            text: '✦ ',
-            color: PALETTE.amber,
-          });
-        }
-        scrollItems.push({
-          id: `nt-tm-${entry.id}`,
-          type: 'text',
-          x: isFresh ? 4 : 2,
-          y: ry,
-          width: Math.min(timeW, listInnerW),
-          text: timeStr,
-          color: PALETTE.dim,
-        });
-        ry++;
-
-        const wrapped = [];
-        for (const ln of rawLines) {
-          wrapped.push(...wrapWords(ln || ' ', listInnerW));
-        }
-        if (!wrapped.length) wrapped.push('');
-
-        wrapped.forEach((wl, wi) => {
-          scrollItems.push({
-            id: `nt-txt-${entry.id}-${wi}`,
-            type: 'button',
-            x: 2,
-            y: ry + wi,
-            width: listInnerW,
-            fullHitWidth: true,
-            ellipsis: false,
-            marquee: false,
-            buttonGroup: groupKey,
-            text: wl,
-            color: textColor,
-            hoverColor: PALETTE.amber,
-            label: `скопировать уведомление: ${entry.text}`,
-            onActivate,
-          });
-        });
-        ry += wrapped.length + 1;
+      let toggleSlotW = 0;
+      let toggleGap = 0;
+      let toggleText = '';
+      if (needsExpand) {
+        const useFullToggle = cardW - (FULL_TOGGLE_SLOT_W + 1 + fixedBtnsW) - 7 >= 14;
+        toggleSlotW = useFullToggle ? FULL_TOGGLE_SLOT_W : 3;
+        toggleGap = useFullToggle ? 1 : 0;
+        toggleText = useFullToggle
+          ? (isExpanded ? FULL_HIDE_TXT : FULL_SHOW_TXT)
+          : (isExpanded ? '[▴]' : '[▾]');
       }
+
+      const btnsW = toggleSlotW + toggleGap + fixedBtnsW;
+      const textW = Math.max(4, cardW - btnsW - 7);
+      const divX = cardX + 2 + textW + 1;
+      const btnsStartX = divX + 2;
+
+      const textColor = isFresh ? PALETTE.foreground : PALETTE.muted;
+      const bodyLines = [];
+      if (isExpanded && needsExpand) {
+        for (const ln of rawLines) {
+          for (const wl of wrapWords(ln || ' ', textW)) {
+            bodyLines.push({ text: wl, color: textColor });
+          }
+        }
+        if (link && !entry.text.includes(link.url)) {
+          for (const wl of wrapWords(`↗ ${link.url}`, textW)) {
+            bodyLines.push({ text: wl, color: PALETTE.dim });
+          }
+        }
+      } else {
+        bodyLines.push({ text: fitText(singleLine, textW, true), color: textColor });
+      }
+      if (!bodyLines.length) bodyLines.push({ text: '', color: textColor });
+
+      const bodyRows = bodyLines.length;
+      const cardH = bodyRows + 2;
+      const borderColor = isFresh ? PALETTE.muted : PALETTE.line;
+      const rawTitle = isFresh ? `✦ ${timeStr}` : timeStr;
+      const maxTitleW = divX - (cardX + 4) - 1;
+      const cardTitle = maxTitleW >= 5 ? fitText(rawTitle, maxTitleW, true) : '';
+
+      scrollItems.push({
+        id: `nt-card-${entry.id}`,
+        type: 'box',
+        x: cardX,
+        y: ry,
+        width: cardW,
+        height: cardH,
+        ...(cardTitle ? { title: cardTitle, titleColor: isFresh ? PALETTE.amber : PALETTE.dim } : {}),
+        color: borderColor,
+      });
+
+      // Vertical divider between text and button block with crisp ┬ │ ┴ junctions.
+      scrollItems.push(
+        { id: `nt-div-top-${entry.id}`, type: 'text', x: divX, y: ry, width: 1, text: '┬', color: borderColor },
+        { id: `nt-div-bot-${entry.id}`, type: 'text', x: divX, y: ry + cardH - 1, width: 1, text: '┴', color: borderColor }
+      );
+      for (let dr = 0; dr < bodyRows; dr++) {
+        scrollItems.push({
+          id: `nt-div-${entry.id}-${dr}`,
+          type: 'text',
+          x: divX,
+          y: ry + 1 + dr,
+          width: 1,
+          text: '│',
+          color: borderColor,
+        });
+      }
+
+      bodyLines.forEach((bl, dr) => {
+        scrollItems.push({
+          id: `nt-txt-${entry.id}-${dr}`,
+          type: 'text',
+          x: cardX + 2,
+          y: ry + 1 + dr,
+          width: textW,
+          ellipsis: false,
+          marquee: false,
+          text: bl.text,
+          color: bl.color,
+        });
+      });
+
+      let bx = btnsStartX;
+      if (needsExpand) {
+        const tw = textWidth(toggleText);
+        const toggleX = bx + Math.max(0, toggleSlotW - tw);
+        scrollItems.push({
+          id: `nt-tog-${entry.id}`,
+          type: 'button',
+          x: toggleX,
+          y: ry + 1,
+          text: toggleText,
+          label: isExpanded ? 'скрыть уведомление' : 'показать уведомление полностью',
+          onActivate: () => {
+            if (expandedIds.has(entry.id)) expandedIds.delete(entry.id);
+            else expandedIds.add(entry.id);
+            draw();
+          },
+        });
+        bx += toggleSlotW + toggleGap;
+      }
+
+      scrollItems.push({
+        id: `nt-cpy-${entry.id}`,
+        type: 'button',
+        x: bx,
+        y: ry + 1,
+        text: '[❐]',
+        label: 'скопировать уведомление',
+        onActivate: () => { void copyNotice(entry.text); },
+      });
+      bx += 3;
+
+      if (hasLink) {
+        scrollItems.push({
+          id: `nt-lnk-${entry.id}`,
+          type: 'button',
+          x: bx,
+          y: ry + 1,
+          text: '[↗]',
+          label: link.label ? `перейти: ${link.label}` : `перейти: ${link.url}`,
+          onActivate: () => { void openNoticeLink?.(link); },
+        });
+        bx += 3;
+      }
+
+      scrollItems.push({
+        id: `nt-del-${entry.id}`,
+        type: 'button',
+        x: bx,
+        y: ry + 1,
+        text: '[×]',
+        intent: 'danger',
+        label: 'удалить уведомление',
+        onActivate: () => {
+          expandedIds.delete(entry.id);
+          freshIds.delete(entry.id);
+          removeNotice?.(entry.id);
+        },
+      });
+
+      ry += cardH;
     });
   }
 
@@ -516,7 +753,7 @@ export function buildNoticesModal(ctx, m, modalCloseBtn) {
     width: scrollW,
     height: scrollH,
     label: 'список уведомлений',
-    contentRows: Math.max(scrollH, ry),
+    contentRows: Math.max(scrollH, ry + 1),
     items: scrollItems,
   });
 
