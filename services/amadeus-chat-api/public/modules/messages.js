@@ -36,7 +36,7 @@ function filesStateSig(files) {
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     if (i) out += '|';
-    out += `${f?.missing ? 1 : 0}:${f?.kind || ''}:${f?.url || ''}:${f?.name || ''}:${f?.size || 0}`;
+    out += `${f?.missing ? 1 : 0}:${f?.kind || ''}:${f?.url || ''}:${f?.previewUrl || ''}:${f?.thumbUrl ? 1 : 0}:${f?.name || ''}:${f?.size || 0}`;
   }
   return out;
 }
@@ -303,6 +303,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     openMarkdownArtifactModal,
     openCloudFileByPath,
     downloadMediaFile,
+    openMediaViewer,
     copyCode,
     copyMessageRefLink,
     openAskQuestionModal,
@@ -716,7 +717,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
   };
   const selfChatForCache = isSelfChatActive();
   const deviceOnlineSig = getNative() ? 'N' : state.me?.devices?.some(d => d.online || d.mcpOnline) ? '1' : '0';
-  const cacheEnvPrefix = `${trackW}|${selfChatForCache ? 1 : 0}|${myNick}|${state.snapshotMode ? 1 : 0}|${state.me?.owner || ''}|${capsForCache.fork ? 1 : 0}${capsForCache.rewind ? 1 : 0}|${deviceOnlineSig}|${curWs?.mode || ''}|${state.pcMount?.localPath || ''}|${PALETTE.background}|${PALETTE.foreground}|${PALETTE.userAccent}|${PALETTE.muted}|${PALETTE.dim}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.green}|${PALETTE.amber}|${PALETTE.negative}|${new Date().toDateString()}|mbr${getMarkdownBlockRenderersVersion()}|wlo${getWebLinkOpenersVersion()}`;
+  const cacheEnvPrefix = `${trackW}|${selfChatForCache ? 1 : 0}|${myNick}|${state.snapshotMode ? 1 : 0}|${state.me?.owner || ''}|${capsForCache.fork ? 1 : 0}${capsForCache.rewind ? 1 : 0}|${deviceOnlineSig}|${curWs?.mode || ''}|${state.pcMount?.localPath || ''}|${PALETTE.background}|${PALETTE.cardBg}|${PALETTE.line}|${PALETTE.foreground}|${PALETTE.userAccent}|${PALETTE.muted}|${PALETTE.dim}|${PALETTE.codeInk}|${PALETTE.light}|${PALETTE.green}|${PALETTE.amber}|${PALETTE.negative}|${new Date().toDateString()}|mbr${getMarkdownBlockRenderersVersion()}|wlo${getWebLinkOpenersVersion()}`;
 
   let lastMsgNum = 0;
   for (let idx = 0; idx < list.length; idx++) {
@@ -1230,7 +1231,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
     const hasDynamicBlock = blocks.some((b) => b.kind === 'mermaid' || b.kind === 'math' || b.kind === 'carousel' || b.kind === 'image' || (b.kind === 'code' && hasMarkdownBlockRenderer(b.lang)));
     if (hasDynamicBlock) msgHasDynamicBlock = true;
-    if (displayRawText || !m.streaming) {
+    const hasBodyText = Boolean(displayRawText.trim());
+    if ((displayRawText || !m.streaming) && !(hasFiles && !hasBodyText && !m.streaming)) {
       const canCacheLayout =
         !m.streaming &&
         !isQueued &&
@@ -1435,6 +1437,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       showNotice,
       draw,
       downloadMediaFile,
+      openMediaViewer,
       openMarkdownArtifactModal,
       openMarkdownArtifactByPath,
       openConversationLink,
@@ -1444,7 +1447,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       openWebLinkExternal,
       openFileLink: (url, label) => openInlineOrCardLink(url, label, m),
     });
-    const hasLowerDivider = !alignRight && (hasSteps || tray.hasTray);
+    const hasLowerDivider = !alignRight && (hasSteps || (tray.hasTray && hasBodyText));
 
     // Separate checklist steps and/or the bottom links & files tray with a crossbar off the side rail (├─);
     // fold toggle moves into this crossbar whenever the lower section is present.
@@ -1527,10 +1530,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
         alignRight,
         rightRailX,
         railColor,
-        imagePreviews: tray.imagePreviews,
+        fileCards: tray.fileCards,
         chips: tray.chips,
-        state,
-        draw,
+        hasBodyText,
       });
       y = emitted.nextY;
       if (alignRight && emitted.maxRightW > rightBubbleMaxW) rightBubbleMaxW = emitted.maxRightW;

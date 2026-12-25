@@ -150,9 +150,10 @@ test('inline links always render in (parentheses) without underline and add (↗
   }
 });
 
-test('bottom tray places duplicated web links, file links and attached files under the steps crossbar in a single flow row', () => {
+test('bottom tray renders attached files as composer-style cards above duplicated links sharing a single flow row', () => {
   const openedExternal = [];
   const openedInBrowser = [];
+  const downloaded = [];
   const prevWindow = globalThis.window;
   globalThis.window = {
     runtime: { BrowserOpenURL: (u) => openedExternal.push(u) },
@@ -164,24 +165,37 @@ test('bottom tray places duplicated web links, file links and attached files und
       role: 'assistant',
       kind: 'chat',
       text: 'Ссылки: [Unscriptum](https://unscriptum.example), [Docs](https://docs.example), [notes.md](/repo/notes.md).',
-      files: [{ kind: 'file', name: 'archive.zip', size: 2048, url: '/app/api/media/a' }],
+      files: [{ kind: 'file', name: 'archive.zip', size: 2048, url: '/app/api/media/a', downloadUrl: '/app/api/media/a?download=1' }],
       timestamp: 1000,
     };
-    const ctx = makeMsgCtx([msg]);
+    const ctx = makeMsgCtx([msg], {
+      downloadMediaFile: (f) => downloaded.push(f.name),
+    });
 
     // Without browser plugin
     const plain = buildMessageItems(ctx, 100, 40);
     const divider = plain.items.find((it) => it.id === 'mst-dl-0');
     assert.ok(divider, 'crossbar rendered above bottom links/files even without steps');
+    const cardBox = plain.items.find((it) => it.id === 'mfa-box-0-0');
+    const cardThumb = plain.items.find((it) => it.id === 'mfa-thumb-0-0');
+    const cardName = plain.items.find((it) => it.id === 'mfa-name-0-0');
+    const cardMeta = plain.items.find((it) => it.id === 'mfa-meta-0-0');
+    const cardAct = plain.items.find((it) => it.id === 'mfa-act-0-0');
     const lk0 = plain.items.find((it) => it.id === 'mlk-0-0');
     const lk1 = plain.items.find((it) => it.id === 'mlk-0-1');
     const lk2 = plain.items.find((it) => it.id === 'mlk-0-2');
-    const f0 = plain.items.find((it) => it.id === 'mfd-0-0');
-    assert.ok(lk0 && lk1 && lk2 && f0);
-    assert.equal(lk0.y, divider.y + 1, 'no blank line after crossbar when there are no steps');
+    assert.ok(cardBox && cardThumb && cardName && cardMeta && cardAct && lk0 && lk1 && lk2);
+    assert.equal(cardBox.type, 'box');
+    assert.equal(cardBox.y, divider.y + 1, 'file card starts right below crossbar');
+    assert.equal(cardBox.height, 5);
+    assert.equal(cardName.text, 'archive.zip');
+    assert.equal(cardAct.text, '[↓ скачать]');
+    assert.equal(plain.items.find((it) => it.id === 'mfa-dl-0-0'), undefined, 'non-previewable file avoids duplicate top-right download button');
+    cardAct.onActivate();
+    assert.deepEqual(downloaded, ['archive.zip']);
+    assert.equal(lk0.y, cardBox.y + cardBox.height, 'links flow row starts directly beneath attachment card');
     assert.equal(lk1.y, lk0.y, 'second link shares row without forced newline');
     assert.equal(lk2.y, lk0.y, 'file link shares row without forced newline');
-    assert.equal(f0.y, lk0.y, 'attached file shares row without forced newline');
     assert.equal(lk0.text, '[↗ Unscriptum]');
     assert.equal(plain.items.find((it) => it.id === 'mlk-ext-0-0'), undefined);
 
@@ -192,20 +206,21 @@ test('bottom tray places duplicated web links, file links and attached files und
     });
     try {
       const withBrowser = buildMessageItems(ctx, 100, 40);
+      const bCardBox = withBrowser.items.find((it) => it.id === 'mfa-box-0-0');
       const bLk0 = withBrowser.items.find((it) => it.id === 'mlk-0-0');
       const bExt0 = withBrowser.items.find((it) => it.id === 'mlk-ext-0-0');
       const bLk1 = withBrowser.items.find((it) => it.id === 'mlk-0-1');
       const bExt1 = withBrowser.items.find((it) => it.id === 'mlk-ext-0-1');
       const bFileLink = withBrowser.items.find((it) => it.id === 'mlk-0-2');
       const bFileExt = withBrowser.items.find((it) => it.id === 'mlk-ext-0-2');
-      const bAttach = withBrowser.items.find((it) => it.id === 'mfd-0-0');
+      assert.ok(bCardBox);
       assert.equal(bLk0.text, '[Unscriptum]');
       assert.equal(bExt0.text, '[↗]');
       assert.equal(bExt0.x, bLk0.x + textWidth(bLk0.text));
+      assert.equal(bLk0.y, bCardBox.y + bCardBox.height);
       assert.equal(bLk1.y, bLk0.y);
       assert.equal(bExt1.y, bLk0.y);
       assert.equal(bFileLink.y, bLk0.y);
-      assert.equal(bAttach.y, bLk0.y);
       assert.equal(bFileExt, undefined, 'file link must not get (↗)');
 
       bLk0.onActivate();
@@ -224,6 +239,122 @@ test('bottom tray places duplicated web links, file links and attached files und
   } finally {
     globalThis.window = prevWindow;
   }
+});
+
+test('message bubbles render composer-style attachment cards for image, video, text, binary and missing files with wrapping and right alignment', () => {
+  const viewed = [];
+  const downloaded = [];
+  const files = [
+    { kind: 'image', name: 'screenshot-2026-12-25.png', mime: 'image/png', size: 245760, url: '/app/api/media/img1', downloadUrl: '/app/api/media/img1?download=1' },
+    { kind: 'video', name: 'demo.mp4', mime: 'video/mp4', size: 4200000, url: '/app/api/media/vid1', downloadUrl: '/app/api/media/vid1?download=1', thumbUrl: 'data:image/jpeg;base64,AAA' },
+    { kind: 'video', name: 'clip.webm', mime: 'video/webm', size: 1200000, url: '/app/api/media/vid2', downloadUrl: '/app/api/media/vid2?download=1' },
+    { kind: 'file', name: 'report.md', mime: 'text/markdown', size: 1536, url: '/app/api/media/md1', downloadUrl: '/app/api/media/md1?download=1' },
+    { kind: 'file', name: 'deleted-photo.png', mime: 'image/png', size: 0, missing: true },
+  ];
+
+  // 1. Right-aligned user bubble with text + 5 cards (bodyW=64 fits 2 cards per row: 26 + 1 + 26 = 53 <= 64)
+  const userMsg = {
+    entryId: 'u-att-1',
+    num: 1,
+    role: 'user',
+    kind: 'chat',
+    text: 'держи файлы',
+    files,
+    timestamp: 1000,
+  };
+  const ctx = makeMsgCtx([userMsg], {
+    openMediaViewer: (file) => viewed.push(file),
+    downloadMediaFile: (file) => downloaded.push(file.name),
+  });
+  const built = buildMessageItems(ctx, 80, 50);
+  const byId = new Map(built.items.map((it) => [it.id, it]));
+
+  // No legacy 10-row image preview block
+  assert.equal(byId.get('mfi-0-0'), undefined);
+
+  const box0 = byId.get('mfa-box-0-0');
+  const box1 = byId.get('mfa-box-0-1');
+  const box2 = byId.get('mfa-box-0-2');
+  const box3 = byId.get('mfa-box-0-3');
+  const box4 = byId.get('mfa-box-0-4');
+  assert.ok(box0 && box1 && box2 && box3 && box4);
+  assert.equal(box0.width, 26);
+  assert.equal(box0.height, 5);
+  // 2 cards per row on bodyW=64
+  assert.equal(box1.y, box0.y);
+  assert.equal(box1.x, box0.x + 27);
+  assert.equal(box2.y, box0.y + 5);
+  assert.equal(box3.y, box2.y);
+  assert.equal(box4.y, box2.y + 5);
+  // Right-aligned rows flush against right rail (rightRailX = 78 -> right edge = 77)
+  assert.equal(box1.x + box1.width, 77);
+  assert.equal(box4.x + box4.width, 77);
+
+  // Image card: cover image thumb + middle-truncated name + (открыть) + top-right (↓)
+  const imgThumb = byId.get('mfa-thumb-0-0');
+  assert.equal(imgThumb.type, 'image');
+  assert.equal(imgThumb.fit, 'cover');
+  assert.equal(imgThumb.src, '/app/api/media/img1');
+  assert.equal(byId.get('mfa-name-0-0').text, 'scre…2-25.png');
+  assert.equal(byId.get('mfa-act-0-0').text, '[открыть]');
+  const imgDl = byId.get('mfa-dl-0-0');
+  assert.equal(imgDl.text, '[↓]');
+  assert.equal(imgDl.y, box0.y);
+  byId.get('mfa-act-0-0').onActivate();
+  assert.equal(viewed.at(-1)?.kind, 'image');
+  assert.equal(viewed.at(-1)?.url, '/app/api/media/img1');
+  imgDl.onActivate();
+  assert.equal(downloaded.at(-1), 'screenshot-2026-12-25.png');
+
+  // Video card with thumbUrl uses image poster; video without thumbUrl falls back to <video>
+  const vidPoster = byId.get('mfa-thumb-0-1');
+  assert.equal(vidPoster.type, 'image');
+  assert.equal(vidPoster.src, 'data:image/jpeg;base64,AAA');
+  vidPoster.onActivate();
+  assert.equal(viewed.at(-1)?.kind, 'video');
+  assert.equal(viewed.at(-1)?.url, '/app/api/media/vid1');
+
+  const vidLive = byId.get('mfa-thumb-0-2');
+  assert.equal(vidLive.type, 'video');
+  assert.equal(vidLive.src, '/app/api/media/vid2');
+
+  // Text-previewable file card gets SVG miniature + (открыть) + top-right (↓)
+  const mdThumb = byId.get('mfa-thumb-0-3');
+  assert.equal(mdThumb.type, 'image');
+  assert.ok(mdThumb.src.startsWith('data:image/svg+xml;charset=utf-8,'));
+  assert.equal(byId.get('mfa-act-0-3').text, '[открыть]');
+  assert.equal(byId.get('mfa-dl-0-3').text, '[↓]');
+  byId.get('mfa-act-0-3').onActivate();
+  assert.equal(viewed.at(-1)?.viewerKind, 'text');
+
+  // Missing file card uses negative border/status, no action/download buttons
+  assert.equal(box4.color, PALETTE.negative);
+  assert.equal(byId.get('mfa-meta-0-4').text, 'не найден');
+  assert.equal(byId.get('mfa-sub-0-4').text, 'недоступен');
+  assert.equal(byId.get('mfa-act-0-4'), undefined);
+  assert.equal(byId.get('mfa-dl-0-4'), undefined);
+  assert.equal(byId.get('mfa-thumb-0-4').onActivate, undefined);
+
+  // 2. File-only user bubble (empty text) skips blank body row and places card flush under header
+  const fileOnlyMsg = {
+    entryId: 'u-att-2',
+    num: 2,
+    role: 'user',
+    kind: 'chat',
+    text: '',
+    files: [files[0]],
+    timestamp: 2000,
+  };
+  const builtOnly = buildMessageItems(makeMsgCtx([fileOnlyMsg]), 80, 30);
+  const onlyHdr = builtOnly.items.find((it) => it.id === 'mh-0');
+  const onlyBox = builtOnly.items.find((it) => it.id === 'mfa-box-0-0');
+  assert.equal(onlyBox.y, onlyHdr.y + 1, 'file-only bubble places attachment card directly beneath header');
+
+  // 3. Narrow mobile viewport (innerW=24) keeps card strictly inside bubble bodyW without overflow
+  const builtNarrow = buildMessageItems(makeMsgCtx([fileOnlyMsg]), 24, 30);
+  const narrowBox = builtNarrow.items.find((it) => it.id === 'mfa-box-0-0');
+  assert.ok(narrowBox.width <= 20 && narrowBox.width >= 12);
+  assert.ok(narrowBox.x >= 1);
 });
 
 test('bottom tray is separated from steps by a blank line when steps exist', () => {

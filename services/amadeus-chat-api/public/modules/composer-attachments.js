@@ -1,6 +1,8 @@
 import { fitText, glyphs, textWidth, widthOf } from '../framemono/grid.js';
 
 export const COMPOSER_ATTACH_ROWS = 6;
+export const ATTACH_CARD_HEIGHT = COMPOSER_ATTACH_ROWS - 1;
+export const ATTACH_CARD_GAP = 1;
 
 function takePrefixGlyphs(gs, maxW) {
   let out = '';
@@ -175,8 +177,19 @@ export async function extractTextSnippet(file, { maxBytes = 1536, maxLines = 6, 
   }
 }
 
+const videoThumbCache = new Map();
+
+export function getCachedVideoThumbnail(videoUrl) {
+  const key = String(videoUrl || '').trim();
+  return key ? videoThumbCache.get(key) || '' : '';
+}
+
 export function generateVideoThumbnail(videoUrl, { width = 160, height = 100, timeoutMs = 6000 } = {}) {
-  if (!videoUrl || typeof document === 'undefined') return Promise.resolve('');
+  const cacheKey = String(videoUrl || '').trim();
+  if (!cacheKey) return Promise.resolve('');
+  const cached = videoThumbCache.get(cacheKey);
+  if (cached) return Promise.resolve(cached);
+  if (typeof document === 'undefined') return Promise.resolve('');
   return new Promise((resolve) => {
     const video = document.createElement('video');
     let done = false;
@@ -185,6 +198,10 @@ export function generateVideoThumbnail(videoUrl, { width = 160, height = 100, ti
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (dataUrl) {
+        if (videoThumbCache.size >= 128) videoThumbCache.clear();
+        videoThumbCache.set(cacheKey, dataUrl);
+      }
       try {
         video.pause();
         video.removeAttribute('src');
@@ -408,6 +425,175 @@ export function buildFileThumbnailSvg(att, palette = {}) {
   return src;
 }
 
+export function resolveAttachmentCardMetrics(cardW) {
+  const width = Math.max(12, Math.floor(Number(cardW) || 26));
+  const thumbW = width >= 24 ? 8 : width >= 18 ? 6 : width >= 16 ? 5 : 4;
+  const thumbH = 3;
+  const thumbOffsetX = 2;
+  const infoOffsetX = thumbOffsetX + thumbW + 1;
+  const infoW = Math.max(3, width - 2 - infoOffsetX);
+  return { cardW: width, thumbW, thumbH, thumbOffsetX, infoOffsetX, infoW };
+}
+
+export function buildAttachmentCardItems({
+  att = {},
+  key = '0',
+  idPrefix = 'patt',
+  x = 0,
+  y = 0,
+  cardW = 26,
+  cardH = ATTACH_CARD_HEIGHT,
+  palette = {},
+  missing = false,
+  borderColor = palette.line,
+  nameColor = palette.foreground,
+  statusText = '',
+  statusColor = palette.muted,
+  onThumbActivate = null,
+  bottomItem = null,
+  topRightButton = null,
+} = {}) {
+  const { cardW: width, thumbW, thumbH, thumbOffsetX, infoOffsetX, infoW } = resolveAttachmentCardMetrics(cardW);
+  const name = String(att?.name || 'файл');
+  const kind = att?.kind || inferAttachmentKind(name, att?.mime);
+  const thumbX = x + thumbOffsetX;
+  const infoX = x + infoOffsetX;
+  const mediaSrc = att?.previewUrl || att?.url || '';
+  const thumbUrl = att?.thumbUrl || (kind === 'video' && mediaSrc ? getCachedVideoThumbnail(mediaSrc) : '');
+  const canClickThumb = !missing && typeof onThumbActivate === 'function';
+  const items = [];
+
+  // 1. Rounded frame around the attachment
+  items.push({
+    id: `${idPrefix}-box-${key}`,
+    type: 'box',
+    x,
+    y,
+    width,
+    height: cardH,
+    color: borderColor,
+  });
+
+  // 2. Real thumbnail (image / video frame / live file miniature)
+  if (!missing && kind === 'image' && mediaSrc) {
+    items.push({
+      id: `${idPrefix}-thumb-${key}`,
+      type: 'image',
+      x: thumbX,
+      y: y + 1,
+      width: thumbW,
+      height: thumbH,
+      src: mediaSrc,
+      fit: 'cover',
+      bg: palette.cardBg || palette.background,
+      label: `предпросмотр ${name}`,
+      ...(canClickThumb ? { onActivate: () => onThumbActivate(att, mediaSrc) } : {}),
+    });
+  } else if (!missing && kind === 'video' && (thumbUrl || mediaSrc)) {
+    if (thumbUrl) {
+      items.push({
+        id: `${idPrefix}-thumb-${key}`,
+        type: 'image',
+        x: thumbX,
+        y: y + 1,
+        width: thumbW,
+        height: thumbH,
+        src: thumbUrl,
+        fit: 'cover',
+        bg: palette.cardBg || palette.background,
+        label: `предпросмотр видео ${name}`,
+        ...(canClickThumb && mediaSrc ? { onActivate: () => onThumbActivate(att, mediaSrc) } : {}),
+      });
+    } else {
+      items.push({
+        id: `${idPrefix}-thumb-${key}`,
+        type: 'video',
+        x: thumbX,
+        y: y + 1,
+        width: thumbW,
+        height: thumbH,
+        src: mediaSrc,
+        fit: 'cover',
+        muted: true,
+        controls: false,
+        preload: 'metadata',
+        bg: palette.cardBg || palette.background,
+        label: `предпросмотр видео ${name}`,
+        ...(canClickThumb ? { onActivate: () => onThumbActivate(att, mediaSrc) } : {}),
+      });
+    }
+  } else {
+    items.push({
+      id: `${idPrefix}-thumb-${key}`,
+      type: 'image',
+      x: thumbX,
+      y: y + 1,
+      width: thumbW,
+      height: thumbH,
+      src: buildFileThumbnailSvg({ ...att, kind }, palette),
+      fit: 'cover',
+      bg: palette.cardBg || palette.background,
+      label: name,
+      ...(canClickThumb ? { onActivate: () => onThumbActivate(att, mediaSrc) } : {}),
+    });
+  }
+
+  // 3. Filename with smart middle truncation preserving extension (назва…ние.png)
+  items.push({
+    id: `${idPrefix}-name-${key}`,
+    type: 'text',
+    x: infoX,
+    y: y + 1,
+    width: infoW,
+    text: formatAttachmentName(name, infoW),
+    label: name,
+    color: nameColor,
+  });
+
+  // 4. Size or status line
+  if (statusText) {
+    items.push({
+      id: `${idPrefix}-meta-${key}`,
+      type: 'text',
+      x: infoX,
+      y: y + 2,
+      width: infoW,
+      text: fitText(statusText, infoW, true),
+      color: statusColor,
+    });
+  }
+
+  // 5. Bottom slot (action button / progress bar / secondary note)
+  const resolvedBottom = typeof bottomItem === 'function' ? bottomItem({ infoX, infoY: y + 3, infoW }) : bottomItem;
+  if (resolvedBottom) {
+    items.push({
+      x: infoX,
+      y: y + 3,
+      width: infoW,
+      ...resolvedBottom,
+    });
+  }
+
+  // 6. Optional compact button embedded on the top-right rounded border (e.g. [×] or [↓])
+  if (topRightButton) {
+    const btnW = Math.max(3, textWidth(String(topRightButton.text || '')));
+    items.push({
+      id: `${idPrefix}-${topRightButton.idSuffix || 'top'}-${key}`,
+      type: 'button',
+      x: Math.max(x + 2, x + width - btnW - 2),
+      y,
+      text: topRightButton.text,
+      bg: palette.background,
+      color: topRightButton.color ?? palette.muted,
+      ...(topRightButton.intent ? { intent: topRightButton.intent } : {}),
+      label: topRightButton.label || name,
+      onActivate: topRightButton.onActivate,
+    });
+  }
+
+  return items;
+}
+
 export function buildComposerAttachmentItems({
   attachments = [],
   x,
@@ -421,114 +607,20 @@ export function buildComposerAttachmentItems({
 } = {}) {
   if (!Array.isArray(attachments) || !attachments.length || width < 1) return null;
 
-  const cardH = COMPOSER_ATTACH_ROWS - 1; // 5 rows for rounded box, 6th row is the embedded divider scrollbar
-  const gap = 1;
+  const cardH = ATTACH_CARD_HEIGHT; // 5 rows for rounded box, 6th row is the embedded divider scrollbar
+  const gap = ATTACH_CARD_GAP;
   const cardW = width >= 28 ? 26 : Math.max(18, width - 2);
-  const thumbW = cardW >= 24 ? 8 : 6;
-  const thumbH = 3;
   const cardItems = [];
 
   attachments.forEach((att, idx) => {
     const bx = 1 + idx * (cardW + gap);
     const key = att.id ? String(att.id).replace(/[^a-zA-Z0-9_-]/g, '_') : String(idx);
     const name = String(att.name || 'файл');
-    const kind = att.kind || inferAttachmentKind(name, att.mime);
     const isUploading = att.status === 'uploading';
     const isError = att.status === 'error';
     const pct = Math.max(0, Math.min(100, Math.round(Number(att.progress || 0))));
-    const thumbX = bx + 2;
-    const infoX = thumbX + thumbW + 1;
-    const infoW = Math.max(4, bx + cardW - 2 - infoX);
     const mediaSrc = att.previewUrl || att.url || '';
 
-    // 1. Rounded frame around each attachment
-    cardItems.push({
-      id: `patt-box-${key}`,
-      type: 'box',
-      x: bx,
-      y: 0,
-      width: cardW,
-      height: cardH,
-      color: isError ? palette.negative : palette.line,
-    });
-
-    // 2. Real thumbnail (image / video frame / live file miniature)
-    if (kind === 'image' && mediaSrc) {
-      cardItems.push({
-        id: `patt-thumb-${key}`,
-        type: 'image',
-        x: thumbX,
-        y: 1,
-        width: thumbW,
-        height: thumbH,
-        src: mediaSrc,
-        fit: 'cover',
-        bg: palette.cardBg || palette.background,
-        label: `предпросмотр ${name}`,
-        ...(onPreview ? { onActivate: () => onPreview(att, mediaSrc) } : {}),
-      });
-    } else if (kind === 'video' && (att.thumbUrl || mediaSrc)) {
-      if (att.thumbUrl) {
-        cardItems.push({
-          id: `patt-thumb-${key}`,
-          type: 'image',
-          x: thumbX,
-          y: 1,
-          width: thumbW,
-          height: thumbH,
-          src: att.thumbUrl,
-          fit: 'cover',
-          bg: palette.cardBg || palette.background,
-          label: `предпросмотр видео ${name}`,
-          ...(onPreview && mediaSrc ? { onActivate: () => onPreview(att, mediaSrc) } : {}),
-        });
-      } else {
-        cardItems.push({
-          id: `patt-thumb-${key}`,
-          type: 'video',
-          x: thumbX,
-          y: 1,
-          width: thumbW,
-          height: thumbH,
-          src: mediaSrc,
-          fit: 'cover',
-          muted: true,
-          controls: false,
-          preload: 'metadata',
-          bg: palette.cardBg || palette.background,
-          label: `предпросмотр видео ${name}`,
-          ...(onPreview ? { onActivate: () => onPreview(att, mediaSrc) } : {}),
-        });
-      }
-    } else {
-      cardItems.push({
-        id: `patt-thumb-${key}`,
-        type: 'image',
-        x: thumbX,
-        y: 1,
-        width: thumbW,
-        height: thumbH,
-        src: buildFileThumbnailSvg({ ...att, kind }, palette),
-        fit: 'cover',
-        bg: palette.cardBg || palette.background,
-        label: name,
-        ...(onPreview && mediaSrc ? { onActivate: () => onPreview(att, mediaSrc) } : {}),
-      });
-    }
-
-    // 3. Filename with smart middle truncation preserving extension (назва…ние.png)
-    cardItems.push({
-      id: `patt-name-${key}`,
-      type: 'text',
-      x: infoX,
-      y: 1,
-      width: infoW,
-      text: formatAttachmentName(name, infoW),
-      label: name,
-      color: isError ? palette.negative : palette.foreground,
-    });
-
-    // 4. Size or live upload/error status
     const statusText = isUploading
       ? `загрузка ${pct}%`
       : isError
@@ -536,68 +628,64 @@ export function buildComposerAttachmentItems({
         : Number(att.size || 0) > 0
           ? formatBytes(att.size)
           : 'готово';
-    cardItems.push({
-      id: `patt-meta-${key}`,
-      type: 'text',
-      x: infoX,
-      y: 2,
-      width: infoW,
-      text: fitText(statusText, infoW, true),
-      color: isUploading ? palette.amber || palette.muted : isError ? palette.negative : palette.muted,
-    });
 
-    // 5. Progress bar while uploading, error text on failure, or (цитировать) button when ready
-    if (isUploading) {
-      const filled = Math.max(0, Math.min(infoW, Math.round((pct / 100) * infoW)));
-      const rest = Math.max(0, infoW - filled);
-      cardItems.push({
-        id: `patt-sub-${key}`,
-        type: 'rich',
-        x: infoX,
-        y: 3,
-        width: infoW,
-        runs: [
-          ...(filled > 0 ? [{ text: '━'.repeat(filled), color: palette.light || palette.positive || palette.foreground }] : []),
-          ...(rest > 0 ? [{ text: '─'.repeat(rest), color: palette.line }] : []),
-        ],
-      });
-    } else if (isError) {
-      cardItems.push({
-        id: `patt-sub-${key}`,
-        type: 'text',
-        x: infoX,
-        y: 3,
-        width: infoW,
-        text: att.error || 'не загружен',
-        color: palette.dim,
-      });
-    } else {
-      cardItems.push({
+    const bottomItem = ({ infoW }) => {
+      if (isUploading) {
+        const filled = Math.max(0, Math.min(infoW, Math.round((pct / 100) * infoW)));
+        const rest = Math.max(0, infoW - filled);
+        return {
+          id: `patt-sub-${key}`,
+          type: 'rich',
+          runs: [
+            ...(filled > 0 ? [{ text: '━'.repeat(filled), color: palette.light || palette.positive || palette.foreground }] : []),
+            ...(rest > 0 ? [{ text: '─'.repeat(rest), color: palette.line }] : []),
+          ],
+        };
+      }
+      if (isError) {
+        return {
+          id: `patt-sub-${key}`,
+          type: 'text',
+          text: att.error || 'не загружен',
+          color: palette.dim,
+        };
+      }
+      return {
         id: `patt-quote-${key}`,
         type: 'button',
-        x: infoX,
-        y: 3,
-        width: infoW,
         text: '[цитировать]',
         color: palette.muted,
         label: `цитировать файл ${name}`,
         onActivate: () => onQuote?.(att),
-      });
-    }
+      };
+    };
 
-    // 6. Dedicated remove button embedded on the top-right rounded border
-    cardItems.push({
-      id: `patt-rm-${key}`,
-      type: 'button',
-      x: Math.max(bx + 2, bx + cardW - 5),
-      y: 0,
-      text: '[×]',
-      bg: palette.background,
-      color: palette.muted,
-      intent: 'danger',
-      label: `удалить файл ${name}`,
-      onActivate: () => onRemove?.(att),
-    });
+    cardItems.push(
+      ...buildAttachmentCardItems({
+        att,
+        key,
+        idPrefix: 'patt',
+        x: bx,
+        y: 0,
+        cardW,
+        cardH,
+        palette,
+        borderColor: isError ? palette.negative : palette.line,
+        nameColor: isError ? palette.negative : palette.foreground,
+        statusText,
+        statusColor: isUploading ? palette.amber || palette.muted : isError ? palette.negative : palette.muted,
+        onThumbActivate: onPreview && mediaSrc ? (target, src) => onPreview(target, src) : null,
+        bottomItem,
+        topRightButton: {
+          idSuffix: 'rm',
+          text: '[×]',
+          color: palette.muted,
+          intent: 'danger',
+          label: `удалить файл ${name}`,
+          onActivate: () => onRemove?.(att),
+        },
+      })
+    );
   });
 
   const contentCols = Math.max(width, 1 + attachments.length * (cardW + gap));

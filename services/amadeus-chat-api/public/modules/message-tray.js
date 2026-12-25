@@ -1,7 +1,17 @@
 import { fitText, textWidth } from '/app/framemono/index.js';
+import {
+  ATTACH_CARD_GAP,
+  ATTACH_CARD_HEIGHT,
+  buildAttachmentCardItems,
+  formatAttachmentSubtitle,
+  generateVideoThumbnail,
+  getCachedVideoThumbnail,
+  inferAttachmentKind,
+} from './composer-attachments.js';
 import { PALETTE } from './constants.js';
 import { formatBytes } from './formatters.js';
 import { stripOuterLinkParens } from './markdown.js?v=3.0.12';
+import { resolveArtifactMediaFile, resolveArtifactTextFile } from './media-viewer.js';
 import { openExternalAppLink, parseExternalAppUrl } from './web-links.js';
 
 export function buildMessageTrayPlan({
@@ -22,6 +32,7 @@ export function buildMessageTrayPlan({
   showNotice,
   draw,
   downloadMediaFile,
+  openMediaViewer = null,
   openMarkdownArtifactModal,
   openMarkdownArtifactByPath,
   openConversationLink,
@@ -32,7 +43,7 @@ export function buildMessageTrayPlan({
   openFileLink = null,
 }) {
   const shownArtNames = new Set();
-  const imagePreviews = [];
+  const fileCards = [];
   const chips = [];
 
   // 1. Captured Markdown artifacts (.md from write_file or AGY brain/)
@@ -185,128 +196,58 @@ export function buildMessageTrayPlan({
     });
   }
 
-  // 3. Attached media/files received from Kurisu / AGY or attached by the user
+  // 3. Attached media/files received from Kurisu / AGY or attached by the user — rendered as composer-style cards
   if (hasFiles) {
+    const cardW = Math.max(12, Math.min(26, bodyW));
     m.files.forEach((f, fIdx) => {
-      if (f.missing) {
-        const missTxt = fitText(`✕ файл «${f.name || 'без имени'}» не найден`, Math.max(12, bodyW), true);
-        const missW = textWidth(missTxt);
-        chips.push({
-          width: missW,
-          parts: [{ offsetX: 0, item: { id: `mfm-${idx}-${fIdx}`, type: 'text', width: Math.max(1, missW), text: missTxt, color: PALETTE.dim } }],
-        });
-        return;
-      }
-      const sz = formatBytes(f.size);
-      const szPart = sz ? ` · ${sz}` : '';
-      if (f.kind === 'image') {
-        if (f.url && !m.streaming) {
-          const imgH = 10;
-          const imgW = Math.max(18, Math.min(bodyW - 2, 42));
-          imagePreviews.push({ fIdx, f, imgW, imgH });
-        }
-        const dlTxt = '[↓ скачать]';
-        const dlW = textWidth(dlTxt);
-        const nameBudget = Math.max(10, bodyW - dlW - 9);
-        const prevTxt = `[⊞ ${fitText(f.name || 'image.png', nameBudget, true)}]`;
-        const prevW = textWidth(prevTxt);
-        const szW = sz ? textWidth(sz) : 0;
-        const showSz = Boolean(sz && prevW + 1 + dlW + 1 + szW <= bodyW);
-        const totalW = prevW + 1 + dlW + (showSz ? 1 + szW : 0);
-        const parts = [
-          {
-            offsetX: 0,
-            item: {
-              id: `mfv-${idx}-${fIdx}`,
-              type: 'button',
-              text: prevTxt,
-              label: `открыть изображение ${f.name}`,
-              onActivate: () => {
-                state.modal = { kind: 'media-preview', file: f };
-                draw();
-              },
-            },
-          },
-          {
-            offsetX: prevW + 1,
-            item: {
-              id: `mfd-${idx}-${fIdx}`,
-              type: 'button',
-              text: dlTxt,
-              label: `скачать ${f.name}`,
-              onActivate: () => downloadMediaFile(f),
-            },
-          },
-        ];
-        if (showSz) {
-          parts.push({
-            offsetX: prevW + 1 + dlW + 1,
-            item: { id: `mfs-${idx}-${fIdx}`, type: 'text', width: Math.max(1, szW), text: sz, color: PALETTE.dim },
+      if (!f || typeof f !== 'object') return;
+      const name = String(f.name || 'файл');
+      const kind = f.kind || inferAttachmentKind(name, f.mime);
+      const mediaSrc = f.previewUrl || f.url || '';
+      const isMissing = Boolean(f.missing);
+      const normalized = !isMissing && mediaSrc ? { source: f.source || 'cloud', ...f, kind, url: mediaSrc } : null;
+      const mediaFile = normalized ? resolveArtifactMediaFile(normalized) : null;
+      const textFile = normalized && !mediaFile ? resolveArtifactTextFile(normalized) : null;
+      const previewTarget = mediaFile || textFile;
+      const canDownload = !isMissing && Boolean(f.downloadUrl || mediaSrc);
+
+      if (!isMissing && kind === 'video' && mediaSrc && !f.thumbUrl) {
+        const cachedThumb = getCachedVideoThumbnail(mediaSrc);
+        if (cachedThumb) {
+          f.thumbUrl = cachedThumb;
+        } else if (!f._thumbRequested && typeof document !== 'undefined') {
+          f._thumbRequested = true;
+          generateVideoThumbnail(mediaSrc).then((thumb) => {
+            if (!thumb) return;
+            f.thumbUrl = thumb;
+            draw?.();
           });
         }
-        chips.push({ width: totalW, parts });
-      } else if (f.kind === 'video' && f.url) {
-        const dlTxt = '[↓ скачать]';
-        const dlW = textWidth(dlTxt);
-        const nameBudget = Math.max(10, bodyW - dlW - 9);
-        const prevTxt = `[▶ ${fitText(f.name || 'video.mp4', nameBudget, true)}]`;
-        const prevW = textWidth(prevTxt);
-        const szW = sz ? textWidth(sz) : 0;
-        const showSz = Boolean(sz && prevW + 1 + dlW + 1 + szW <= bodyW);
-        const totalW = prevW + 1 + dlW + (showSz ? 1 + szW : 0);
-        const parts = [
-          {
-            offsetX: 0,
-            item: {
-              id: `mfv-${idx}-${fIdx}`,
-              type: 'button',
-              text: prevTxt,
-              label: `открыть видео ${f.name}`,
-              onActivate: () => {
-                state.modal = { kind: 'media-preview', file: f };
-                draw();
-              },
-            },
-          },
-          {
-            offsetX: prevW + 1,
-            item: {
-              id: `mfd-${idx}-${fIdx}`,
-              type: 'button',
-              text: dlTxt,
-              label: `скачать ${f.name}`,
-              onActivate: () => downloadMediaFile(f),
-            },
-          },
-        ];
-        if (showSz) {
-          parts.push({
-            offsetX: prevW + 1 + dlW + 1,
-            item: { id: `mfs-${idx}-${fIdx}`, type: 'text', width: Math.max(1, szW), text: sz, color: PALETTE.dim },
-          });
-        }
-        chips.push({ width: totalW, parts });
-      } else {
-        const icon = f.kind === 'audio' ? '♪' : f.kind === 'video' ? '▶' : '≡';
-        const nameBudget = Math.max(10, bodyW - textWidth(szPart) - 10);
-        const fileTxt = `[${icon} ${fitText(f.name || 'file', nameBudget, true)}${szPart} ↓]`;
-        const fileW = textWidth(fileTxt);
-        chips.push({
-          width: fileW,
-          parts: [
-            {
-              offsetX: 0,
-              item: {
-                id: `mfd-${idx}-${fIdx}`,
-                type: 'button',
-                text: fileTxt,
-                label: `скачать файл ${f.name}`,
-                onActivate: () => downloadMediaFile(f),
-              },
-            },
-          ],
-        });
       }
+
+      const openPreview = previewTarget
+        ? () => {
+            if (typeof openMediaViewer === 'function') {
+              openMediaViewer(previewTarget, { artifact: f.id ? f : null });
+            } else {
+              state.modal = { kind: 'media-preview', file: previewTarget };
+              draw?.();
+            }
+          }
+        : null;
+      const triggerDownload = canDownload ? () => downloadMediaFile?.(f) : null;
+
+      fileCards.push({
+        fIdx,
+        f,
+        name,
+        kind,
+        isMissing,
+        cardW,
+        cardH: ATTACH_CARD_HEIGHT,
+        openPreview,
+        triggerDownload,
+      });
     });
   }
 
@@ -335,9 +276,9 @@ export function buildMessageTrayPlan({
   }
 
   return {
-    imagePreviews,
+    fileCards,
     chips,
-    hasTray: imagePreviews.length > 0 || chips.length > 0,
+    hasTray: fileCards.length > 0 || chips.length > 0,
   };
 }
 
@@ -349,58 +290,120 @@ export function emitMessageTrayItems({
   alignRight,
   rightRailX,
   railColor,
-  imagePreviews,
-  chips,
-  state,
-  draw,
+  fileCards = [],
+  chips = [],
+  hasBodyText = true,
 }) {
   let y = startY;
   let maxRightW = 0;
 
-  if (imagePreviews.length) {
-    const imgRows = [];
+  if (fileCards.length) {
+    if (alignRight && hasBodyText) {
+      y++;
+    }
+    const cardRows = [];
     let curRow = [];
     let curRowW = 0;
-    for (const prev of imagePreviews) {
-      const needed = curRow.length ? curRowW + 1 + prev.imgW : prev.imgW;
+    for (const card of fileCards) {
+      const needed = curRow.length ? curRowW + ATTACH_CARD_GAP + card.cardW : card.cardW;
       if (curRow.length && needed > bodyW) {
-        imgRows.push({ items: curRow, totalW: curRowW, height: Math.max(...curRow.map((p) => p.imgH)) });
-        curRow = [prev];
-        curRowW = prev.imgW;
+        cardRows.push({ cards: curRow, totalW: curRowW, height: Math.max(...curRow.map((c) => c.cardH)) });
+        curRow = [card];
+        curRowW = card.cardW;
       } else {
-        curRow.push(prev);
+        curRow.push(card);
         curRowW = needed;
       }
     }
     if (curRow.length) {
-      imgRows.push({ items: curRow, totalW: curRowW, height: Math.max(...curRow.map((p) => p.imgH)) });
+      cardRows.push({ cards: curRow, totalW: curRowW, height: Math.max(...curRow.map((c) => c.cardH)) });
     }
-    imgRows.forEach((row, rIdx) => {
+    cardRows.forEach((row, rIdx) => {
       if (alignRight) {
         if (row.totalW > maxRightW) maxRightW = row.totalW;
       } else {
         for (let ri = 0; ri < row.height; ri++) {
-          items.push({ id: `mfi-r-${idx}-${rIdx}-${ri}`, type: 'text', x: 1, y: y + ri, width: 2, text: '│ ', color: railColor });
+          items.push({ id: `mfa-r-${idx}-${rIdx}-${ri}`, type: 'text', x: 1, y: y + ri, width: 2, text: '│ ', color: railColor });
         }
       }
       let cx = alignRight ? Math.max(1, rightRailX - 1 - row.totalW) : 3;
-      for (const prev of row.items) {
-        items.push({
-          id: `mfi-${idx}-${prev.fIdx}`,
-          type: 'image',
-          x: cx,
-          y,
-          width: prev.imgW,
-          height: prev.imgH,
-          src: prev.f.url,
-          fit: 'contain',
-          label: prev.f.name || 'image.png',
-          onActivate: () => {
-            state.modal = { kind: 'media-preview', file: prev.f };
-            draw();
-          },
-        });
-        cx += prev.imgW + 1;
+      for (const card of row.cards) {
+        const key = `${idx}-${card.fIdx}`;
+        const statusText = card.isMissing
+          ? 'не найден'
+          : Number(card.f.size || 0) > 0
+            ? formatBytes(card.f.size)
+            : formatAttachmentSubtitle({ ...card.f, kind: card.kind });
+        const statusColor = card.isMissing ? PALETTE.negative : PALETTE.muted;
+        const bottomItem = ({ infoW }) => {
+          if (card.isMissing) {
+            return {
+              id: `mfa-sub-${key}`,
+              type: 'text',
+              text: fitText('недоступен', infoW, true),
+              color: PALETTE.dim,
+            };
+          }
+          if (card.openPreview) {
+            const openText = infoW >= textWidth('[открыть]') ? '[открыть]' : '[откр.]';
+            return {
+              id: `mfa-act-${key}`,
+              type: 'button',
+              text: openText,
+              color: PALETTE.muted,
+              label: `открыть ${card.name}`,
+              onActivate: card.openPreview,
+            };
+          }
+          if (card.triggerDownload) {
+            const dlText =
+              infoW >= textWidth('[↓ скачать]')
+                ? '[↓ скачать]'
+                : infoW >= textWidth('[скачать]')
+                  ? '[скачать]'
+                  : '[↓]';
+            return {
+              id: `mfa-act-${key}`,
+              type: 'button',
+              text: dlText,
+              color: PALETTE.muted,
+              label: `скачать ${card.name}`,
+              onActivate: card.triggerDownload,
+            };
+          }
+          return null;
+        };
+        const topRightButton =
+          !card.isMissing && card.openPreview && card.triggerDownload
+            ? {
+                idSuffix: 'dl',
+                text: '[↓]',
+                color: PALETTE.muted,
+                label: `скачать ${card.name}`,
+                onActivate: card.triggerDownload,
+              }
+            : null;
+        items.push(
+          ...buildAttachmentCardItems({
+            att: card.f,
+            key,
+            idPrefix: 'mfa',
+            x: cx,
+            y,
+            cardW: card.cardW,
+            cardH: card.cardH,
+            palette: PALETTE,
+            missing: card.isMissing,
+            borderColor: card.isMissing ? PALETTE.negative : PALETTE.line,
+            nameColor: card.isMissing ? PALETTE.negative : PALETTE.foreground,
+            statusText,
+            statusColor,
+            onThumbActivate: card.openPreview || card.triggerDownload || null,
+            bottomItem,
+            topRightButton,
+          })
+        );
+        cx += card.cardW + ATTACH_CARD_GAP;
       }
       y += row.height;
     });
