@@ -4790,7 +4790,7 @@ function buildMainItems() {
       ...(showWebArtifacts ? [{
         id: 'btn-web-artifacts', type: 'button', x: 2,
         width: Math.max(10, sidebarW - 4), fullHitWidth: true,
-        ...navBtnStyle('веб-страницы', webArtActive),
+        ...navBtnStyle('пейджес', webArtActive),
         buttonSurface: 'sidebar',
         onActivate: () => openWebArtifacts(),
         onSecondaryActivate: () => openInNewPane(() => openWebArtifacts()),

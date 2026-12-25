@@ -9,6 +9,8 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { createWebArtifacts } from "./web-artifacts.mjs";
 import { createWebPane } from "./public/modules/web-artifacts.js";
+import { viewTitle } from "./public/modules/composer-header.js";
+import { builtinDescriptions } from "./public/modules/mcp-descriptions.js";
 import { textWidth } from "./public/framemono/grid.js";
 
 test("web pages: served bridge and shell compile as browser scripts", async (t) => {
@@ -347,6 +349,11 @@ test("web pages pane renders separate box per page, supports address rename, acc
   });
 
   await ui.refresh();
+  const built = ui.build(48, 30, 3, 4);
+  assert.match(built.find((i) => i.id === "web-title").text, /^пейджес · \/alice\//);
+  assert.equal(built.find((i) => i.id === "web-list").label, "пейджес");
+  assert.equal(viewTitle({ rightView: "web-artifacts" }), "пейджес");
+  assert.match(builtinDescriptions.pages, /пейджес/);
   const scrollItems = () => ui.build(48, 30, 3, 4).find((i) => i.id === "web-list").items;
   const click = (label) => scrollItems().find((i) => i.text === label).onActivate();
 
@@ -418,6 +425,7 @@ test("pages built-in MCP server exposes page tools and read_pages_guide over std
     "page_sql",
     "page_rpc",
   ]);
+  assert.match(responses[2].result.content[0].text, /Пейджес Amadeus/);
   assert.match(responses[2].result.content[0].text, /application\/amadeus-server/);
 });
 

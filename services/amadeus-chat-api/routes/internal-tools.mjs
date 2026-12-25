@@ -977,7 +977,7 @@ export async function handleInternalToolsRoutes({
       ].includes(action)
     ) {
       if (!scope.pageToolsEnabled) {
-        sendJson(res, 200, { ok: false, error: "MCP веб-страниц (pages) не подключён в этом диалоге" });
+        sendJson(res, 200, { ok: false, error: "MCP пейджес (pages) не подключён в этом диалоге" });
         return true;
       }
       if (action === "read_pages_guide") {

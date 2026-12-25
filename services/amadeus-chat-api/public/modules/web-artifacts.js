@@ -650,12 +650,12 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
     const h = Math.max(1, (sheet?.dividerY ?? height - 1) - 3);
     const titleX = 2 + inset;
     const headerEnd = Math.max(titleX + 4, width - 2 - reserve);
-    const fullTitle = ownerSlug ? `веб-страницы · /${ownerSlug}/` : 'веб-страницы';
+    const fullTitle = ownerSlug ? `пейджес · /${ownerSlug}/` : 'пейджес';
     const refBtn = actionButton('refresh', {
       id: 'web-refresh',
       x: 0,
       y: 1,
-      room: Math.max(3, headerEnd - titleX - Math.max(10, textWidth('веб-страницы') + 2)),
+      room: Math.max(3, headerEnd - titleX - Math.max(10, textWidth('пейджес') + 2)),
       onActivate: () => run({ operation: 'list' }),
     });
     refBtn.x = Math.max(titleX + 2, headerEnd - textWidth(refBtn.text));
@@ -692,7 +692,7 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
         height: h,
         contentRows: Math.max(h, y + 1),
         items: body,
-        label: 'веб-страницы',
+        label: 'пейджес',
       },
       ...(sheet?.items || []),
     ];

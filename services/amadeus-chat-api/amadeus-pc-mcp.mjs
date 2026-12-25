@@ -2173,7 +2173,7 @@ const PAGE_TOOLS = [
   {
     name: "read_pages_guide",
     description:
-      "Read the guide for Amadeus Web Pages: URL format /<username>/<pagename>, immutable publication id, single-file HTML format, optional window.amadeus.auth Telegram widget, personal SQLite API (window.amadeus.db), access levels, and row-level SQL trigger recipes using amadeus_user_id().",
+      "Read the guide for Amadeus Pages (пейджес): URL format /<username>/<pagename>, immutable publication id, single-file HTML format, optional window.amadeus.auth Telegram widget, personal SQLite API (window.amadeus.db), access levels, and row-level SQL trigger recipes using amadeus_user_id().",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
@@ -2596,7 +2596,7 @@ rl.on("line", (line) => {
           if (!guide && LEGACY_API_URL && getLegacyToken()) {
             const remote = await callLegacyChatBridge({ action: "read_pages_guide" }, 15_000, { signal: reqAc.signal });
             if (remote?.ok && typeof remote.text === "string" && remote.text) guide = remote.text;
-            else throw new Error(remote?.error || "Не удалось загрузить гайд веб-страниц");
+            else throw new Error(remote?.error || "Не удалось загрузить гайд пейджес");
           }
           if (!guide) throw new Error("Файл persona/pages.md недоступен");
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });

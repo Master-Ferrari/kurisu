@@ -1,6 +1,6 @@
-# Amadeus Web Pages (`pages` MCP)
+# Пейджес Amadeus (`pages` MCP)
 
-Веб-страницы Amadeus — это мини-хостинг однофайловых HTML-страниц пользователя по адресу:
+Пейджес Amadeus — это мини-хостинг однофайловых HTML-страниц пользователя по адресу:
 `https://amadeus.master-ferrari.com/<username>/<pagename>`
 
 ## Главные правила

@@ -1,5 +1,5 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
-import { mcpDescription, shortDescription } from './mcp-descriptions.js?v=1.0.1';
+import { mcpDescription, shortDescription } from './mcp-descriptions.js?v=1.0.2';
 import { localDescription, queueDescription } from './mcp-description-sync.js';
 import { PALETTE } from './constants.js';
 import { findWorkspaceDevice, pcDisplayName } from './workspace.js';
