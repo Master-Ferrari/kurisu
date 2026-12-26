@@ -11,6 +11,7 @@
  * Fallback mode (direct): resolves local mount via `AMADEUS_MOUNT_DIR` or `pilot-files`.
  */
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -297,6 +298,130 @@ async function callPluginNativeUploadBridge(args = {}, { signal = null } = {}) {
     req.on("error", (err) => finish({ ok: false, error: `Bridge unavailable: ${err.message}` }));
     req.end(bytes);
   });
+}
+
+async function resolvePageFileArgs(args = {}, { requireHtml = false } = {}) {
+  const next = { ...args };
+  const maxHtmlBytes = 4 * 1024 * 1024;
+  if (typeof next.htmlPath === "string" && next.htmlPath.trim()) {
+    const fp = next.htmlPath.trim();
+    try {
+      const st = await fs.stat(fp);
+      if (!st.isFile()) return { ok: false, error: "htmlPath должен указывать на обычный файл" };
+      if (st.size < 1 || st.size > maxHtmlBytes) {
+        return { ok: false, error: "размер HTML-файла должен быть от 1 байта до 4 МиБ" };
+      }
+      next.html = await fs.readFile(fp, "utf8");
+    } catch (err) {
+      return { ok: false, error: `не удалось прочитать htmlPath: ${err?.message || err}` };
+    }
+    delete next.htmlPath;
+  }
+  if (requireHtml && (typeof next.html !== "string" || !next.html.trim())) {
+    return { ok: false, error: "Передай html или htmlPath (путь к HTML-файлу на диске)" };
+  }
+  return { ok: true, args: next };
+}
+
+async function callPageAssetUploadBridge(args = {}, { signal = null } = {}) {
+  const legacyToken = getLegacyToken();
+  if (!LEGACY_API_URL || !legacyToken) {
+    return { ok: false, error: "Amadeus chat bridge is not configured" };
+  }
+  const id = String(args.id || "").trim();
+  const assetPath = String(args.path || "").trim();
+  const mime = typeof args.mime === "string" ? args.mime.trim() : "";
+  if (!id || !assetPath) {
+    return { ok: false, error: "Укажи id страницы и относительный path файла (например 'docs/vkr.docx')" };
+  }
+  const maxBytes = 30 * 1024 * 1024;
+  let bytes;
+  if (typeof args.filePath === "string" && args.filePath.trim()) {
+    const fp = args.filePath.trim();
+    try {
+      const st = await fs.stat(fp);
+      if (!st.isFile()) return { ok: false, error: "filePath должен указывать на обычный файл" };
+      if (st.size < 1 || st.size > maxBytes) {
+        return { ok: false, error: "размер файла должен быть от 1 байта до 30 МиБ" };
+      }
+      bytes = await fs.readFile(fp);
+    } catch (err) {
+      return { ok: false, error: `не удалось прочитать filePath: ${err?.message || err}` };
+    }
+  } else if (typeof args.contentBase64 === "string" && args.contentBase64.trim()) {
+    const clean = args.contentBase64.replace(/\s+/g, "");
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean) || clean.length % 4 !== 0) {
+      return { ok: false, error: "некорректный base64 в contentBase64" };
+    }
+    bytes = Buffer.from(clean, "base64");
+    if (bytes.length < 1 || bytes.length > maxBytes) {
+      return { ok: false, error: "размер файла должен быть от 1 байта до 30 МиБ" };
+    }
+  } else {
+    return { ok: false, error: "Передай filePath (путь к файлу на диске) или contentBase64" };
+  }
+
+  // Small files go in one JSON call; larger files stream in 3 MiB chunks over the
+  // existing JSON bridge so uploads work identically on Core, native nd1, and Docker nodes.
+  const singleShotLimit = 2 * 1024 * 1024;
+  if (bytes.length <= singleShotLimit) {
+    return await callLegacyChatBridge(
+      {
+        action: "upload_page_asset",
+        id,
+        path: assetPath,
+        ...(mime ? { mime } : {}),
+        contentBase64: bytes.toString("base64"),
+      },
+      45_000,
+      { signal }
+    );
+  }
+
+  const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+  const initRes = await callLegacyChatBridge(
+    {
+      action: "page_asset_upload_init",
+      id,
+      path: assetPath,
+      ...(mime ? { mime } : {}),
+      totalBytes: bytes.length,
+    },
+    25_000,
+    { signal }
+  );
+  if (!initRes?.ok || !initRes.uploadId) {
+    return initRes || { ok: false, error: "не удалось начать загрузку файла страницы" };
+  }
+  const chunkSize = Math.max(256 * 1024, Math.min(3 * 1024 * 1024, Number(initRes.chunkBytes) || 3 * 1024 * 1024));
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    if (signal?.aborted) return { ok: false, aborted: true, error: "Request cancelled" };
+    const slice = bytes.subarray(offset, Math.min(bytes.length, offset + chunkSize));
+    const chunkRes = await callLegacyChatBridge(
+      {
+        action: "page_asset_upload_chunk",
+        id,
+        uploadId: initRes.uploadId,
+        offset,
+        dataBase64: slice.toString("base64"),
+      },
+      45_000,
+      { signal }
+    );
+    if (!chunkRes?.ok) {
+      return chunkRes || { ok: false, error: "ошибка передачи части файла страницы" };
+    }
+  }
+  return await callLegacyChatBridge(
+    {
+      action: "page_asset_upload_finish",
+      id,
+      uploadId: initRes.uploadId,
+      sha256,
+    },
+    45_000,
+    { signal }
+  );
 }
 
 async function resolvePluginFileArgs(args = {}, { requireCode = false } = {}) {
@@ -2204,13 +2329,14 @@ const PAGE_TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
-      required: ["html"],
+      // Either html or htmlPath must be provided
       additionalProperties: false,
       properties: {
         id: { type: "string", description: "Omit for a new page; pass existing immutable id to update and publish." },
         slug: { type: "string", description: "URL pagename (1-64 chars: a-z, 0-9, -, _). Required for new pages." },
         title: { type: "string", description: "Optional display title (max 120 chars)." },
-        html: { type: "string", description: "Complete self-contained single-file HTML document (max 4 MiB)." },
+        html: { type: "string", description: "Complete self-contained single-file HTML document (max 4 MiB). Optional when htmlPath is supplied." },
+        htmlPath: { type: "string", description: "Path to a local HTML file on disk (preferred over html for large files; max 4 MiB)." },
         published: { type: "boolean", description: "Default true. Pass false to save unpublished." },
         viewAccess: {
           enum: ["public", "amadeus", "approved", "owner"],
@@ -2243,6 +2369,7 @@ const PAGE_TOOLS = [
         slug: { type: "string", description: "New URL pagename." },
         title: { type: "string", description: "New display title." },
         html: { type: "string", description: "New full single-file HTML content." },
+        htmlPath: { type: "string", description: "Path to a local HTML file on disk (preferred over html for large files; max 4 MiB)." },
         published: { type: "boolean", description: "Publish (true) or unpublish (false)." },
         viewAccess: { enum: ["public", "amadeus", "approved", "owner"] },
         sqlEnabled: { type: "boolean" },
@@ -2326,7 +2453,58 @@ PAGE_TOOLS.push({
   },
 });
 
+PAGE_TOOLS.push(
+  {
+    name: "upload_page_asset",
+    description:
+      "Upload a static/binary file bundled with a web page (e.g. .docx, .pdf, images, audio, video, fonts, .glb, .wasm, JSON/CSV; up to 30 MiB total per page, max 256 files). Prefer filePath over contentBase64 so large files transfer directly from disk without passing through tokens. Access inside the page via await amadeus.assets.url(path) or await amadeus.assets.fetch(path).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id", "path"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Immutable page id." },
+        path: { type: "string", description: "Relative POSIX path inside the page (e.g. 'docs/vkr.docx', 'img/cover.webp')." },
+        filePath: { type: "string", description: "Path to the file accessible on disk in this workspace (preferred over contentBase64)." },
+        contentBase64: { type: "string", description: "Optional base64-encoded file contents for small files." },
+        mime: { type: "string", description: "Optional explicit MIME type (auto-detected from file extension when omitted)." },
+      },
+    },
+  },
+  {
+    name: "list_page_assets",
+    description:
+      "List all static/binary files attached to a web page by immutable id, including sizes, MIME types, SHA-256 hashes, public URLs, and 30 MiB quota usage.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Immutable page id." },
+      },
+    },
+  },
+  {
+    name: "delete_page_asset",
+    description: "Delete a static/binary file attached to a web page by immutable id and relative path.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["id", "path"],
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Immutable page id." },
+        path: { type: "string", description: "Relative POSIX asset path to delete." },
+      },
+    },
+  }
+);
+
 const PAGE_TOOL_NAMES = new Set([
+  "list_page_assets",
+  "delete_page_asset",
   "list_pages",
   "read_page",
   "publish_page",
@@ -2602,7 +2780,16 @@ rl.on("line", (line) => {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
           return;
         }
-        if (PAGE_TOOL_NAMES.has(name)) {
+        if (name === "upload_page_asset") {
+          payload = await callPageAssetUploadBridge(args, { signal: reqAc.signal });
+        } else if (name === "publish_page" || name === "update_page") {
+          const resolved = await resolvePageFileArgs(args, { requireHtml: name === "publish_page" && !args?.id });
+          if (!resolved.ok) {
+            payload = resolved;
+          } else {
+            payload = await callLegacyChatBridge({ ...resolved.args, action: name }, 45_000, { signal: reqAc.signal });
+          }
+        } else if (PAGE_TOOL_NAMES.has(name)) {
           payload = await callLegacyChatBridge({ ...args, action: name }, 35000, { signal: reqAc.signal });
         } else if (name === "suggest_chat_title") {
           payload = await callLegacyChatBridge({ action: name, title: args.title }, 5000, { signal: reqAc.signal });

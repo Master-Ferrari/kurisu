@@ -1,4 +1,22 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import {
+  MAX_PAGE_ASSETS_BYTES,
+  decodePageAssetUrlPath,
+  encodePageAssetUrlPath,
+  isActiveHtmlLikeAsset,
+  pageAssetsDelete,
+  pageAssetsDeleteAll,
+  pageAssetsGet,
+  pageAssetsInspect,
+  pageAssetsList,
+  pageAssetsPut,
+  pageAssetsUploadChunk,
+  pageAssetsUploadFinish,
+  pageAssetsUploadInit,
+} from "./page-assets.mjs";
 import { pageDbDelete, pageDbExecute, pageDbInspect } from "./page-db.mjs";
 import {
   applySharedBatch,
@@ -17,6 +35,7 @@ const DEFAULT_ORIGIN = publicOrigin();
 const MAX_PAGES_PER_OWNER = 50;
 const MAX_HTML_BYTES = 4 * 1024 * 1024;
 const MAX_APPROVED_USERS = 100;
+const ASSET_SIG_TTL_SEC = 1800;
 const PAGE_ID_RE = /^[a-z0-9]{8,32}$/;
 const PAGE_SLUG_RE = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
 const USER_SLUG_RE = /^[a-z0-9_]{3,32}$/;
@@ -26,7 +45,7 @@ export const RESERVED_FIRST_SEGMENTS = new Set(
     "app", "admin", "internal", "api", "auth", "health", "device", "enroll",
     "assets", "web-assets", "login", "logout", "console", "plugins", "dist",
     "downloads", "static", "help", "cdn-cgi", "snapshots", "_page-api",
-    "_page-sdk", "_page-frame", "favicon.ico", "robots.txt",
+    "_page-sdk", "_page-frame", "_page-assets", "favicon.ico", "robots.txt",
   ]
 );
 
@@ -507,6 +526,14 @@ const BRIDGE_JS = String.raw`(() => {
       get: () => rpc('sync.get'),
       push: (actions, baseRev = 0) => rpc('sync.push', { baseRev, actions }),
     },
+    assets: {
+      list: () => rpc('assets.list'),
+      url: (assetPath) => rpc('assets.url', { path: assetPath }),
+      async fetch(assetPath, init) {
+        const u = await rpc('assets.url', { path: assetPath });
+        return fetch(u, init);
+      },
+    },
   };
 
   window.amadeus = api;
@@ -667,6 +694,20 @@ const SHELL_JS = `(() => {
           method: 'POST',
           body: JSON.stringify({ baseRev: p.baseRev ?? 0, actions: p.actions || [] }),
         }));
+      } else if (msg.action === 'assets.list') {
+        const res = await apiJson(base + '/assets');
+        const list = Array.isArray(res.assets) ? res.assets : [];
+        reply(true, list.map((a) => ({
+          ...a,
+          url: a.url && a.url.startsWith('/') ? location.origin + a.url : a.url,
+        })));
+      } else if (msg.action === 'assets.url') {
+        const res = await apiJson(base + '/assets', {
+          method: 'POST',
+          body: JSON.stringify({ path: p.path }),
+        });
+        const u = res.url && res.url.startsWith('/') ? location.origin + res.url : res.url;
+        reply(true, u);
       } else {
         reply(false, 'неизвестное действие');
       }
@@ -850,6 +891,9 @@ export function createWebArtifacts(
   db,
   {
     pagesDbRoot = null,
+    pagesAssetsRoot = null,
+    assetSignSecret = null,
+    maxPageAssetsBytes = MAX_PAGE_ASSETS_BYTES,
     origin = DEFAULT_ORIGIN,
     resolveOwnerUsername = async (owner) => String(owner || ""),
     lookupUsernameOwner = () => null,
@@ -858,6 +902,41 @@ export function createWebArtifacts(
     clock = Date.now,
   } = {}
 ) {
+  const signKey = assetSignSecret ? Buffer.from(assetSignSecret) : randomBytes(32);
+
+  function signAssetToken(pageId, assetPath, expSec) {
+    return createHmac("sha256", signKey)
+      .update(`${pageId}\n${assetPath}\n${expSec}`)
+      .digest("base64url")
+      .slice(0, 32);
+  }
+
+  function verifyAssetToken(pageId, assetPath, expRaw, sigRaw) {
+    const expSec = Number(expRaw);
+    const sig = String(sigRaw || "");
+    if (!Number.isFinite(expSec) || expSec < Math.floor(clock() / 1000) || !sig || sig.length !== 32) {
+      return false;
+    }
+    const expected = signAssetToken(pageId, assetPath, Math.floor(expSec));
+    try {
+      return timingSafeEqual(Buffer.from(sig, "utf8"), Buffer.from(expected, "utf8"));
+    } catch {
+      return false;
+    }
+  }
+
+  function buildAssetPathUrl(row, asset, { signed = false } = {}) {
+    const encoded = encodePageAssetUrlPath(asset.path);
+    const params = new URLSearchParams();
+    if (asset.sha256) params.set("v", String(asset.sha256).slice(0, 16));
+    if (signed && (row.view_access || "public") !== "public") {
+      const exp = Math.floor(clock() / 1000) + ASSET_SIG_TTL_SEC;
+      params.set("exp", String(exp));
+      params.set("sig", signAssetToken(row.id, asset.path, exp));
+    }
+    const qs = params.toString();
+    return `/_page-assets/${row.id}/${encoded}${qs ? `?${qs}` : ""}`;
+  }
   db.exec(`
     CREATE TABLE IF NOT EXISTS web_pages (
       id TEXT PRIMARY KEY,
@@ -1016,9 +1095,12 @@ export function createWebArtifacts(
   async function describeRow(row, { includeHtml = false } = {}) {
     const ownerSlug = await getOwnerSlug(row.owner);
     const approvedIds = parseApprovedIds(row.approved_users_json);
-    const [approvedUsers, dbInfo] = await Promise.all([
+    const [approvedUsers, dbInfo, assetsInfo] = await Promise.all([
       formatApprovedUsers(approvedIds),
       pagesDbRoot ? pageDbInspect(pagesDbRoot, row.owner, row.id) : { bytes: 0, revision: "0" },
+      pagesAssetsRoot
+        ? pageAssetsInspect(pagesAssetsRoot, row.owner, row.id, { maxTotalBytes: maxPageAssetsBytes })
+        : { count: 0, bytes: 0, limit: maxPageAssetsBytes },
     ]);
     const pathUrl = `/${ownerSlug}/${row.slug}`;
     let rpcFunctions = [];
@@ -1051,6 +1133,9 @@ export function createWebArtifacts(
       approvedUsers,
       htmlBytes: Number(row.html_bytes ?? Buffer.byteLength(String(row.html || ""), "utf8")),
       dbBytes: Number(dbInfo.bytes || 0),
+      assetCount: Number(assetsInfo.count || 0),
+      assetBytes: Number(assetsInfo.bytes || 0),
+      assetLimitBytes: Number(assetsInfo.limit || maxPageAssetsBytes),
       createdAt: Number(row.created_at || 0),
       updatedAt: Number(row.updated_at || 0),
       ...(includeHtml ? { html: String(row.html || "") } : {}),
@@ -1313,8 +1398,128 @@ export function createWebArtifacts(
       if (!row) fail(404, "страница с таким id не найдена");
       db.prepare("DELETE FROM web_pages WHERE id = ? AND owner = ?").run(row.id, owner);
       if (pagesDbRoot) await pageDbDelete(pagesDbRoot, owner, row.id);
+      if (pagesAssetsRoot) await pageAssetsDeleteAll(pagesAssetsRoot, owner, row.id);
       emitUpdate(owner, "delete", row.id);
       return { ok: true, id: row.id };
+    }
+
+    if (op === "assets_list") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      if (!pagesAssetsRoot) fail(503, "хранилище файлов страницы не настроено");
+      const listed = await pageAssetsList(pagesAssetsRoot, owner, row.id, {
+        maxTotalBytes: maxPageAssetsBytes,
+      });
+      return {
+        ok: true,
+        id: row.id,
+        ...listed,
+        assets: listed.assets.map((a) => ({
+          ...a,
+          url: `${origin}${buildAssetPathUrl(row, a, { signed: false })}`,
+        })),
+      };
+    }
+
+    if (op === "asset_put") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      if (!pagesAssetsRoot) fail(503, "хранилище файлов страницы не настроено");
+      const rawB64 = String(body.contentBase64 || "").replace(/\s+/g, "");
+      if (!rawB64 || !/^[A-Za-z0-9+/]*={0,2}$/.test(rawB64) || rawB64.length % 4 !== 0) {
+        fail(400, "некорректный base64 в contentBase64");
+      }
+      const bytes = Buffer.from(rawB64, "base64");
+      const saved = await pageAssetsPut(pagesAssetsRoot, {
+        owner,
+        pageId: row.id,
+        assetPath: body.path,
+        bytes,
+        mime: body.mime,
+        now: clock(),
+        maxTotalBytes: maxPageAssetsBytes,
+      });
+      emitUpdate(owner, "update", row.id);
+      return {
+        ok: true,
+        id: row.id,
+        asset: {
+          ...saved.asset,
+          url: `${origin}${buildAssetPathUrl(row, saved.asset, { signed: false })}`,
+        },
+        usage: saved.usage,
+      };
+    }
+
+    if (op === "asset_upload_init") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      if (!pagesAssetsRoot) fail(503, "хранилище файлов страницы не настроено");
+      const init = await pageAssetsUploadInit(pagesAssetsRoot, {
+        owner,
+        pageId: row.id,
+        assetPath: body.path,
+        mime: body.mime,
+        totalBytes: body.totalBytes,
+        now: clock(),
+        maxTotalBytes: maxPageAssetsBytes,
+      });
+      return { ok: true, id: row.id, ...init };
+    }
+
+    if (op === "asset_upload_chunk") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      if (!pagesAssetsRoot) fail(503, "хранилище файлов страницы не настроено");
+      const rawB64 = String(body.dataBase64 || "").replace(/\s+/g, "");
+      if (!rawB64 || !/^[A-Za-z0-9+/]*={0,2}$/.test(rawB64) || rawB64.length % 4 !== 0) {
+        fail(400, "некорректный base64 в dataBase64");
+      }
+      const bytes = Buffer.from(rawB64, "base64");
+      const progress = await pageAssetsUploadChunk(pagesAssetsRoot, {
+        owner,
+        pageId: row.id,
+        uploadId: body.uploadId,
+        offset: body.offset,
+        bytes,
+        maxTotalBytes: maxPageAssetsBytes,
+      });
+      return { ok: true, id: row.id, ...progress };
+    }
+
+    if (op === "asset_upload_finish") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      if (!pagesAssetsRoot) fail(503, "хранилище файлов страницы не настроено");
+      const saved = await pageAssetsUploadFinish(pagesAssetsRoot, {
+        owner,
+        pageId: row.id,
+        uploadId: body.uploadId,
+        sha256: body.sha256,
+        now: clock(),
+        maxTotalBytes: maxPageAssetsBytes,
+      });
+      emitUpdate(owner, "update", row.id);
+      return {
+        ok: true,
+        id: row.id,
+        asset: {
+          ...saved.asset,
+          url: `${origin}${buildAssetPathUrl(row, saved.asset, { signed: false })}`,
+        },
+        usage: saved.usage,
+      };
+    }
+
+    if (op === "asset_delete") {
+      const row = getRowByOwner(owner, { id: body.id });
+      if (!row) fail(404, "страница с таким id не найдена");
+      if (!pagesAssetsRoot) fail(503, "хранилище файлов страницы не настроено");
+      const removed = await pageAssetsDelete(pagesAssetsRoot, owner, row.id, body.path, {
+        maxTotalBytes: maxPageAssetsBytes,
+      });
+      if (removed.deleted) emitUpdate(owner, "update", row.id);
+      return { ok: true, id: row.id, ...removed };
     }
 
     if (op === "sql") {
@@ -1433,12 +1638,176 @@ export function createWebArtifacts(
     sendJson(res, 200, await manage(owner, body));
   }
 
+  async function uploadAssetHttp(req, res, owner, urlObj = null) {
+    if (req.method !== "POST") fail(405, "метод не поддерживается");
+    if (!isValidOwner(owner)) fail(401, "требуется авторизация");
+    if (!pagesAssetsRoot) fail(503, "хранилище файлов страницы не настроено");
+    const parsedUrl = urlObj || new URL(req.url || "/app/api/web-artifacts/assets/upload", "http://127.0.0.1");
+    const id = String(parsedUrl.searchParams.get("id") || "").trim();
+    const assetPath = String(parsedUrl.searchParams.get("path") || "").trim();
+    const mime = String(parsedUrl.searchParams.get("mime") || req.headers["content-type"] || "").trim();
+    const row = getRowByOwner(owner, { id });
+    if (!row) fail(404, "страница с таким id не найдена");
+    const bytes = await new Promise((resolve, reject) => {
+      const chunks = [];
+      let total = 0;
+      let settled = false;
+      const doneErr = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+      req.on("data", (chunk) => {
+        if (settled) return;
+        total += chunk.length;
+        if (total > maxPageAssetsBytes) {
+          doneErr(
+            Object.assign(
+              new Error(`размер файла превышает лимит страницы (${Math.round(maxPageAssetsBytes / (1024 * 1024))} МиБ)`),
+              { status: 413 }
+            )
+          );
+          req.resume?.();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (settled) return;
+        settled = true;
+        resolve(Buffer.concat(chunks, total));
+      });
+      req.on("error", doneErr);
+    });
+    const saved = await pageAssetsPut(pagesAssetsRoot, {
+      owner,
+      pageId: row.id,
+      assetPath,
+      bytes,
+      mime,
+      now: clock(),
+      maxTotalBytes: maxPageAssetsBytes,
+    });
+    emitUpdate(owner, "update", row.id);
+    sendJson(res, 200, {
+      ok: true,
+      id: row.id,
+      asset: {
+        ...saved.asset,
+        url: `${origin}${buildAssetPathUrl(row, saved.asset, { signed: false })}`,
+      },
+      usage: saved.usage,
+    });
+  }
+
+  function parseByteRange(rangeHeader, totalSize) {
+    if (typeof rangeHeader !== "string" || !rangeHeader.trim()) return null;
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (!match) return { invalid: true };
+    const [, rawStart, rawEnd] = match;
+    if (rawStart === "" && rawEnd === "") return { invalid: true };
+    if (totalSize <= 0) return { invalid: true };
+    let start;
+    let end;
+    if (rawStart === "") {
+      const suffix = Number(rawEnd);
+      if (!Number.isFinite(suffix) || suffix <= 0) return { invalid: true };
+      start = Math.max(0, totalSize - suffix);
+      end = totalSize - 1;
+    } else {
+      start = Number(rawStart);
+      end = rawEnd === "" ? totalSize - 1 : Number(rawEnd);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize || end < start) {
+        return { invalid: true };
+      }
+      end = Math.min(end, totalSize - 1);
+    }
+    return { start, end };
+  }
+
+  async function sendAssetBinary(req, res, asset, { immutable = false } = {}) {
+    const totalSize = Number(asset.size || 0);
+    const etag = asset.sha256 ? `"${asset.sha256}"` : "";
+    const isTopDoc = String(req.headers["sec-fetch-dest"] || "").toLowerCase() === "document";
+    const safeDownloadName = path.basename(asset.path || "file").replace(/["\\\r\n]/g, "_");
+    const headers = {
+      "Content-Type": asset.mime || "application/octet-stream",
+      "Accept-Ranges": "bytes",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Expose-Headers": "Content-Length, Content-Range, ETag, X-Amadeus-SHA256",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex, nofollow",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "Cache-Control": immutable ? "private, max-age=31536000, immutable" : "private, no-cache",
+      ...(etag ? { ETag: etag, "X-Amadeus-SHA256": asset.sha256 } : {}),
+      ...(isTopDoc && isActiveHtmlLikeAsset(asset.path, asset.mime)
+        ? { "Content-Disposition": `attachment; filename="${safeDownloadName}"` }
+        : {}),
+    };
+
+    if (etag && req.headers["if-none-match"] === etag && !req.headers.range) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+
+    const parsedRange = parseByteRange(req.headers.range, totalSize);
+    if (parsedRange?.invalid) {
+      res.writeHead(416, { ...headers, "Content-Range": `bytes */${totalSize}` });
+      res.end();
+      return;
+    }
+
+    const isPartial = Boolean(parsedRange);
+    const start = isPartial ? parsedRange.start : 0;
+    const end = isPartial ? parsedRange.end : Math.max(0, totalSize - 1);
+    const length = totalSize === 0 ? 0 : end - start + 1;
+
+    res.writeHead(isPartial ? 206 : 200, {
+      ...headers,
+      "Content-Length": String(length),
+      ...(isPartial ? { "Content-Range": `bytes ${start}-${end}/${totalSize}` } : {}),
+    });
+
+    if (String(req.method || "GET").toUpperCase() === "HEAD" || length === 0) {
+      res.end();
+      return;
+    }
+
+    if (typeof res.on === "function" && typeof res.write === "function") {
+      const stream = fs.createReadStream(asset.filePath, isPartial ? { start, end } : undefined);
+      stream.on("error", () => {
+        try {
+          res.destroy?.();
+        } catch {}
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    // Fallback for lightweight unit-test mock response objects without Writable stream API
+    const fh = await fsp.open(asset.filePath, "r");
+    try {
+      const buf = Buffer.alloc(length);
+      let pos = 0;
+      while (pos < length) {
+        const { bytesRead } = await fh.read(buf, pos, length - pos, start + pos);
+        if (!bytesRead) break;
+        pos += bytesRead;
+      }
+      res.end(pos === length ? buf : buf.subarray(0, pos));
+    } finally {
+      await fh.close().catch(() => {});
+    }
+  }
+
   function extractPageUser(req) {
     const raw = String(req.headers["x-amadeus-page-user"] || "").trim();
     return isValidOwner(raw) ? raw : null;
   }
 
-  async function serve(req, res, pathname) {
+  async function serve(req, res, pathname, urlObj = null) {
     const method = String(req.method || "GET").toUpperCase();
     const baseHeaders = {
       "Cache-Control": "private, no-store",
@@ -1466,8 +1835,71 @@ export function createWebArtifacts(
       return true;
     }
 
-    // 2. Page runtime API: /_page-api/<pageId>/(me|sql|batch|usage|rpc|sync)
-    const apiMatch = /^\/_page-api\/([a-z0-9]{8,32})\/(me|sql|batch|usage|rpc|sync)$/.exec(pathname);
+    // 1b. Static page assets: /_page-assets/<pageId>/<relPath...>
+    const assetMatch = /^\/_page-assets\/([a-z0-9]{8,32})\/(.+)$/.exec(pathname);
+    if (assetMatch) {
+      if (method === "OPTIONS") {
+        res.writeHead(204, {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+          "Access-Control-Allow-Headers": "Range, If-None-Match",
+          "Access-Control-Max-Age": "600",
+        });
+        res.end();
+        return true;
+      }
+      if (!["GET", "HEAD"].includes(method)) {
+        res.writeHead(405, baseHeaders).end();
+        return true;
+      }
+      if (!pagesAssetsRoot) {
+        res.writeHead(404, baseHeaders).end();
+        return true;
+      }
+      const [, pageId, encodedTail] = assetMatch;
+      const relPath = decodePageAssetUrlPath(encodedTail);
+      if (!relPath) {
+        res.writeHead(404, baseHeaders).end();
+        return true;
+      }
+      const row = db
+        .prepare(`SELECT ${BASE_FIELDS} FROM web_pages WHERE id = ? AND published = 1`)
+        .get(pageId);
+      if (!row) {
+        res.writeHead(404, baseHeaders).end();
+        return true;
+      }
+      const parsedUrl = urlObj || new URL(req.url || pathname, "http://127.0.0.1");
+      if ((row.view_access || "public") !== "public") {
+        const sigOk = verifyAssetToken(
+          pageId,
+          relPath,
+          parsedUrl.searchParams.get("exp"),
+          parsedUrl.searchParams.get("sig")
+        );
+        if (!sigOk) {
+          const access = await evaluateAccess(row, extractPageUser(req));
+          if (!access.canView) {
+            res.writeHead(403, { ...baseHeaders, "Access-Control-Allow-Origin": "*" }).end();
+            return true;
+          }
+        }
+      }
+      const asset = await pageAssetsGet(pagesAssetsRoot, row.owner, row.id, relPath);
+      if (!asset) {
+        res.writeHead(404, { ...baseHeaders, "Access-Control-Allow-Origin": "*" }).end();
+        return true;
+      }
+      const vParam = String(parsedUrl.searchParams.get("v") || "").trim();
+      const immutable = Boolean(
+        vParam && asset.sha256 && (vParam === asset.sha256 || vParam === asset.sha256.slice(0, 16))
+      );
+      await sendAssetBinary(req, res, asset, { immutable });
+      return true;
+    }
+
+    // 2. Page runtime API: /_page-api/<pageId>/(me|sql|batch|usage|rpc|sync|assets)
+    const apiMatch = /^\/_page-api\/([a-z0-9]{8,32})\/(me|sql|batch|usage|rpc|sync|assets)$/.exec(pathname);
     if (apiMatch) {
       const [, pageId, endpoint] = apiMatch;
       const selectCols = endpoint === "rpc" || endpoint === "sync" ? `${BASE_FIELDS}, html` : BASE_FIELDS;
@@ -1487,6 +1919,54 @@ export function createWebArtifacts(
       }
       if (!access.canView) {
         sendJson(res, 403, { error: "нет доступа к странице" });
+        return true;
+      }
+
+      if (endpoint === "assets") {
+        if (!pagesAssetsRoot) {
+          sendJson(res, 503, { error: "хранилище файлов страницы не настроено" });
+          return true;
+        }
+        if (method === "GET") {
+          const listed = await pageAssetsList(pagesAssetsRoot, row.owner, row.id, {
+            maxTotalBytes: maxPageAssetsBytes,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            ...listed,
+            assets: listed.assets.map((a) => ({
+              ...a,
+              url: buildAssetPathUrl(row, a, { signed: true }),
+            })),
+          });
+          return true;
+        }
+        if (method === "POST") {
+          if (
+            !/^application\/json(?:;|$)/i.test(req.headers["content-type"] || "") ||
+            req.headers["sec-fetch-site"] === "cross-site"
+          ) {
+            sendJson(res, 403, { error: "запрос отклонён" });
+            return true;
+          }
+          const body = (await readJsonBody(req, 32 * 1024)) || {};
+          const asset = await pageAssetsGet(pagesAssetsRoot, row.owner, row.id, body.path);
+          if (!asset) {
+            sendJson(res, 404, { error: "файл страницы не найден" });
+            return true;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            path: asset.path,
+            size: asset.size,
+            mime: asset.mime,
+            sha256: asset.sha256,
+            updatedAt: asset.updatedAt,
+            url: buildAssetPathUrl(row, asset, { signed: true }),
+          });
+          return true;
+        }
+        sendJson(res, 405, { error: "метод не поддерживается" });
         return true;
       }
 
@@ -1722,5 +2202,5 @@ export function createWebArtifacts(
     return true;
   }
 
-  return { api, manage, serve };
+  return { api, manage, serve, uploadAssetHttp };
 }

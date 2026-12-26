@@ -4,6 +4,28 @@ import { PALETTE } from './constants.js';
 import { actionButton } from './ui-actions.js';
 
 const MAX_HTML_BYTES = 4 * 1024 * 1024;
+const MAX_PAGE_ASSETS_BYTES = 30 * 1024 * 1024;
+
+function sanitizeAssetSegment(raw, fallback = 'file') {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[\x00-\x1f\x7f<>:"/\\|?*#%]+/g, '_')
+    .replace(/^\.+/, '')
+    .replace(/[. ]+$/, '');
+  return cleaned.slice(0, 100) || fallback;
+}
+
+function buildAssetRelPath(folderDraft, fileName) {
+  const safeFile = sanitizeAssetSegment(fileName, 'file');
+  const rawFolder = String(folderDraft || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!rawFolder) return safeFile;
+  const segs = rawFolder
+    .split('/')
+    .map((s) => sanitizeAssetSegment(s, ''))
+    .filter(Boolean)
+    .slice(0, 7);
+  return segs.length ? `${segs.join('/')}/${safeFile}` : safeFile;
+}
 
 const VIEW_LABELS = [
   ['public', 'все'],
@@ -58,6 +80,13 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
   let editAccessId = '';
   let approvedInput = '';
 
+  let editAssetsId = '';
+  let assetsList = [];
+  let assetsTotalBytes = 0;
+  let assetsLimitBytes = MAX_PAGE_ASSETS_BYTES;
+  let assetsLoading = false;
+  let assetFolderDraft = '';
+
   let confirmDeleteId = '';
 
   const post = (body) =>
@@ -73,7 +102,82 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
     editAddressId = '';
     editAccessId = '';
     approvedInput = '';
+    editAssetsId = '';
+    assetsList = [];
+    assetsTotalBytes = 0;
+    assetsLimitBytes = MAX_PAGE_ASSETS_BYTES;
+    assetsLoading = false;
+    assetFolderDraft = '';
     confirmDeleteId = '';
+  }
+
+  async function refreshAssets(pageId) {
+    if (!pageId) return;
+    const account = getOwner();
+    assetsLoading = true;
+    draw();
+    try {
+      const res = await post({ operation: 'assets_list', id: pageId });
+      if (account !== getOwner() || editAssetsId !== pageId) return;
+      assetsList = Array.isArray(res.assets) ? res.assets : [];
+      assetsTotalBytes = Number(res.totalBytes || 0);
+      assetsLimitBytes = Number(res.maxTotalBytes || MAX_PAGE_ASSETS_BYTES);
+    } catch (e) {
+      if (account === getOwner()) showNotice?.(e?.message || 'не удалось загрузить список файлов');
+    } finally {
+      if (account === getOwner()) {
+        assetsLoading = false;
+        draw();
+      }
+    }
+  }
+
+  function chooseAssetFile(pageId) {
+    const account = getOwner();
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file || account !== getOwner()) return;
+      if (file.size < 1) {
+        showNotice?.('файл пустой');
+        return;
+      }
+      if (file.size > MAX_PAGE_ASSETS_BYTES) {
+        showNotice?.('размер файла превышает 30 мб');
+        return;
+      }
+      const relPath = buildAssetRelPath(assetFolderDraft, file.name);
+      busy = true;
+      error = '';
+      draw();
+      try {
+        const qs = new URLSearchParams({ id: pageId, path: relPath });
+        if (file.type) qs.set('mime', file.type);
+        await api(`/app/api/web-artifacts/assets/upload?${qs.toString()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file,
+        });
+        const listed = await post({ operation: 'list' });
+        ownerSlug = listed.ownerSlug || ownerSlug;
+        pages = Array.isArray(listed.pages) ? listed.pages : [];
+        if (editAssetsId === pageId) {
+          const res = await post({ operation: 'assets_list', id: pageId });
+          assetsList = Array.isArray(res.assets) ? res.assets : [];
+          assetsTotalBytes = Number(res.totalBytes || 0);
+          assetsLimitBytes = Number(res.maxTotalBytes || MAX_PAGE_ASSETS_BYTES);
+        }
+        showNotice?.(`файл ${relPath} загружен`);
+      } catch (e) {
+        error = e?.message || 'не удалось загрузить файл';
+        showNotice?.(error);
+      } finally {
+        busy = false;
+        draw();
+      }
+    };
+    input.click();
   }
 
   async function run(body = { operation: 'list' }, { onSuccess, notice } = {}) {
@@ -385,7 +489,8 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
           : 'sqlite: выкл';
         const rpcText = p.hasServerRpc ? ` · rpc: ${(p.rpcFunctions || []).length}` : '';
         const syncText = p.hasSharedSync ? ` · sync: ${(p.sharedFunctions || []).length}` : '';
-        cardLine(`доступ: ${viewText} · ${sqlText}${rpcText}${syncText} · html ${formatBytes(p.htmlBytes)}`, PALETTE.dim);
+        const assetsText = p.assetCount ? ` · файлы: ${p.assetCount} · ${formatBytes(p.assetBytes)}` : '';
+        cardLine(`доступ: ${viewText} · ${sqlText}${rpcText}${syncText}${assetsText} · html ${formatBytes(p.htmlBytes)}`, PALETTE.dim);
 
         // Divider before actions
         dividers.push(cy - cardTop);
@@ -443,6 +548,7 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
             editSlugDraft = p.slug;
             editTitleDraft = p.title || p.slug;
             editAccessId = '';
+            editAssetsId = '';
             confirmDeleteId = '';
           }
           draw();
@@ -454,9 +560,26 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
             editAccessId = p.id;
             approvedInput = '';
             editAddressId = '';
+            editAssetsId = '';
             confirmDeleteId = '';
           }
           draw();
+        });
+        cardBtn('files', editAssetsId === p.id ? 'скрыть файлы' : 'файлы', () => {
+          if (editAssetsId === p.id) {
+            editAssetsId = '';
+            draw();
+          } else {
+            editAssetsId = p.id;
+            assetsList = [];
+            assetsTotalBytes = Number(p.assetBytes || 0);
+            assetsLimitBytes = Number(p.assetLimitBytes || MAX_PAGE_ASSETS_BYTES);
+            assetFolderDraft = '';
+            editAddressId = '';
+            editAccessId = '';
+            confirmDeleteId = '';
+            void refreshAssets(p.id);
+          }
         });
         if (p.published) {
           cardBtn('unpub', 'снять', () =>
@@ -471,6 +594,7 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
           confirmDeleteId = confirmDeleteId === p.id ? '' : p.id;
           editAddressId = '';
           editAccessId = '';
+          editAssetsId = '';
           draw();
         });
         flushRow();
@@ -621,11 +745,96 @@ export function createWebPane({ api, draw, copyTextToClipboard, showNotice, getO
           flushRow();
         }
 
+        // Sub-panel: static page assets
+        if (editAssetsId === p.id) {
+          dividers.push(cy - cardTop);
+          cy++;
+          cardLine(
+            `файлы страницы · ${formatBytes(assetsTotalBytes)} / ${formatBytes(assetsLimitBytes)}`,
+            PALETTE.foreground
+          );
+          if (assetsLoading) {
+            cardLine('загрузка списка файлов…', PALETTE.dim);
+          } else if (!assetsList.length) {
+            cardLine('файлов пока нет · используй кнопку ниже или mcp pages', PALETTE.dim);
+          } else {
+            for (const item of assetsList) {
+              const delText = '[удалить]';
+              const copyText = '[копировать]';
+              const delW = textWidth(delText);
+              const copyW = textWidth(copyText);
+              const labelStr = `${item.path} · ${formatBytes(item.size)}`;
+              const nameW = Math.max(4, innerW - delW - copyW - 3);
+              body.push({
+                id: `web-as-l-${p.id}-${item.path}`,
+                type: 'text',
+                x: innerX,
+                y: cy,
+                width: nameW,
+                text: fitText(labelStr, nameW, true),
+                color: PALETTE.muted,
+              });
+              body.push({
+                id: `web-as-cp-${p.id}-${item.path}`,
+                type: 'button',
+                x: innerX + innerW - delW - copyW - 1,
+                y: cy,
+                text: copyText,
+                onActivate: async () => {
+                  const target = p.viewAccess === 'public' && item.url ? item.url : item.path;
+                  showNotice?.(
+                    (await copyTextToClipboard(target))
+                      ? p.viewAccess === 'public'
+                        ? 'ссылка скопирована'
+                        : 'путь скопирован'
+                      : 'не удалось скопировать'
+                  );
+                },
+              });
+              body.push({
+                id: `web-as-rm-${p.id}-${item.path}`,
+                type: 'button',
+                x: innerX + innerW - delW,
+                y: cy,
+                text: delText,
+                onActivate: () =>
+                  !busy &&
+                  run(
+                    { operation: 'asset_delete', id: p.id, path: item.path },
+                    {
+                      onSuccess: () => void refreshAssets(p.id),
+                      notice: `файл ${item.path} удалён`,
+                    }
+                  ),
+              });
+              cy++;
+            }
+          }
+          body.push({
+            id: `web-as-dir-${p.id}`,
+            type: 'input',
+            x: innerX,
+            y: cy++,
+            width: innerW,
+            value: assetFolderDraft,
+            label: 'папка · необязательно',
+            placeholder: 'например docs или img',
+            maxLength: 100,
+            onInput: (v) => { assetFolderDraft = v; },
+          });
+          cardBtn('as-upload', '+ загрузить файл', () => chooseAssetFile(p.id));
+          cardBtn('as-done', 'готово', () => {
+            editAssetsId = '';
+            draw();
+          });
+          flushRow();
+        }
+
         // Sub-panel: delete confirmation
         if (confirmDeleteId === p.id) {
           dividers.push(cy - cardTop);
           cy++;
-          cardLine('удалить страницу и её sqlite без восстановления?', PALETTE.muted);
+          cardLine('удалить страницу, её файлы и sqlite без восстановления?', PALETTE.muted);
           cardBtn('ok-del', 'подтвердить', () =>
             run(
               { operation: 'delete', id: p.id },

@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -22,12 +24,14 @@ test("web pages: served bridge and shell compile as browser scripts", async (t) 
   }
 });
 
-function makeFixture(t) {
+function makeFixture(t, { maxPageAssetsBytes } = {}) {
   const db = new DatabaseSync(":memory:");
   const pagesDbRoot = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-page-db-"));
+  const pagesAssetsRoot = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-page-assets-"));
   t.after(() => {
     db.close();
     fs.rmSync(pagesDbRoot, { recursive: true, force: true });
+    fs.rmSync(pagesAssetsRoot, { recursive: true, force: true });
   });
 
   const users = new Map([
@@ -39,6 +43,8 @@ function makeFixture(t) {
 
   const wa = createWebArtifacts(db, {
     pagesDbRoot,
+    pagesAssetsRoot,
+    ...(maxPageAssetsBytes ? { maxPageAssetsBytes } : {}),
     resolveOwnerUsername: async (owner) => (users.has(owner) ? `@${users.get(owner)}` : owner),
     lookupUsernameOwner: (h) => byHandle.get(String(h || "").replace(/^@+/, "").toLowerCase()) || null,
     resolveTargetIdentity: async (raw) => {
@@ -52,10 +58,13 @@ function makeFixture(t) {
     },
   });
 
-  async function req(method, pathname, { headers = {}, body = null } = {}) {
+  async function req(method, rawUrl, { headers = {}, body = null } = {}) {
+    const urlObj = new URL(rawUrl, "http://127.0.0.1");
+    const pathname = urlObj.pathname;
     const payload = body !== null ? JSON.stringify(body) : "";
     const stream = Readable.from(payload ? [Buffer.from(payload, "utf8")] : []);
     stream.method = method;
+    stream.url = rawUrl;
     stream.headers = {
       ...(body !== null ? { "content-type": "application/json" } : {}),
       ...headers,
@@ -64,24 +73,31 @@ function makeFixture(t) {
       status: 0,
       headers: {},
       body: "",
+      buffer: Buffer.alloc(0),
       writeHead(status, h = {}) {
         this.status = status;
         this.headers = h;
         return this;
       },
       end(chunk = "") {
-        this.body = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk || "");
+        if (Buffer.isBuffer(chunk)) {
+          this.buffer = chunk;
+          this.body = chunk.toString("utf8");
+        } else {
+          this.body = String(chunk || "");
+          this.buffer = Buffer.from(this.body, "utf8");
+        }
       },
     };
-    const handled = await wa.serve(stream, res, pathname);
+    const handled = await wa.serve(stream, res, pathname, urlObj);
     let json = null;
     try {
       json = JSON.parse(res.body);
     } catch {}
-    return { handled, status: res.status, headers: res.headers, body: res.body, json };
+    return { handled, status: res.status, headers: res.headers, body: res.body, buffer: res.buffer, json };
   }
 
-  return { wa, req, pagesDbRoot };
+  return { wa, req, pagesDbRoot, pagesAssetsRoot };
 }
 
 test("web pages: publish at /<username>/<pagename>, immutable id across rename, unpublish & sandbox", async (t) => {
@@ -424,9 +440,13 @@ test("pages built-in MCP server exposes page tools and read_pages_guide over std
     "delete_page",
     "page_sql",
     "page_rpc",
+    "upload_page_asset",
+    "list_page_assets",
+    "delete_page_asset",
   ]);
   assert.match(responses[2].result.content[0].text, /Пейджес Amadeus/);
   assert.match(responses[2].result.content[0].text, /application\/amadeus-server/);
+  assert.match(responses[2].result.content[0].text, /upload_page_asset/);
 });
 
 test("web pages: <script type=application/amadeus-server> strips server code, locks direct SQL to rpc-only, and runs isolated bwrap RPC", async (t) => {
@@ -685,4 +705,304 @@ test("web pages: <script type=application/amadeus-shared> runs deterministic bat
   assert.equal(aliceRes.json.rev, 3);
   assert.equal(aliceRes.json.state.count, 6);
   assert.equal(aliceRes.json.state.lastBy, "alice");
+});
+
+test("web pages: static assets (docx/svg/binary), 30 MiB quota, Range/ETag/CORS, signed private URLs & cleanup", async (t) => {
+  const { wa, req, pagesAssetsRoot } = makeFixture(t, { maxPageAssetsBytes: 2048 });
+
+  const created = await wa.manage("10001", {
+    operation: "publish",
+    slug: "vkr-course",
+    html: "<!doctype html><html><body><h1>course</h1></body></html>",
+  });
+  const pageId = created.page.id;
+  assert.equal(created.page.assetCount, 0);
+  assert.equal(created.page.assetBytes, 0);
+  assert.equal(created.page.assetLimitBytes, 2048);
+
+  // 1. Single-shot asset upload (.docx)
+  const docxBytes = Buffer.from("PK\x03\x04fake-docx-payload-0123456789");
+  const up1 = await wa.manage("10001", {
+    operation: "asset_put",
+    id: pageId,
+    path: "docs/vkr.docx",
+    contentBase64: docxBytes.toString("base64"),
+  });
+  assert.equal(up1.ok, true);
+  assert.equal(
+    up1.asset.mime,
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+  );
+  assert.equal(up1.usage.count, 1);
+  assert.equal(up1.usage.totalBytes, docxBytes.length);
+
+  // 2. Chunked upload (.svg) with SHA-256 verification
+  const svgBytes = Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>");
+  const svgSha = crypto.createHash("sha256").update(svgBytes).digest("hex");
+  const init = await wa.manage("10001", {
+    operation: "asset_upload_init",
+    id: pageId,
+    path: "img/diagram.svg",
+    totalBytes: svgBytes.length,
+  });
+  assert.equal(init.ok, true);
+  await wa.manage("10001", {
+    operation: "asset_upload_chunk",
+    id: pageId,
+    uploadId: init.uploadId,
+    offset: 0,
+    dataBase64: svgBytes.subarray(0, 20).toString("base64"),
+  });
+  await wa.manage("10001", {
+    operation: "asset_upload_chunk",
+    id: pageId,
+    uploadId: init.uploadId,
+    offset: 20,
+    dataBase64: svgBytes.subarray(20).toString("base64"),
+  });
+  const fin = await wa.manage("10001", {
+    operation: "asset_upload_finish",
+    id: pageId,
+    uploadId: init.uploadId,
+    sha256: svgSha,
+  });
+  assert.equal(fin.ok, true);
+  assert.equal(fin.asset.mime, "image/svg+xml");
+  assert.equal(fin.usage.count, 2);
+
+  // 3. Quota enforcement (2048 bytes in fixture; default is 30 MiB)
+  await assert.rejects(
+    () =>
+      wa.manage("10001", {
+        operation: "asset_put",
+        id: pageId,
+        path: "big.bin",
+        contentBase64: Buffer.alloc(2000, 7).toString("base64"),
+      }),
+    { status: 413 }
+  );
+
+  // Overwriting an existing file replaces its previous size against quota cleanly
+  const upReplace = await wa.manage("10001", {
+    operation: "asset_put",
+    id: pageId,
+    path: "docs/vkr.docx",
+    contentBase64: Buffer.from("PK\x03\x04updated-docx-bytes").toString("base64"),
+  });
+  assert.equal(upReplace.usage.count, 2);
+
+  // 4. Public serving: CORS, ETag/304, Range/206, CSP sandbox, attachment on top-level SVG
+  const optRes = await req("OPTIONS", `/_page-assets/${pageId}/docs/vkr.docx`);
+  assert.equal(optRes.status, 204);
+  assert.equal(optRes.headers["Access-Control-Allow-Origin"], "*");
+
+  const getRes = await req("GET", `/_page-assets/${pageId}/docs/vkr.docx`);
+  assert.equal(getRes.status, 200);
+  assert.equal(getRes.body, "PK\x03\x04updated-docx-bytes");
+  assert.equal(getRes.headers["Access-Control-Allow-Origin"], "*");
+  assert.equal(getRes.headers["Content-Security-Policy"], "default-src 'none'; sandbox");
+  assert.equal(getRes.headers["X-Content-Type-Options"], "nosniff");
+  assert.ok(getRes.headers.ETag);
+
+  const notMod = await req("GET", `/_page-assets/${pageId}/docs/vkr.docx`, {
+    headers: { "if-none-match": getRes.headers.ETag },
+  });
+  assert.equal(notMod.status, 304);
+
+  const partial = await req("GET", `/_page-assets/${pageId}/docs/vkr.docx`, {
+    headers: { range: "bytes=4-10" },
+  });
+  assert.equal(partial.status, 206);
+  assert.equal(partial.body, "updated");
+  assert.match(partial.headers["Content-Range"], /^bytes 4-10\//);
+
+  const svgDoc = await req("GET", `/_page-assets/${pageId}/img/diagram.svg`, {
+    headers: { "sec-fetch-dest": "document" },
+  });
+  assert.equal(svgDoc.status, 200);
+  assert.match(svgDoc.headers["Content-Disposition"], /attachment/);
+
+  // 5. Private page (viewAccess: approved): direct access denied, HMAC-signed URL from /_page-api/<id>/assets works without cookie!
+  await wa.manage("10001", {
+    operation: "update",
+    id: pageId,
+    viewAccess: "approved",
+    approvedUsers: ["@bob"],
+  });
+
+  const anonDirect = await req("GET", `/_page-assets/${pageId}/docs/vkr.docx`);
+  assert.equal(anonDirect.status, 403);
+
+  const charlieApi = await req("GET", `/_page-api/${pageId}/assets`, {
+    headers: { "x-amadeus-page-user": "30003" },
+  });
+  assert.equal(charlieApi.status, 403);
+
+  const bobSign = await req("POST", `/_page-api/${pageId}/assets`, {
+    headers: { "x-amadeus-page-user": "20002" },
+    body: { path: "docs/vkr.docx" },
+  });
+  assert.equal(bobSign.status, 200);
+  assert.match(bobSign.json.url, /exp=\d+&sig=/);
+
+  // Fetch signed URL with NO cookie (exactly like <iframe sandbox> Origin: null!)
+  const signedGet = await req("GET", bobSign.json.url);
+  assert.equal(signedGet.status, 200);
+  assert.equal(signedGet.body, "PK\x03\x04updated-docx-bytes");
+
+  // Tampered signature is rejected
+  const tampered = await req("GET", bobSign.json.url.replace(/sig=[^&]+/, "sig=" + "a".repeat(32)));
+  assert.equal(tampered.status, 403);
+
+  // Unpublish hides asset even with valid signature
+  await wa.manage("10001", { operation: "unpublish", id: pageId });
+  assert.equal((await req("GET", bobSign.json.url)).status, 404);
+
+  // Delete removes asset directory from disk
+  await wa.manage("10001", { operation: "delete", id: pageId });
+  assert.equal(fs.existsSync(path.join(pagesAssetsRoot, "10001", pageId)), false);
+});
+
+test("pages MCP: publish_page(htmlPath) and upload_page_asset(filePath) stream directly from disk (small + chunked)", async (t) => {
+  const { wa } = makeFixture(t);
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-page-mcp-"));
+  const htmlFile = path.join(workDir, "site.html");
+  const smallDoc = path.join(workDir, "notes.docx");
+  const bigBin = path.join(workDir, "archive.bin");
+  fs.writeFileSync(htmlFile, "<!doctype html><html><body><h1>from-disk</h1></body></html>", "utf8");
+  fs.writeFileSync(smallDoc, Buffer.from("PK\x03\x04small-docx-disk"));
+  // > 2 MiB to exercise chunked upload over legacy-chat JSON bridge!
+  const bigPayload = crypto.randomBytes(2 * 1024 * 1024 + 12345);
+  fs.writeFileSync(bigBin, bigPayload);
+
+  const opMap = {
+    list_pages: "list",
+    read_page: "read",
+    publish_page: "publish",
+    update_page: "update",
+    unpublish_page: "unpublish",
+    delete_page: "delete",
+    page_sql: "sql",
+    page_rpc: "rpc",
+    list_page_assets: "assets_list",
+    upload_page_asset: "asset_put",
+    page_asset_upload_init: "asset_upload_init",
+    page_asset_upload_chunk: "asset_upload_chunk",
+    page_asset_upload_finish: "asset_upload_finish",
+    delete_page_asset: "asset_delete",
+  };
+  const actionsSeen = [];
+  const bridgeServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", async () => {
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        actionsSeen.push(body.action);
+        const result = await wa.manage("10001", { ...body, operation: opMap[body.action] });
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
+      } catch (err) {
+        res
+          .writeHead(err.status || 400, { "Content-Type": "application/json" })
+          .end(JSON.stringify({ ok: false, error: err.message }));
+      }
+    });
+  });
+  await new Promise((r) => bridgeServer.listen(0, "127.0.0.1", r));
+  const port = bridgeServer.address().port;
+
+  const mcpScript = fileURLToPath(new URL("./amadeus-pc-mcp.mjs", import.meta.url));
+  const child = spawn(process.execPath, [mcpScript], {
+    env: {
+      ...process.env,
+      AMADEUS_ONLY_PAGES: "1",
+      AMADEUS_LEGACY_API_URL: `http://127.0.0.1:${port}/internal/legacy-chat`,
+      AMADEUS_LEGACY_TOKEN: "test-token",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  t.after(async () => {
+    try { child.kill(); } catch {}
+    await new Promise((r) => bridgeServer.close(r));
+    fs.rmSync(workDir, { recursive: true, force: true });
+  });
+
+  const pending = new Map();
+  let buf = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    buf += chunk;
+    let idx;
+    while ((idx = buf.indexOf("\n")) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+
+  let rpcId = 0;
+  const callRpc = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = ++rpcId;
+      const timer = setTimeout(() => reject(new Error(`MCP timeout for ${method}`)), 20_000);
+      pending.set(id, (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      });
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+
+  await callRpc("initialize", { protocolVersion: "2024-11-05", clientInfo: { name: "test", version: "1" }, capabilities: {} });
+
+  // 1. publish_page using htmlPath (no inline html!)
+  const pubResp = await callRpc("tools/call", {
+    name: "publish_page",
+    arguments: { slug: "disk-site", htmlPath: htmlFile },
+  });
+  const pubData = JSON.parse(pubResp.result.content[0].text);
+  assert.equal(pubData.ok, true);
+  const pageId = pubData.page.id;
+
+  // 2. Small file upload via filePath (single-shot)
+  const smallResp = await callRpc("tools/call", {
+    name: "upload_page_asset",
+    arguments: { id: pageId, path: "docs/notes.docx", filePath: smallDoc },
+  });
+  const smallData = JSON.parse(smallResp.result.content[0].text);
+  assert.equal(smallData.ok, true);
+  assert.equal(smallData.asset.size, 19);
+
+  // 3. Large (>2 MiB) file upload via filePath (chunked init -> chunk -> finish with sha256)
+  const bigResp = await callRpc("tools/call", {
+    name: "upload_page_asset",
+    arguments: { id: pageId, path: "data/archive.bin", filePath: bigBin },
+  });
+  const bigData = JSON.parse(bigResp.result.content[0].text);
+  assert.equal(bigData.ok, true);
+  assert.equal(bigData.asset.size, bigPayload.length);
+  assert.equal(bigData.asset.sha256, crypto.createHash("sha256").update(bigPayload).digest("hex"));
+  assert.ok(actionsSeen.includes("page_asset_upload_init"));
+  assert.ok(actionsSeen.includes("page_asset_upload_chunk"));
+  assert.ok(actionsSeen.includes("page_asset_upload_finish"));
+
+  // 4. list_page_assets and delete_page_asset
+  const listResp = await callRpc("tools/call", {
+    name: "list_page_assets",
+    arguments: { id: pageId },
+  });
+  const listData = JSON.parse(listResp.result.content[0].text);
+  assert.equal(listData.count, 2);
+
+  const delResp = await callRpc("tools/call", {
+    name: "delete_page_asset",
+    arguments: { id: pageId, path: "data/archive.bin" },
+  });
+  const delData = JSON.parse(delResp.result.content[0].text);
+  assert.equal(delData.deleted, true);
+  assert.equal(delData.usage.count, 1);
 });

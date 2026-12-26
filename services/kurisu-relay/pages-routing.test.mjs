@@ -127,6 +127,23 @@ test("relay routes /<username>/<pagename>, isolates amadeus_page cookie from /ap
   assert.equal(syncReq.status, 200);
   assert.equal(syncReq.json.pageUser, "364441410");
 
+  const assetsApiReq = await httpReq(relayPort, "GET", "/_page-api/aabbcc112233/assets", {
+    cookie: pageCookie,
+  });
+  assert.equal(assetsApiReq.status, 200);
+  assert.equal(assetsApiReq.json.pageUser, "364441410");
+
+  // 3b. /_page-assets/<id>/<path> preserves query string (?v=&exp=&sig=) and passes amadeus_page cookie
+  const assetReq = await httpReq(relayPort, "GET", "/_page-assets/aabbcc112233/docs/vkr.docx?v=abc123&exp=9999999999&sig=deadbeef", {
+    cookie: pageCookie,
+  });
+  assert.equal(assetReq.status, 200);
+  assert.equal(assetReq.json.pageUser, "364441410");
+  assert.equal(
+    received[received.length - 1].url,
+    "/_page-assets/aabbcc112233/docs/vkr.docx?v=abc123&exp=9999999999&sig=deadbeef"
+  );
+
   // 4. CRITICAL SECURITY CHECK: amadeus_page cookie NEVER grants access to /app/api/*
   const appApiRes = await httpReq(relayPort, "GET", "/app/api/me", { cookie: pageCookie });
   assert.equal(appApiRes.status, 401);

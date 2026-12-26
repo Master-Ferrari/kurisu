@@ -974,6 +974,12 @@ export async function handleInternalToolsRoutes({
         "delete_page",
         "page_sql",
         "page_rpc",
+        "list_page_assets",
+        "upload_page_asset",
+        "page_asset_upload_init",
+        "page_asset_upload_chunk",
+        "page_asset_upload_finish",
+        "delete_page_asset",
       ].includes(action)
     ) {
       if (!scope.pageToolsEnabled) {
@@ -989,7 +995,7 @@ export async function handleInternalToolsRoutes({
         }
         return true;
       }
-      const isMutation = action !== "list_pages" && action !== "read_page";
+      const isMutation = !["list_pages", "read_page", "list_page_assets"].includes(action);
       if (!callerSession || scope.purpose !== "legacy-chat" || (callerSession.readOnly && isMutation)) {
         sendJson(res, 403, { ok: false, error: "доступ запрещён" });
         return true;
@@ -1003,6 +1009,12 @@ export async function handleInternalToolsRoutes({
         delete_page: "delete",
         page_sql: "sql",
         page_rpc: "rpc",
+        list_page_assets: "assets_list",
+        upload_page_asset: "asset_put",
+        page_asset_upload_init: "asset_upload_init",
+        page_asset_upload_chunk: "asset_upload_chunk",
+        page_asset_upload_finish: "asset_upload_finish",
+        delete_page_asset: "asset_delete",
       };
       sendJson(res, 200, await webArtifacts.manage(scope.owner, { ...body, operation: opMap[action] }));
       return true;

@@ -1171,12 +1171,15 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
       if (['GET', 'HEAD'].includes(req.method) && /^\/_page-frame\/[a-z0-9]{8,32}$/.test(urlPath)) {
         return proxyToChatApi(req, res, null, urlPath, { pageUser: verifyPageCookie(req) });
       }
-      if (['GET', 'POST'].includes(req.method) && /^\/_page-api\/[a-z0-9]{8,32}\/(?:me|sql|batch|usage|rpc|sync)$/.test(urlPath)) {
+      if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) && /^\/_page-assets\/[a-z0-9]{8,32}\/.+$/.test(urlPath)) {
+        return proxyToChatApi(req, res, null, urlPath + queryStr, { pageUser: verifyPageCookie(req) });
+      }
+      if (['GET', 'POST'].includes(req.method) && /^\/_page-api\/[a-z0-9]{8,32}\/(?:me|sql|batch|usage|rpc|sync|assets)$/.test(urlPath)) {
         return proxyToChatApi(req, res, null, urlPath, { pageUser: verifyPageCookie(req) });
       }
       if (['GET', 'HEAD'].includes(req.method) &&
           /^\/[a-zA-Z0-9_]{3,32}\/[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?\/?$/.test(urlPath) &&
-          !/^\/(?:app|admin|internal|api|auth|health|device|enroll|assets|web-assets|snapshots|dist|downloads|static|help|cdn-cgi|console|plugins|_page-api|_page-sdk|_page-frame)\//.test(urlPath.toLowerCase())) {
+          !/^\/(?:app|admin|internal|api|auth|health|device|enroll|assets|web-assets|snapshots|dist|downloads|static|help|cdn-cgi|console|plugins|_page-api|_page-sdk|_page-frame|_page-assets)\//.test(urlPath.toLowerCase())) {
         return proxyToChatApi(req, res, null, urlPath, { pageUser: verifyPageCookie(req) });
       }
     }

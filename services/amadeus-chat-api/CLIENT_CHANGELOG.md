@@ -3,6 +3,17 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## /557 · 2026-12-26
+
+### Официальный клиент и Пейджес
+- В Amadeus Pages добавлена поставка статических и бинарных файлов вместе со страницей (`.docx`, `.pdf`, изображения, аудио, видео, шрифты, `.glb`, `.wasm`, JSON/CSV — до **30 МиБ суммарно на страницу**, до 256 файлов):
+  - MCP `pages` пополнен инструментами `upload_page_asset`, `list_page_assets`, `delete_page_asset` (загрузка с диска по `filePath` мимо токенов, с чанкованием для крупных файлов через Core/Node) и параметром `htmlPath` в `publish_page` / `update_page`;
+  - в клиентский SDK страниц добавлен `window.amadeus.assets` (`url(path)`, `fetch(path)`, `list()`), работающий одинаково и для публичных, и для закрытых (`amadeus`/`approved`/`owner`) страниц за счёт короткоживущих HMAC-подписанных ссылок, с CORS, `ETag`/`304`, `Range`/`206` и `CSP: sandbox`;
+  - в панели «пейджес» (`public/modules/web-artifacts.js`) добавлен счётчик файлов в карточке страницы и подпанель `[файлы]` с просмотром, загрузкой (`POST /app/api/web-artifacts/assets/upload`), копированием и удалением файлов.
+
+### Что обновлять в альтернативных клиентах
+- Опционально: отображайте `assetCount` / `assetBytes` из `POST /app/api/web-artifacts` (`operation: "list"`) и используйте операции `assets_list`, `asset_delete` и `POST /app/api/web-artifacts/assets/upload?id=<id>&path=<path>` для управления файлами страниц.
+
 ## /556 · 2026-12-26
 
 ### Официальный клиент

@@ -432,8 +432,14 @@ export function createChatApiServer({
 
   const NO_STORE = "no-store, no-cache, must-revalidate";
   const pagesDbRoot = path.join(path.dirname(dbPath || STATE_PATH), "page-dbs");
+  const pagesAssetsRoot = path.join(path.dirname(dbPath || STATE_PATH), "page-assets");
+  const pageAssetSignSecret = internalKey
+    ? crypto.createHmac("sha256", internalKey).update("amadeus-page-assets-v1").digest()
+    : crypto.randomBytes(32);
   const webArtifacts = createWebArtifacts(db.rawDb, {
     pagesDbRoot,
+    pagesAssetsRoot,
+    assetSignSecret: pageAssetSignSecret,
     resolveOwnerUsername,
     lookupUsernameOwner: (handle) => db.findOwnerByTgUsername(handle),
     resolveTargetIdentity: (target) => adminService.resolveTargetIdentity(target),
@@ -689,7 +695,7 @@ export function createChatApiServer({
       }
 
       if (await chatSnapshots.serve(req, res, pathname, urlObj)) return;
-      if (await webArtifacts.serve(req, res, pathname)) return;
+      if (await webArtifacts.serve(req, res, pathname, urlObj)) return;
       if (!pathname.startsWith("/app/api/") && !pathname.startsWith("/app/clients/")) {
         return sendJson(res, 404, { error: "Not found" });
       }
@@ -718,6 +724,10 @@ export function createChatApiServer({
           assetVersion,
         })
       ) {
+        return;
+      }
+      if (pathname === "/app/api/web-artifacts/assets/upload") {
+        await webArtifacts.uploadAssetHttp(req, res, owner, urlObj);
         return;
       }
       if (pathname === "/app/api/web-artifacts") {
