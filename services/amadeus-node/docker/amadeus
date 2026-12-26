@@ -155,7 +155,7 @@ wait_ready() {
   for i in $(seq 1 110); do
     state=$(container_state "$name")
     if [[ "$state" == running ]]; then
-      if "$engine" exec -u node "$name" sh -c 'test -S /channel/update.sock && test -S /channel/node.sock && { test ! -f /channel/binding.json || test -f /tmp/registered; }' </dev/null >/dev/null 2>&1; then
+      if "$engine" exec -u node "$name" sh -c 'test -S /channel/update.sock && test -S /channel/node.sock' </dev/null >/dev/null 2>&1; then
         return 0
       fi
     elif [[ "$state" == exited || "$state" == dead || "$state" == missing ]]; then
