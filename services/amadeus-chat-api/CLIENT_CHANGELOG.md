@@ -3,6 +3,17 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## /559 · 2026-12-26
+
+### Официальный клиент, админка и спутники `amadeus-workspace`
+- Добавлен изолированный Linux-контейнер-спутник `amadeus-workspace` (`docker | podman`, без Docker-in-Docker, постоянные `$HOME` и папки проектов пользователей с изоляцией ФС и процессов через `bwrap`, автообновления из Hub и раздача `/workspace/install.sh`):
+  - HTTP/SSE-туннель `/app/workspace/v1/{pair,connect,data}`, реестр `ws1+`, управление инвайтами, правами пользователей и автообновлениями в админке (`POST /admin/api/workspace-enrollment`, `POST /admin/api/workspace-access`, вкладки `wsX` и кнопка `[+ среда]`);
+  - поддержка типа среды `mode: "ws"` (`{ mode: "ws", wsId, relPath, name, label }`, сольно и внутри `mode: "multi"`) в диалогах, дефолтах проектов, промптах и MCP `pc` (`status`, `list`, `read`, `write`, `edit` с диффами, `search`, `exec` через `bwrap` с `pcApprovals`/`autoApprove`/`readOnly`, `transfer`);
+  - интеграция онлайн-спутников `ws1+` в модалку выбора среды (`GET /app/api/ws/dirs`, `POST /app/api/ws/mkdir`), «обзор сред» (`/app/api/storage/*` с `wsId`) и интерактивную веб-консоль `xterm` (`device: "ws:ws1"`, режимы `[дом]` и `[<проект>]` без десктопного `permit`).
+
+### Что обновлять в альтернативных клиентах
+- Опционально: отображайте поле `workspaces` из `GET /app/api/me` и `GET /app/api/devices`, поддерживайте `mode: "ws"` в выборе среды диалога и устройства `kind: "ws"` (`ws:ws1`) в `POST /app/api/console/{devices,open}`.
+
 ## /558 · 2026-12-26
 
 ### Официальный клиент, админка и API нод

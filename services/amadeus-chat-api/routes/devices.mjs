@@ -360,6 +360,7 @@ export async function handleDeviceAndMetaRoutes({
   agentId,
   db,
   nodes,
+  workspaces = null,
   codexEngine,
   agyEngine,
   claudeEngine = null,
@@ -471,7 +472,26 @@ export async function handleDeviceAndMetaRoutes({
       activeDevices,
       pairedDevices,
       devices,
+      workspaces: workspaces ? workspaces.list(owner) : [],
       thinkingDefault: "medium",
+    });
+    return true;
+  }
+
+  // GET /app/api/devices
+  if (req.method === "GET" && pathname === "/app/api/devices") {
+    const force = urlObj.searchParams.get("refresh") === "1";
+    const snap = await pilotCache.get(owner, { force });
+    const { folder, activeDevices, pairedDevices, devices } = buildUnifiedDevicesList(
+      snap.d,
+      snap.b
+    );
+    sendJson(res, 200, {
+      folder,
+      activeDevices,
+      pairedDevices,
+      devices,
+      workspaces: workspaces ? workspaces.list(owner) : [],
     });
     return true;
   }

@@ -64,6 +64,12 @@ export function checkIndex({ manifest, signature }, key, floor = 0, expectedChan
         !validHash(n.sha256) || !Number.isSafeInteger(n.size) || n.size < 1 || n.size > 16 * 1024 ** 2)
       fail("unsupported node hub release");
   }
+  if (manifest.workspace !== undefined && manifest.workspace !== null) {
+    const w = manifest.workspace;
+    if (!Number.isSafeInteger(w.version) || w.version < 1 || w.format !== 1 ||
+        !validHash(w.sha256) || !Number.isSafeInteger(w.size) || w.size < 1 || w.size > 16 * 1024 ** 2)
+      fail("unsupported workspace hub release");
+  }
   return manifest;
 }
 
@@ -221,6 +227,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
       availableCoreVersion: coreVer,
       alreadyNotified,
       nodeVersion: !needsCore && index.node ? index.node.version : null,
+      workspaceVersion: !needsCore && index.workspace ? index.workspace.version : null,
       webVersion: !needsCore && index.web ? index.web.version : null,
     })).then(sent => {
       if (sent && coreVer && !alreadyNotified) writeReleaseState({ notifiedVersion: coreVer });
@@ -337,6 +344,20 @@ export function createHub(dir, transport = fetch, opts = {}) {
     const src = await blob(index.node, controller.signal);
     return { version: index.node.version, bytes: fs.readFileSync(src) };
   }
+  async function workspaceRelease() {
+    if (!enabled() || !index || coreNeedsUpdate() || !index.workspace) return null;
+    controller ??= new AbortController();
+    const src = await blob(index.workspace, controller.signal);
+    return {
+      version: index.workspace.version,
+      sha256: index.workspace.sha256,
+      size: index.workspace.size,
+      bytes: fs.readFileSync(src),
+    };
+  }
+  function workspaceVersion() {
+    return enabled() ? (index?.workspace?.version ?? null) : null;
+  }
 
   function coreStatus() {
     const state = readReleaseState();
@@ -355,6 +376,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
       latestVersion,
       availableVersion,
       nodeVersion: enabled() && index?.node ? index.node.version : null,
+      workspaceVersion: enabled() && index?.workspace ? index.workspace.version : null,
       desktopVersion: enabled() && index?.desktop ? index.desktop : null,
       updating: Boolean(preparingCore),
       pendingNext: state.next || 0,
@@ -430,7 +452,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
   }
 
   return {
-    start, stop, configure, webRoot, artifact, catalog, refresh, nodeRelease,
+    start, stop, configure, webRoot, artifact, catalog, refresh, nodeRelease, workspaceRelease, workspaceVersion,
     coreStatus, coreNeedsUpdate, prepareCoreUpdate, cancelCoreUpdate, requestRestartMarker, setUpdateListener,
     updateMode: () => config.updateMode,
     autoUpdate: () => config.autoUpdate,
@@ -439,6 +461,7 @@ export function createHub(dir, transport = fetch, opts = {}) {
           web: index.web.version,
           core: index.core ? index.core.version : null,
           node: index.node ? index.node.version : null,
+          workspace: index.workspace ? index.workspace.version : null,
           desktop: index.desktop || null,
           changelog: index.changelog,
         }

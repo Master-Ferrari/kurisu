@@ -3,7 +3,7 @@ import { isLegacySessionKey, LEGACY_CAPABILITIES } from "../legacy-reader.mjs";
 import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { findOnlinePc } from "../pc-workspace-proxy.mjs";
 import { createDialog, VALID_THINKING } from "../create-dialog.mjs";
-import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec, resolveDefaultUserBase } from "../sandbox.mjs";
+import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec, normalizeWsRelPath, resolveDefaultUserBase } from "../sandbox.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { createDraftAttachmentHelper } from "../draft-attachments.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
@@ -55,6 +55,7 @@ export async function handleSessionRoutes({
   chatOrchestrator,
   telegramBridge,
   nodes,
+  workspaces = null,
   codexEngine,
   agyEngine,
   claudeEngine = null,
@@ -162,6 +163,38 @@ export async function handleSessionRoutes({
         ),
         localPath: String(share?.localPath || rawWs.localPath || ""),
         ...(matchedOnline?.multiShare || rawWs.shareId ? { shareId: String(share?.id || rawWs.shareId || "") } : {}),
+      };
+    }
+    if (rawWs.mode === "ws") {
+      const wsId = String(rawWs.wsId || "").trim();
+      if (!/^ws[1-9]\d{0,5}$/.test(wsId)) {
+        if (strictVm) {
+          throw Object.assign(new Error("некорректный идентификатор среды"), { status: 400 });
+        }
+        return { mode: "none" };
+      }
+      const relPath = normalizeWsRelPath(rawWs.relPath ?? ".");
+      if (relPath === null) {
+        if (strictVm) {
+          throw Object.assign(new Error("некорректный путь папки в среде"), { status: 400 });
+        }
+        return { mode: "none" };
+      }
+      const wsInfo = workspaces?.inspect ? workspaces.inspect(owner, wsId) : { id: wsId, label: wsId };
+      if (!wsInfo) {
+        if (strictVm) {
+          throw Object.assign(new Error(`нет доступа к среде ${wsId}`), { status: 403 });
+        }
+        return { mode: "none" };
+      }
+      const fallbackName = relPath === "." ? (rawWs.name || "projects") : relPath.split("/").pop();
+      const label = String(wsInfo.name || rawWs.label || wsId).slice(0, 80);
+      return {
+        mode: "ws",
+        wsId,
+        relPath,
+        name: String(rawWs.name || fallbackName).slice(0, 120),
+        ...(label ? { label } : {}),
       };
     }
     return { mode: "none" };

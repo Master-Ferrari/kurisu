@@ -7,6 +7,7 @@ on:
       - "services/amadeus-core/**"
       - "services/amadeus-chat-api/**"
       - "services/amadeus-node/**"
+      - "services/amadeus-workspace/**"
       - "services/kurisu-relay/**"
       - ".github/workflows/core-docker.yml"
 permissions:
@@ -25,9 +26,10 @@ jobs:
           node-version: "24"
       - name: Syntax check Core, API, Relay and Hub sources
         run: |
-          find services/amadeus-chat-api services/kurisu-relay services/amadeus-hub services/amadeus-core -type f \( -name '*.mjs' -o -name '*.js' \) -print0 | xargs -0 -n1 node --check
+          find services/amadeus-chat-api services/kurisu-relay services/amadeus-hub services/amadeus-core services/amadeus-workspace -type f \( -name '*.mjs' -o -name '*.js' \) -print0 | xargs -0 -n1 node --check
           bash -n services/amadeus-core/install.sh
           bash -n services/amadeus-core/amadeus
+          bash -n services/amadeus-workspace/install.sh services/amadeus-workspace/amadeus services/amadeus-workspace/supervise.sh services/amadeus-workspace/test-workspace.sh
       - name: Run Core API, Hub and Safe-Restart tests
         working-directory: services/amadeus-chat-api
         run: |

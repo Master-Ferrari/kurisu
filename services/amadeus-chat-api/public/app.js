@@ -407,6 +407,8 @@ const sharedState = {
   lastSseSeq: 0,
   liveStatusBySession: {},
   vmBrowse: { rootId: '', relPath: '.', roots: [], dirs: [], newDirName: '', loading: false, error: '' },
+  workspaces: [],
+  wsBrowse: {},
   es: null,
   splashLayout: { logoX: 1, logoY: 20 },
 };
@@ -2955,7 +2957,7 @@ function buildSessionItems(innerW) {
 
   // Uniform sidebar responsiveness: tags (without []) live in their own vertically aligned column,
   // FIRST hide node tag, THEN hide workspace tag, THEN hide engine/tg tags, THEN hide date (for ALL rows).
-  const wsTags = new Map(state.sessions.map(s => [s.key, workspaceSidebarTag(s.workspace, state.me?.devices)]));
+  const wsTags = new Map(state.sessions.map(s => [s.key, workspaceSidebarTag(s.workspace, state.me?.devices, state.workspaces)]));
   let wsTagWidth = 0;
   for (const tag of wsTags.values()) wsTagWidth = Math.max(wsTagWidth, tag.text.length);
   const hasAnyTg = state.sessions.some((s) => s.source === 'telegram');
@@ -3405,6 +3407,15 @@ function applyMe(me) {
     }
   }
   state.me = { ...me, devices: numberDevices(me.devices || [], me.pairedDevices || []) };
+  if (ownerChanged) {
+    state.workspaces = Array.isArray(me.workspaces) ? me.workspaces : [];
+    state.wsBrowse = {};
+  } else if (Array.isArray(me.workspaces)) {
+    state.workspaces = me.workspaces;
+  } else if (!Array.isArray(state.workspaces)) {
+    state.workspaces = [];
+  }
+  syncAllStorageWorkspaceRoots();
   if (me?.desktopLatestVersion) state.desktopLatestVersion = String(me.desktopLatestVersion).trim();
   if (getNative()) void syncDescriptions(state, api);
   if (ownerChanged) pluginRuntime.bootFromLocalDevice();
@@ -3642,6 +3653,7 @@ function getUiCtx(pane = state) {
     loadAuthenticatedData,
     loadLimits,
     loadVmDirs,
+    loadWsDirs,
     bindWorkspace,
     respondToPcApproval,
     approvePendingDevice,
@@ -4407,7 +4419,9 @@ function buildPaneWorkspace(rect, consoleRects = null) {
       ];
     } else {
       const sheet = resolvePaneSheet(pane, width, height, pane.rightView === 'storage' ? 6 : 4);
+      if (pane.rightView === 'storage') syncStorageWorkspaceRoots(pane.storage);
       content = buildArtifactsPaneItemsMod(getUiCtx(pane), 0, 0, width, height, headerReserve, headerInset, sheet);
+      if (pane.rightView === 'storage') enhanceStorageWsItems(content, pane.storage);
       if (sheet) content.push(...sheet.items);
     }
     content.push(...nav);
@@ -7237,7 +7251,7 @@ async function openProjectWorkspacePicker(projectDefaultsModal) {
   const draftWs = packWorkspace(allowedItems, state.me?.devices || []);
   const vmItem = vmEnabled ? allowedItems.find((i) => i.mode === 'vm') || null : null;
   const first = allowedItems[0] || null;
-  const initialTab = first?.mode === 'vm' && vmEnabled ? 'vm' : first?.mode === 'host' && isAdmin ? 'host' : '';
+  const initialTab = first?.mode === 'ws' && first.wsId ? 'ws:' + first.wsId : first?.mode === 'vm' && vmEnabled ? 'vm' : first?.mode === 'host' && isAdmin ? 'host' : '';
   state.modal = {
     kind: 'workspace',
     tab: initialTab,
@@ -7247,6 +7261,10 @@ async function openProjectWorkspacePicker(projectDefaultsModal) {
   };
   draw();
   refreshMe(true);
+  const wsItem = allowedItems.find((i) => i.mode === 'ws' && i.wsId) || null;
+  if (wsItem && (state.workspaces || []).some((w) => w?.id === wsItem.wsId && w.online)) {
+    loadWsDirs(wsItem.wsId, '.').catch(() => {});
+  }
   if (vmItem) {
     await loadVmDirs(vmItem.rootId || state.vmBrowse.rootId, vmItem.relPath || '.');
   }
@@ -8323,7 +8341,7 @@ async function openWorkspaceModal(s) {
   const draftWs = packWorkspace(allowedItems, state.me?.devices || []);
   const vmItem = vmEnabled ? allowedItems.find((i) => i.mode === 'vm') || null : null;
   const first = allowedItems[0] || null;
-  const initialTab = first?.mode === 'vm' && vmEnabled ? 'vm' : first?.mode === 'host' && isAdmin ? 'host' : '';
+  const initialTab = first?.mode === 'ws' && first.wsId ? 'ws:' + first.wsId : first?.mode === 'vm' && vmEnabled ? 'vm' : first?.mode === 'host' && isAdmin ? 'host' : '';
   state.modal = {
     kind: 'workspace',
     sessionKey: s.key,
@@ -8333,6 +8351,10 @@ async function openWorkspaceModal(s) {
   };
   draw();
   refreshMe(true);
+  const wsItem = allowedItems.find((i) => i.mode === 'ws' && i.wsId) || null;
+  if (wsItem && (state.workspaces || []).some((w) => w?.id === wsItem.wsId && w.online)) {
+    loadWsDirs(wsItem.wsId, '.').catch(() => {});
+  }
   if (vmItem) {
     await loadVmDirs(vmItem.rootId || state.vmBrowse.rootId, vmItem.relPath || '.');
   }
@@ -8374,6 +8396,35 @@ async function loadVmDirs(rootId, relPath) {
   }
 }
 
+async function loadWsDirs(wsId, relPath = '.') {
+  const id = String(wsId || '').trim();
+  if (!id) return;
+  if (!state.wsBrowse || typeof state.wsBrowse !== 'object') state.wsBrowse = {};
+  const entry = state.wsBrowse[id] || (state.wsBrowse[id] = {
+    relPath: '.',
+    dirs: [],
+    loading: false,
+    loaded: false,
+    error: '',
+    newDirName: '',
+  });
+  entry.loading = true;
+  entry.error = '';
+  draw();
+  try {
+    const qs = new URLSearchParams({ wsId: id, path: relPath || '.' });
+    const data = await api(`/app/api/ws/dirs?${qs.toString()}`);
+    entry.relPath = data.currentRel || relPath || '.';
+    entry.dirs = Array.isArray(data.dirs) ? data.dirs : [];
+    entry.loaded = true;
+  } catch (err) {
+    entry.error = err.message || 'не удалось загрузить папки';
+  } finally {
+    entry.loading = false;
+    draw();
+  }
+}
+
 async function bindWorkspace(payload, sessionKey) {
   if (!sessionKey) return;
   try {
@@ -8388,7 +8439,7 @@ async function bindWorkspace(payload, sessionKey) {
     showNotice(
       workspaceItems(res.workspace).length === 0
         ? 'среда отвязана от чата'
-        : `среда: ${formatWorkspaceSummary(res.workspace, state.me?.devices, getDeviceDisplayName(state))}`
+        : `среда: ${formatWorkspaceSummary(res.workspace, state.me?.devices, getDeviceDisplayName(state), state.workspaces)}`
     );
   } catch (err) {
     showNotice('ошибка привязки: ' + err.message);
@@ -8437,7 +8488,7 @@ function arrayBufferToBase64(buf) {
   return btoa(parts.join(''));
 }
 
-async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessionTitle = '', recordArtifact = true, onProgress = null, signal } = {}) {
+async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessionTitle = '', recordArtifact = true, onProgress = null, signal, wsId = '' } = {}) {
   const filename = file.name || `clipboard-${Date.now()}.${(file.type || 'image/png').split('/')[1] || 'bin'}`;
   const isMediaFile =
     /^(?:image|video|audio)\//i.test(file.type || '') ||
@@ -8451,6 +8502,7 @@ async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessio
       filename,
       totalSize: file.size,
       mime: file.type || '',
+      ...(wsId ? { wsId } : {}),
       targetDir,
     }),
   });
@@ -8466,7 +8518,7 @@ async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessio
       const subEnd = Math.min(buf.byteLength, subOffset + BASE64_UPLOAD_CHUNK_BYTES);
       const subBuf = buf.slice(subOffset, subEnd);
       const res = await fetch(
-        `/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&encoding=base64`,
+        `/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&encoding=base64${wsId ? `&wsId=${encodeURIComponent(wsId)}` : ''}`,
         {
           method: 'POST', signal,
           credentials: 'include',
@@ -8506,7 +8558,7 @@ async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessio
       if (useBase64) {
         await postBase64Slices(buf, offset);
       } else {
-        const res = await fetch(`/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(uploadId)}`, {
+        const res = await fetch(`/app/api/storage/upload/chunk?uploadId=${encodeURIComponent(uploadId)}${wsId ? `&wsId=${encodeURIComponent(wsId)}` : ''}`, {
           method: 'POST', signal,
           credentials: 'include',
           headers: { 'Content-Type': 'application/octet-stream' },
@@ -8533,7 +8585,7 @@ async function uploadFileChunked(file, { targetDir = '', sessionKey = '', sessio
   }
   const fin = await api('/app/api/storage/upload/finish', {
     method: 'POST', signal,
-    body: JSON.stringify({ uploadId, sessionKey, sessionTitle, recordArtifact }),
+    body: JSON.stringify({ uploadId, sessionKey, sessionTitle, recordArtifact, ...(wsId ? { wsId } : {}) }),
   });
   if (file.size > 0 && (!fin?.file || Number(fin.file.size) !== file.size)) {
     throw new Error('файл загружен не полностью');
@@ -8549,12 +8601,14 @@ async function handleIncomingFiles(files, target = 'chat') {
   if (target === 'storage') {
     const storage = state.storage;
     const dir = storage.currentRel || '.';
+    const wsId = String(storage.currentRoot || '').startsWith('ws:') ? String(storage.currentRoot).slice(3) : '';
     let okCount = 0;
     for (const f of files) {
       showNotice(`загрузка ${f.name || 'файла'}…`, 10000);
       try {
         await uploadFileChunked(f, {
           targetDir: dir,
+          wsId,
           recordArtifact: true,
           onProgress: (pct) => {
             showNotice(`загрузка ${f.name || 'файла'}: ${pct}%`, 10000);
@@ -8729,6 +8783,164 @@ async function loadArtifacts() {
   }
 }
 
+function buildWsStorageRoots() {
+  return (Array.isArray(state.workspaces) ? state.workspaces : [])
+    .filter((ws) => ws && ws.id && ws.online)
+    .map((ws) => ({
+      id: 'ws:' + ws.id,
+      wsId: ws.id,
+      label: ws.name ? 'ср · ' + ws.name : ws.id,
+      folderName: '',
+    }));
+}
+
+function syncStorageWorkspaceRoots(storage) {
+  if (!storage) return;
+  const serverPc = Array.isArray(storage.serverPcRoots)
+    ? storage.serverPcRoots
+    : (Array.isArray(state.me?.activeDevices)
+        ? state.me.activeDevices
+            .filter((d) => d && d.id)
+            .map((d) => ({
+              id: `pc:${d.id}`,
+              deviceId: d.id,
+              bindingId: d.bindingId || '',
+              label: d.label || d.shortId || 'пк',
+              folderName: d.folderName || 'project',
+            }))
+        : []);
+  const wsRoots = buildWsStorageRoots();
+  storage.pcRoots = [...serverPc.filter((r) => r && !String(r.id || '').startsWith('ws:')), ...wsRoots];
+}
+
+function syncAllStorageWorkspaceRoots() {
+  for (const p of panes.values()) {
+    if (p?.storage) syncStorageWorkspaceRoots(p.storage);
+  }
+}
+
+function normalizeWsStorageFiles(root, files) {
+  if (!String(root || '').startsWith('ws:') || !Array.isArray(files)) return Array.isArray(files) ? files : [];
+  const wsId = String(root).slice(3);
+  return files.map((f) => {
+    if (!f || typeof f !== 'object') return f;
+    const rel = String(f.relPath || f.name || '').trim();
+    const dl = `/app/api/storage/download?wsId=${encodeURIComponent(wsId)}&path=${encodeURIComponent(rel)}`;
+    return {
+      ...f,
+      wsId,
+      source: 'ws',
+      url: f.url || dl,
+      downloadUrl: f.downloadUrl || dl,
+    };
+  });
+}
+
+function enhanceStorageWsItems(content, storage) {
+  if (!Array.isArray(content) || !storage) return;
+  const curRoot = String(storage.currentRoot || 'cloud');
+  if (curRoot.startsWith('ws:')) {
+    const wsId = curRoot.slice(3);
+    const wsObj = (state.workspaces || []).find((w) => w && w.id === wsId);
+    const wsLabel = wsObj?.name ? `ср · ${wsObj.name}` : wsId;
+    const pathItem = content.find((i) => i && i.id === 'st-exp-path');
+    if (pathItem) {
+      pathItem.text = `⌘ ${wsLabel}/${storage.currentRel === '.' ? '' : storage.currentRel}`;
+    }
+  }
+  const scroll = content.find((i) => i && i.id === 'scroll-artifacts' && Array.isArray(i.items));
+  if (!scroll) return;
+  const innerW = Math.max(1, (scroll.width || 20) - 1);
+  const extra = [];
+  const byId = new Map(scroll.items.map((it) => [it.id, it]));
+  for (const it of scroll.items) {
+    if (!it?.id) continue;
+    if (it.id.startsWith('st-tname-ws:')) {
+      const nKey = it.id.slice('st-tname-'.length);
+      const sepIdx = nKey.indexOf('::');
+      if (sepIdx < 0) continue;
+      const rootId = nKey.slice(0, sepIdx);
+      const relPath = nKey.slice(sepIdx + 2);
+      if (!relPath || relPath === '.') continue;
+      const wsId = rootId.slice(3);
+      const delId = `st-dir-${nKey}-del`;
+      if (byId.has(delId)) continue;
+      const delX = innerW - 3;
+      if (delX <= it.x + 3) continue;
+      it.width = Math.max(3, Math.min(it.width ?? (delX - it.x), delX - 1 - it.x));
+      const label = String(it.text || relPath);
+      extra.push({
+        id: delId,
+        type: 'button',
+        x: delX,
+        y: it.y,
+        width: 3,
+        text: '[×]',
+        label: 'удалить ' + label,
+        intent: 'danger',
+        onActivate: () => {
+          state.modal = { kind: 'confirm-delete-storage', relPath, label, isDir: true, wsId };
+          draw();
+        },
+      });
+    } else if (it.id.startsWith('st-tfile-ws:')) {
+      const rest = it.id.slice('st-tfile-'.length);
+      const lastDash = rest.lastIndexOf('-');
+      if (lastDash < 0) continue;
+      const nKey = rest.slice(0, lastDash);
+      const fi = Number(rest.slice(lastDash + 1));
+      const sepIdx = nKey.indexOf('::');
+      if (sepIdx < 0) continue;
+      const rootId = nKey.slice(0, sepIdx);
+      const wsId = rootId.slice(3);
+      const fileEntry = storage.treeFiles?.[nKey]?.[fi];
+      if (!fileEntry?.relPath) continue;
+      const baseId = `st-file-${nKey}-${fi}`;
+      const delId = baseId + '-del';
+      if (byId.has(delId)) continue;
+      const delX = innerW - 3;
+      const dlBtn = byId.get(baseId + '-download');
+      const sizeTxt = byId.get(baseId + '-size');
+      if (dlBtn) {
+        if (dlBtn.x - 4 <= it.x + 3) continue;
+        dlBtn.x -= 4;
+        if (sizeTxt) {
+          if (sizeTxt.x - 4 <= it.x + 6) {
+            sizeTxt.width = 0;
+            sizeTxt.text = '';
+          } else {
+            sizeTxt.x -= 4;
+          }
+        }
+      }
+      const rightLimit = sizeTxt && sizeTxt.text ? sizeTxt.x - 2 : (dlBtn ? dlBtn.x - 1 : delX - 1);
+      if (rightLimit <= it.x + 3) continue;
+      it.width = Math.max(3, Math.min(it.width ?? (rightLimit - it.x), rightLimit - it.x));
+      extra.push({
+        id: delId,
+        type: 'button',
+        x: delX,
+        y: it.y,
+        width: 3,
+        text: '[×]',
+        label: 'удалить ' + (fileEntry.name || fileEntry.relPath),
+        intent: 'danger',
+        onActivate: () => {
+          state.modal = {
+            kind: 'confirm-delete-storage',
+            relPath: fileEntry.relPath,
+            label: fileEntry.name || fileEntry.relPath,
+            isDir: false,
+            wsId,
+          };
+          draw();
+        },
+      });
+    }
+  }
+  if (extra.length) scroll.items.push(...extra);
+}
+
 function storageNodeKey(root, relPath = '.') {
   const r = root || 'cloud';
   const rel = relPath || '.';
@@ -8749,17 +8961,20 @@ async function loadStorageTreeChildren(relPath = '.', { force = false, root = 'c
   try {
     const q = r === 'cloud'
       ? `path=${encodeURIComponent(rel)}`
-      : `root=${encodeURIComponent(r)}&path=${encodeURIComponent(rel)}`;
+      : r.startsWith('ws:')
+        ? `wsId=${encodeURIComponent(r.slice(3))}&path=${encodeURIComponent(rel)}`
+        : `root=${encodeURIComponent(r)}&path=${encodeURIComponent(rel)}`;
     const data = r.startsWith('pc:owner:') ? await ownerFiles.list(r, rel) : await api(`/app/api/storage/list?${q}`);
     if (data.truncated) showNotice('показаны первые 50000 записей');
     const resolvedRel = data.currentRel || rel;
     const resolvedKey = storageNodeKey(r, resolvedRel);
     const dirs = Array.isArray(data.dirs) ? data.dirs : [];
-    const files = Array.isArray(data.files) ? data.files : [];
+    const files = normalizeWsStorageFiles(r, data.files);
     storage.treeChildren[resolvedKey] = dirs;
     storage.treeFiles[resolvedKey] = files;
     if (r === 'cloud' && Array.isArray(data.pcRoots)) {
-      storage.pcRoots = data.pcRoots;
+      storage.serverPcRoots = data.pcRoots;
+      syncStorageWorkspaceRoots(storage);
     }
     if (data.usage) state.artifactsUsage = data.usage;
     return dirs;
@@ -8799,7 +9014,9 @@ async function loadStorageDir(relPath = '.', highlightRel = '', root = null, sto
   try {
     const q = r === 'cloud'
       ? `path=${encodeURIComponent(relPath || '.')}`
-      : `root=${encodeURIComponent(r)}&path=${encodeURIComponent(relPath || '.')}`;
+      : r.startsWith('ws:')
+        ? `wsId=${encodeURIComponent(r.slice(3))}&path=${encodeURIComponent(relPath || '.')}`
+        : `root=${encodeURIComponent(r)}&path=${encodeURIComponent(relPath || '.')}`;
     const data = r.startsWith('pc:owner:') ? await ownerFiles.list(r, relPath || '.') : await api(`/app/api/storage/list?${q}`);
     if (data.truncated) showNotice('показаны первые 50000 записей');
     if (request !== storage.request) return;
@@ -8808,12 +9025,13 @@ async function loadStorageDir(relPath = '.', highlightRel = '', root = null, sto
     storage.currentRel = cur;
     storage.parentRel = data.parentRel ?? null;
     storage.dirs = Array.isArray(data.dirs) ? data.dirs : [];
-    storage.files = Array.isArray(data.files) ? data.files : [];
+    storage.files = normalizeWsStorageFiles(r, data.files);
     delete storage.treeErrors[curNodeKey];
     storage.treeChildren[curNodeKey] = storage.dirs;
     storage.treeFiles[curNodeKey] = storage.files;
     if (r === 'cloud' && Array.isArray(data.pcRoots)) {
-      storage.pcRoots = data.pcRoots;
+      storage.serverPcRoots = data.pcRoots;
+      syncStorageWorkspaceRoots(storage);
     }
     const rootNodeKey = storageNodeKey(r, '.');
     storage.expandedDirs[rootNodeKey] = true;
@@ -8900,6 +9118,7 @@ async function loadConsoleDevices(pane = state) {
     if (!devRes.ok) throw new Error(devData.error || 'ошибка загрузки устройств');
     if (epoch !== cs.requestEpoch) return;
     cs.localDeviceId = localState?.deviceId || '';
+    if (Array.isArray(me?.workspaces)) state.workspaces = me.workspaces;
     cs.devices = buildConsoleDevices(devData.devices, me?.pairedDevices || []);
     cs.notice = '';
   } catch (err) {
@@ -8925,7 +9144,115 @@ function makeLocalConsoleId(paneId) {
   return `${paneId}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function connectConsole(pane, device, target, label) {
+async function wsConsoleRequest(action, body) {
+  const res = await fetch('/app/api/console/' + action, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'ошибка подключения консоли');
+  return data;
+}
+
+function enqueueWsConsoleOp(pane, sess, action, payload) {
+  if (!sess?.ws || !sess.remoteId) return;
+  sess.wsWrites = (sess.wsWrites || Promise.resolve()).then(async () => {
+    if (pane.console.session !== sess || !sess.remoteId) return;
+    await wsConsoleRequest(action, { id: sess.remoteId, ...payload });
+  }).catch((err) => {
+    if (pane.console.session !== sess) return;
+    const message = err?.message || 'ошибка консоли';
+    const win = consoleFrames.get(pane.paneId);
+    if (win && !win.closed) {
+      try {
+        win.postMessage({ type: 'amadeus-console-local-closed', sessionId: sess.localId, error: message }, window.location.origin);
+      } catch {}
+    }
+    if (sess.remoteId) closeRemoteConsoleSession(sess.remoteId);
+    localConsoleSessions.delete(sess.localId);
+    consoleFrames.delete(pane.paneId);
+    pane.console.session = null;
+    pane.console.notice = message;
+    draw();
+  });
+}
+
+async function startWsConsoleSession(pane, sess, sessionId, cols, rows) {
+  try {
+    const openPayload = {
+      device: sess.device,
+      target: sess.target,
+      ...(sess.project ? { project: sess.project } : {}),
+    };
+    const openRes = await wsConsoleRequest('open', openPayload);
+    if (pane.console.session !== sess || sess.localId !== sessionId) {
+      if (openRes?.id) closeRemoteConsoleSession(openRes.id);
+      return;
+    }
+    sess.remoteId = openRes.id;
+    remoteConsoleSessions.set(openRes.id, pane);
+    let readStatus = 'pending';
+    let announcedReady = false;
+    while (pane.console.session === sess && sess.localId === sessionId && sess.remoteId === openRes.id) {
+      const reply = await wsConsoleRequest('read', { id: openRes.id, status: readStatus });
+      if (pane.console.session !== sess || sess.localId !== sessionId) return;
+      const win = consoleFrames.get(pane.paneId);
+      if (!announcedReady && (reply.status === 'ready' || reply.data)) {
+        announcedReady = true;
+        sess.status = 'ready';
+        if (win && !win.closed) {
+          try {
+            win.postMessage({ type: 'amadeus-console-local-ready', sessionId }, window.location.origin);
+          } catch {}
+        }
+        if (Number.isInteger(cols) && Number.isInteger(rows)) {
+          enqueueWsConsoleOp(pane, sess, 'resize', { cols, rows });
+        }
+        draw();
+      }
+      readStatus = reply.status || readStatus;
+      if (reply.data && win && !win.closed) {
+        try {
+          win.postMessage({ type: 'amadeus-console-local-data', sessionId, data: reply.data }, window.location.origin);
+        } catch {}
+      }
+      if (reply.status === 'closed') {
+        remoteConsoleSessions.delete(openRes.id);
+        localConsoleSessions.delete(sessionId);
+        if (win && !win.closed) {
+          try {
+            win.postMessage({ type: 'amadeus-console-local-closed', sessionId, error: reply.error || 'соединение закрыто' }, window.location.origin);
+          } catch {}
+        }
+        consoleFrames.delete(pane.paneId);
+        pane.console.session = null;
+        pane.console.notice = reply.error || 'соединение закрыто';
+        draw();
+        return;
+      }
+    }
+  } catch (err) {
+    localConsoleSessions.delete(sessionId);
+    if (sess.remoteId) closeRemoteConsoleSession(sess.remoteId);
+    if (pane.console.session !== sess || sess.localId !== sessionId) return;
+    const message = err?.message || String(err || 'не удалось запустить терминал');
+    const win = consoleFrames.get(pane.paneId);
+    if (win && !win.closed) {
+      try {
+        win.postMessage({ type: 'amadeus-console-local-closed', sessionId, error: message }, window.location.origin);
+      } catch {}
+    }
+    consoleFrames.delete(pane.paneId);
+    pane.console.session = null;
+    pane.console.notice = message;
+    draw();
+  }
+}
+
+function connectConsole(pane, device, target, label, project = '') {
+  const isWs = String(device || '').startsWith('ws:');
   if (!device) return;
   if (pane.console.session?.localId) {
     closeLocalConsoleSession(pane.console.session.localId);
@@ -8939,7 +9266,10 @@ function connectConsole(pane, device, target, label) {
     target,
     label,
     status: 'pending',
-    local: isLocalConsoleDevice(pane, device),
+    project: String(project || ''),
+    local: !isWs && isLocalConsoleDevice(pane, device),
+    ws: isWs,
+    wsWrites: Promise.resolve(),
     localId: '',
     remoteId: '',
   };
@@ -9066,7 +9396,7 @@ window.addEventListener('message', (event) => {
       event.source?.postMessage(consoleAppearanceMessage(), window.location.origin);
       const sess = pane.console.session;
       if (sess) {
-        if (sess.local) {
+        if (sess.local || sess.ws) {
           if (sess.localId) closeLocalConsoleSession(sess.localId);
           const sessionId = makeLocalConsoleId(pane.paneId);
           sess.localId = sessionId;
@@ -9087,6 +9417,12 @@ window.addEventListener('message', (event) => {
   }
   if (msg.type === 'amadeus-console-local-open') {
     const sess = pane.console.session;
+    if (sess?.ws && msg.sessionId && sess.localId === msg.sessionId) {
+      const cols = Number.isInteger(msg.cols) ? msg.cols : 80;
+      const rows = Number.isInteger(msg.rows) ? msg.rows : 24;
+      void startWsConsoleSession(pane, sess, msg.sessionId, cols, rows);
+      return;
+    }
     if (!sess || !sess.local || !msg.sessionId || sess.localId !== msg.sessionId) return;
     const native = getNative();
     if (!native?.startLocalConsole) return;
@@ -9125,6 +9461,10 @@ window.addEventListener('message', (event) => {
   if (msg.type === 'amadeus-console-local-write') {
     if (!msg.sessionId || typeof msg.data !== 'string') return;
     if (pane.console.session?.localId !== msg.sessionId) return;
+    if (pane.console.session?.ws) {
+      enqueueWsConsoleOp(pane, pane.console.session, 'write', { data: msg.data });
+      return;
+    }
     getNative()?.writeLocalConsole?.(msg.sessionId, msg.data)?.catch?.(() => {});
     return;
   }
@@ -9134,11 +9474,20 @@ window.addEventListener('message', (event) => {
     const cols = Number(msg.cols);
     const rows = Number(msg.rows);
     if (Number.isInteger(cols) && Number.isInteger(rows)) {
+      if (pane.console.session?.ws) {
+        enqueueWsConsoleOp(pane, pane.console.session, 'resize', { cols, rows });
+        return;
+      }
       getNative()?.resizeLocalConsole?.(msg.sessionId, cols, rows)?.catch?.(() => {});
     }
     return;
   }
   if (msg.type === 'amadeus-console-local-close') {
+    if (pane.console.session?.ws && pane.console.session.localId === msg.sessionId) {
+      localConsoleSessions.delete(msg.sessionId);
+      if (pane.console.session.remoteId) closeRemoteConsoleSession(pane.console.session.remoteId);
+      return;
+    }
     if (msg.sessionId) closeLocalConsoleSession(msg.sessionId);
     return;
   }
@@ -9174,7 +9523,7 @@ window.addEventListener('message', (event) => {
 });
 
 function openConsoleView() {
-  if (!state.me?.consoleEnabled) return;
+  if (!state.me?.consoleEnabled && !(state.workspaces && state.workspaces.length)) return;
   state.narrowSidebarOpen = false;
   state.navigation.visit('console');
   state.rightView = 'console';
@@ -9527,13 +9876,30 @@ function loadViewerTextFromUrl(doc) {
   doc.loading = true;
   doc.error = '';
   const targetUrl = doc.url;
-  fetch(targetUrl, { credentials: 'include' })
+  let fetchUrl = targetUrl;
+  let expectArtifactJson = false;
+  try {
+    const parsed = new URL(targetUrl, window.location?.origin || 'http://localhost');
+    const qWsId = parsed.searchParams.get('wsId') || doc.wsId || '';
+    const qPath = parsed.searchParams.get('path') || doc.relPath || '';
+    if (qWsId && qPath && parsed.pathname.endsWith('/app/api/storage/download')) {
+      fetchUrl = `/app/api/artifact-text?wsId=${encodeURIComponent(qWsId)}&path=${encodeURIComponent(qPath)}`;
+      expectArtifactJson = true;
+    }
+  } catch {}
+  fetch(fetchUrl, { credentials: 'include' })
     .then(async (res) => {
       if (!res.ok) {
         const j = await res.json().catch(() => null);
         throw new Error(j?.error || `HTTP ${res.status}`);
       }
-      const raw = await res.text();
+      let raw;
+      if (expectArtifactJson && (res.headers.get('content-type') || '').includes('application/json')) {
+        const j = await res.json().catch(() => null);
+        raw = typeof j?.content === 'string' ? j.content : '';
+      } else {
+        raw = await res.text();
+      }
       if (doc.url !== targetUrl) return;
       doc.content = raw.length > 256 * 1024 ? raw.slice(0, 256 * 1024) + '\n\n… (файл обрезан для предпросмотра)' : raw;
       doc.loading = false;
@@ -9897,11 +10263,13 @@ async function deleteArtifactById(art) {
   }
 }
 
-async function deleteStorageItem(relPath, label) {
+async function deleteStorageItem(relPath, label, wsId = '') {
+  const effectiveWsId = String(wsId || (String(state.storage.currentRoot || '').startsWith('ws:') ? String(state.storage.currentRoot).slice(3) : '')).trim();
+  const targetRoot = effectiveWsId ? 'ws:' + effectiveWsId : 'cloud';
   try {
     const res = await api('/app/api/storage/delete', {
       method: 'POST',
-      body: JSON.stringify({ relPath }),
+      body: JSON.stringify(effectiveWsId ? { wsId: effectiveWsId, relPath } : { relPath }),
     });
     if (res.usage) state.artifactsUsage = res.usage;
     state.modal = null;
@@ -9909,7 +10277,8 @@ async function deleteStorageItem(relPath, label) {
     const cleanDel = String(relPath || '').replace(/^\/+|\/+$/g, '');
     if (cleanDel) {
       for (const k of Object.keys(state.storage.treeChildren)) {
-        if (k === cleanDel || k.startsWith(cleanDel + '/')) {
+        const delKey = storageNodeKey(targetRoot, cleanDel);
+        if (k === delKey || k.startsWith(delKey + '/')) {
           delete state.storage.treeChildren[k];
           delete state.storage.treeFiles[k];
           delete state.storage.expandedDirs[k];
@@ -9920,11 +10289,11 @@ async function deleteStorageItem(relPath, label) {
     const cur = state.storage.currentRel || '.';
     const parent = cleanDel.includes('/') ? cleanDel.slice(0, cleanDel.lastIndexOf('/')) : '.';
     showNotice(`удалено: ${label}`);
-    if (state.storage.currentRoot === 'cloud' && (cur === parent || cur === cleanDel || cur.startsWith(cleanDel + '/'))) {
-      await loadStorageDir(parent, '', 'cloud');
+    if (state.storage.currentRoot === targetRoot && (cur === parent || cur === cleanDel || cur.startsWith(cleanDel + '/'))) {
+      await loadStorageDir(parent, '', targetRoot);
     } else {
       // A different branch can be open beside the current selection.
-      await loadStorageTreeChildren(parent, { root: 'cloud', force: true });
+      await loadStorageTreeChildren(parent, { root: targetRoot, force: true });
     }
   } catch (err) {
     showNotice('ошибка удаления: ' + err.message);

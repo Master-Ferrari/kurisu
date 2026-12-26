@@ -87,6 +87,7 @@ const state = {
   users: [],
   accessRequests: [],
   managed: [],
+  managedWorkspaces: [],
   panels: {},
   coreDefaults: {
     exec: false,
@@ -258,20 +259,26 @@ async function loadUsers(forceRefresh = false) {
   draw();
   try {
     const me = await api('/admin/api/check');
-    const limited = !me.admin && me.nodeOwner;
-    const [data, managed] = await Promise.all([
-      limited ? {} : api('/admin/api/users'), accessApi({ action: 'list' }),
+    const isAdmin = Boolean(me.admin || me.isAdmin);
+    const ownsNode = Boolean(me.nodeOwner || me.ownsNode);
+    const ownsWorkspace = Boolean(me.ownsWorkspace || me.workspaceOwner);
+    const limited = !isAdmin && (ownsNode || ownsWorkspace);
+    const [data, managed, managedWs] = await Promise.all([
+      limited ? {} : api('/admin/api/users'),
+      (isAdmin || ownsNode) ? accessApi({ action: 'list' }).catch(() => ({ nodes: [] })) : { nodes: [] },
+      (isAdmin || ownsWorkspace) ? workspaceAccessApi({ action: 'list' }).catch(() => ({ workspaces: [] })) : { workspaces: [] },
     ]);
     state.managed = managed.nodes || [];
+    state.managedWorkspaces = Array.isArray(managedWs?.workspaces) ? managedWs.workspaces : [];
     state.authed = true;
-    state.me = { ...me, ...data.me };
+    state.me = { ...me, ...data.me, admin: isAdmin, nodeOwner: ownsNode, ownsWorkspace };
     state.users = data.users || [];
     state.accessRequests = Array.isArray(data.accessRequests) ? data.accessRequests : [];
     state.summary = data.summary || state.summary;
     if (data.userDefaults) state.coreDefaults = data.userDefaults;
     if (forceRefresh) state.panels = {};
-    const current = state.managed.find(n => n.id === state.tab);
-    await selectTab(current?.id ?? (limited ? state.managed[0]?.id : null), { refresh: Boolean(forceRefresh) });
+    const current = state.managed.find(n => n.id === state.tab) || getManagedWorkspaces().find(w => w.id === state.tab);
+    await selectTab(current?.id ?? (limited ? (state.managed[0]?.id ?? getManagedWorkspaces()[0]?.id ?? null) : null), { refresh: Boolean(forceRefresh) });
     state.loginError = '';
   } catch (err) {
     if (err.status === 401 || err.status === 403) {
@@ -459,7 +466,8 @@ function stopNodeUpdatePoll() {
 
 function shouldPollNodeUpdate() {
   if (!state.authed || !state.tab || !state.panel || state.panel.id !== state.tab) return false;
-  const phase = state.panel.node?.updateStatus?.phase;
+  const targetObj = isWorkspaceTabId(state.tab) ? state.panel.workspace : state.panel.node;
+  const phase = targetObj?.updateStatus?.phase;
   return ACTIVE_NODE_UPDATE_PHASES.has(phase);
 }
 
@@ -473,6 +481,30 @@ async function pollNodeUpdateOnce() {
   const id = state.tab;
   const panel = state.panel;
   nodeUpdatePollInFlight = true;
+  if (isWorkspaceTabId(id)) {
+    try {
+      const data = await workspaceAccessApi({ action: 'get', id });
+      const ws = data?.workspace || null;
+      if (state.tab === id && state.panel === panel && ws) {
+        panel.workspace = ws;
+        if (data.users) panel.users = data.users;
+        state.panels[id] = panel;
+        const cached = getManagedWorkspaces().find(w => w.id === id);
+        if (cached) {
+          cached.online = ws.online;
+          cached.autoUpdate = ws.autoUpdate;
+          cached.updateStatus = ws.updateStatus;
+        }
+        draw();
+      }
+    } catch {
+      // Ignore transient errors while workspace or core restarts.
+    } finally {
+      nodeUpdatePollInFlight = false;
+      syncNodeUpdatePoll();
+    }
+    return;
+  }
   try {
     const data = await accessApi({ action: 'get', id });
     if (state.tab === id && state.panel === panel && data?.node) {
@@ -519,6 +551,7 @@ async function logout() {
   state.nodeSortBy = 'access';
   state.me = null;
   state.managed = [];
+  state.managedWorkspaces = [];
   state.panels = {};
   state.tab = state.panel = null;
   state.modal = null;
@@ -529,6 +562,18 @@ async function refreshActivePanel() {
   state.panels = {};
   const id = state.tab;
   if (!id || !state.panel || state.panel.id !== id) return;
+  if (isWorkspaceTabId(id)) {
+    const panel = state.panel;
+    try {
+      const data = await workspaceAccessApi({ action: 'get', id });
+      if (state.panel === panel) {
+        Object.assign(panel, data);
+        state.panels[id] = panel;
+        draw();
+      }
+    } catch {}
+    return;
+  }
   const panel = state.panel;
   try {
     const data = await accessApi({ action: 'get', id });
@@ -636,6 +681,29 @@ async function saveCoreDefaults(payload) {
   if (data.userDefaults) state.coreDefaults = data.userDefaults;
   showNotice('настройки по умолчанию сохранены');
   return data.userDefaults;
+}
+
+function getFilteredSortedWsUsers(panel) {
+  const raw = Array.isArray(panel?.users) ? panel.users : [];
+  const ownerId = panel?.workspace?.owner;
+  const hasAccess = (u) => Boolean(u && (u.id === ownerId || u.granted || u.enabled || u.access));
+  const query = state.search.trim().toLowerCase();
+  let list = raw.filter(u => !query || [u.id, u.username]
+    .some(v => v && String(v).toLowerCase().includes(query)));
+  if (state.nodeFilterBy === 'granted') {
+    list = list.filter(hasAccess);
+  }
+  if (state.nodeSortBy === 'name') {
+    list.sort((a, b) => String(a.username || a.id).localeCompare(String(b.username || b.id), 'ru'));
+  } else {
+    list.sort(
+      (a, b) =>
+        Number(b.id === ownerId) - Number(a.id === ownerId) ||
+        Number(hasAccess(b)) - Number(hasAccess(a)) ||
+        String(a.username || a.id).localeCompare(String(b.username || b.id), 'ru')
+    );
+  }
+  return list;
 }
 
 function getFilteredSortedNodeUsers(panel) {
@@ -982,6 +1050,22 @@ function nodeWindowWidth(max) {
   return Math.min(max, Math.max(30, visibleColumns() - 2));
 }
 
+function isWorkspaceTabId(id) {
+  return typeof id === 'string' && id.startsWith('ws');
+}
+
+function getManagedWorkspaces() {
+  return Array.isArray(state.managedWorkspaces) ? state.managedWorkspaces : [];
+}
+
+function workspaceAccessApi(body) {
+  return api('/admin/api/workspace-access', { method: 'POST', body: JSON.stringify(body) });
+}
+
+function workspaceEnrollmentApi(body) {
+  return api('/admin/api/workspace-enrollment', { method: 'POST', body: JSON.stringify(body) });
+}
+
 function accessApi(body) {
   return api('/admin/api/node-access', { method: 'POST', body: JSON.stringify(body) });
 }
@@ -1119,6 +1203,21 @@ async function selectTab(id, { refresh = false } = {}) {
   }
   const cached = state.panels[id];
   const panel = state.panel = cached ? { ...cached, id, error: '' } : { id };
+  if (isWorkspaceTabId(id)) {
+    draw();
+    scrollActiveTabIntoView();
+    try {
+      const data = await workspaceAccessApi({ action: 'get', id });
+      if (state.panel === panel) {
+        Object.assign(panel, data);
+        state.panels[id] = panel;
+      }
+    } catch (error) {
+      if (state.panel === panel) panel.error = error.message;
+    }
+    draw();
+    return;
+  }
   draw();
   scrollActiveTabIntoView();
   try {
@@ -1310,6 +1409,108 @@ function nodeRenameModal(m) {
     items,
     onDismiss: close,
   };
+}
+
+function wsRenameModal(m) {
+  const ws = m.panel?.workspace;
+  const w = Math.min(state.cols - 2, 42);
+  const h = 8;
+  const close = () => { state.modal = null; draw(); };
+  const save = async (reset = false) => {
+    if (m.panel.busy) return;
+    const nextName = reset ? null : String(m.value ?? '').trim().toLowerCase();
+    if (!reset && !/^(?:[a-zA-Z]{3}|[а-яА-ЯёЁ]{3})$/.test(nextName)) {
+      m.error = 'три буквы, один алфавит';
+      draw();
+      return;
+    }
+    m.error = '';
+    if (await changeWorkspaceAccess(m.panel, { action: 'rename', name: nextName }) && state.modal === m) close();
+  };
+  const currentVal = String(m.value ?? '');
+  const trimmed = currentVal.trim().toLowerCase();
+  const saveDisabled = m.panel.busy || !trimmed || trimmed === (ws?.name || '');
+  const items = [
+    { id: 'wr-box', type: 'box', x: 0, y: 0, width: w, height: h, title: 'имя среды · ' + (ws?.id || ''), color: PALETTE.muted },
+    modalCloseBtn('wr-close', w),
+    caption('wr-hint', 2, 1, w - 4, 'три буквы, один алфавит'),
+    caption('wr-lbl', 2, 3, w - 11, 'короткое имя', PALETTE.foreground),
+    {
+      id: 'ws-rename-input',
+      type: 'input',
+      x: w - 8,
+      y: 3,
+      width: 5,
+      maxLength: 3,
+      label: 'имя среды',
+      placeholder: ws?.id || '···',
+      value: currentVal,
+      disabled: m.panel.busy,
+      onInput: value => { m.value = value; m.error = ''; draw(); },
+      onSubmit: () => save(false),
+    },
+    caption('wr-error', 2, 5, w - 4, m.error || '', PALETTE.amber),
+    action('wr-save', w - 13, 7, '[сохранить]', () => save(false), { disabled: saveDisabled, color: PALETTE.positive }),
+  ];
+  if (ws?.name) {
+    items.push(action('wr-reset', 2, 7, '[сбросить]', () => save(true), { disabled: m.panel.busy, label: 'вернуть ' + ws.id }));
+  }
+  return {
+    id: 'modal-overlay',
+    type: 'overlay',
+    scrimTopRows: 0,
+    width: w,
+    height: h,
+    x: Math.floor((state.cols - w) / 2),
+    y: Math.floor((state.rows - h) / 2),
+    label: 'имя среды',
+    items,
+    onDismiss: close,
+  };
+}
+
+async function changeWorkspaceAccess(m, change) {
+  if (m.busy || state.panel !== m || !m.workspace) return;
+  m.busy = true;
+  draw();
+  try {
+    const result = await workspaceAccessApi({ id: m.workspace.id, ...change });
+    const ws = result.workspace;
+    const cached = getManagedWorkspaces().find(w => w.id === ws?.id);
+    if (cached && ws) {
+      cached.name = ws.name;
+      cached.delegated = ws.delegated;
+      cached.defaultGrant = ws.defaultGrant;
+      cached.defaultAccess = ws.defaultAccess;
+      cached.defaultEnabled = ws.defaultEnabled;
+      cached.online = ws.online;
+      cached.autoUpdate = ws.autoUpdate;
+      cached.updateStatus = ws.updateStatus;
+    }
+    if (change.action === 'rename' && state.authed) {
+      m.draftName = undefined;
+      m.nameError = '';
+      m.nameSaved = true;
+    }
+    if (state.panel === m) {
+      Object.assign(m, result);
+      if (ws?.id) state.panels[ws.id] = m;
+    }
+    return true;
+  } catch (err) {
+    if (state.panel !== m) return;
+    if (err.status === 403) { state.panel = state.modal = null; await loadUsers(); }
+    else if (change.action === 'rename') {
+      if (state.modal?.kind === 'ws-rename') state.modal.error = err.message;
+      else m.nameError = err.message;
+      return;
+    } else {
+      showNotice(err.message);
+    }
+  } finally {
+    m.busy = false;
+    draw();
+  }
 }
 
 async function changeAccess(m, change) {
@@ -1736,6 +1937,221 @@ function nodeModal(m) {
     width: w, height: h, label: 'ноды', onDismiss: () => { state.modal = null; draw(); }, items };
 }
 
+function openWsEnrollmentModal() {
+  const m = {
+    kind: 'ws-enrollment',
+    loading: true,
+    busy: false,
+    workspaces: [],
+    invitation: '',
+    availableOrigins: [],
+    lanNodesEnabled: false,
+    selectedOrigin: '',
+    customOrigin: undefined,
+    confirm: '',
+    offset: 0,
+  };
+  state.modal = m;
+  draw();
+  void wsEnrollmentAction(m, 'list');
+}
+
+async function wsEnrollmentAction(m, action, { id, origin } = {}) {
+  if (m.busy || state.modal !== m) return;
+  m.busy = true;
+  draw();
+  try {
+    const payload = { action };
+    if (id) payload.id = id;
+    if (origin) payload.origin = origin;
+    const result = await workspaceEnrollmentApi(payload);
+    if (state.modal !== m) return;
+    const next = {
+      kind: 'ws-enrollment',
+      loading: false,
+      busy: false,
+      selectedOrigin: m.selectedOrigin || '',
+      customOrigin: m.customOrigin,
+      offset: m.offset || 0,
+      confirm: '',
+      workspaces: Array.isArray(result.workspaces) ? result.workspaces : [],
+      invitation: result.invitation || '',
+      availableOrigins: Array.isArray(result.availableOrigins) ? result.availableOrigins : [],
+      lanNodesEnabled: Boolean(result.lanNodesEnabled),
+    };
+    state.modal = next;
+    draw();
+    if (action === 'revoke' || action === 'list') {
+      workspaceAccessApi({ action: 'list' })
+        .then((res) => {
+          if (Array.isArray(res?.workspaces)) {
+            state.managedWorkspaces = res.workspaces;
+            if (isWorkspaceTabId(state.tab) && !state.managedWorkspaces.some(w => w.id === state.tab)) {
+              void selectTab(state.me?.admin ? null : (state.managed[0]?.id ?? state.managedWorkspaces[0]?.id ?? null));
+            } else {
+              draw();
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  } catch (err) {
+    if (state.modal === m) m.loading = false;
+    showNotice(err.message, 5000);
+  } finally {
+    m.busy = false;
+    draw();
+  }
+}
+
+function wsEnrollmentModal(m) {
+  const w = nodeWindowWidth(64);
+  const inner = w - 6;
+  const wsItems = Array.isArray(m.workspaces) ? m.workspaces : [];
+  const availableOrigins = Array.isArray(m.availableOrigins) ? m.availableOrigins : [];
+  const lanNodesEnabled = Boolean(m.lanNodesEnabled);
+  const showOriginPicker = !m.invitation && (availableOrigins.length > 1 || lanNodesEnabled);
+  const lanPort = (() => {
+    for (const orig of availableOrigins) {
+      try {
+        const u = new URL(orig);
+        if (u.protocol === 'http:' && u.port) return u.port;
+      } catch {}
+    }
+    if (typeof location !== 'undefined' && location.protocol === 'http:' && location.port) {
+      return location.port;
+    }
+    return '24881';
+  })();
+  const defaultCustomLan = `http://host.docker.internal:${lanPort}`;
+  const selectedOrigin =
+    m.selectedOrigin &&
+    (availableOrigins.includes(m.selectedOrigin) || (lanNodesEnabled && m.selectedOrigin === '__custom__'))
+      ? m.selectedOrigin
+      : availableOrigins[0] || (lanNodesEnabled ? '__custom__' : '');
+  const isCustomOrigin = showOriginPicker && selectedOrigin === '__custom__';
+  const extraRows = showOriginPicker ? (isCustomOrigin ? 3 : 2) : 0;
+  const count = Math.max(1, Math.min(7, state.rows - 11 - extraRows));
+  const offset = m.offset || 0;
+  const page = wsItems.slice(offset, offset + count);
+  const lines = m.invitation?.match(new RegExp('.{1,' + inner + '}', 'g')) || [];
+  const hasPaging = !m.invitation && (offset > 0 || offset + count < wsItems.length);
+  const listTop = hasPaging ? 4 : 2;
+  const h = m.invitation ? 7 + (lines.length || 1) : listTop + (page.length || 1) + extraRows + 2;
+  const refresh = () => wsEnrollmentAction(m, 'list');
+  const refText = w < 38 ? '[↻]' : '[обновить]';
+  const refX = Math.max(2, w - 8 - textWidth(refText));
+  const titleMaxW = m.invitation ? Math.max(6, w - 10) : Math.max(6, refX - 5);
+  const items = [
+    { id: 'ws-enr-box', type: 'box', x: 0, y: 0, width: w, height: h, title: fitText('среды', titleMaxW, true), color: PALETTE.muted },
+    ...(!m.invitation
+      ? [
+          { id: 'ws-enr-refresh', type: 'button', x: refX, y: 0, text: refText, color: PALETTE.muted, bg: PALETTE.background, label: 'обновить', onActivate: refresh },
+          { id: 'ws-enr-hdr-dot', type: 'text', x: Math.max(5, w - 8), y: 0, width: 3, text: ' · ', color: PALETTE.muted, bg: PALETTE.background },
+        ]
+      : []),
+    modalCloseBtn('ws-enr-close', w),
+  ];
+  const label = (id, y, text, color = PALETTE.muted, width = inner) =>
+    items.push({ id, type: 'text', x: 3, y, text, width, color });
+  const button = (id, x, y, text, onActivate) =>
+    items.push({ id, type: 'button', x, y, text, onActivate, color: PALETTE.muted });
+  if (m.invitation) {
+    const createdId = wsItems[0]?.id || 'ws';
+    label('ws-enr-hint', 2, createdId + (inner < 40 ? ' · 15 мин' : ' · одноразовая ссылка на 15 мин'));
+    lines.forEach((line, i) => label('ws-enr-link-' + i, 4 + i, line, PALETTE.foreground));
+    items.push(...modalFooterPair(w, h,
+      { id: 'ws-enr-done', text: '[готово]', onActivate: refresh },
+      { id: 'ws-enr-copy', text: '[скопировать]', color: PALETTE.positive, onActivate: async () => {
+        const ok = await copyTextToClipboard(m.invitation);
+        showNotice(ok ? 'ссылка скопирована' : 'не удалось скопировать ссылку');
+      } }));
+  } else {
+    if (offset) button('ws-enr-prev', w - 11, 2, '[←]', () => { m.offset = offset - count; draw(); });
+    if (offset + count < wsItems.length) button('ws-enr-next', w - 6, 2, '[→]', () => { m.offset = offset + count; draw(); });
+    if (m.loading && !wsItems.length) label('ws-enr-load', listTop, 'загрузка…');
+    else if (!page.length) label('ws-enr-empty', listTop, 'пока нет сред');
+    page.forEach(({ id, name, online, paired }, i) => {
+      const rowY = listTop + i;
+      const status = online ? 'в сети' : paired ? 'не в сети' : 'ожидает';
+      const btnText = m.confirm === id ? '[точно?]' : '[отозвать токен]';
+      const btnW = textWidth(btnText);
+      const btnX = w - 3 - btnW;
+      const labelW = Math.max(4, btnX - 4);
+      const rowText = (name ? name + ' · ' : '') + id + ' · ' + status;
+      label('ws-enr-' + id, rowY, fitText(rowText, labelW, true), online ? PALETTE.positive : PALETTE.muted, labelW);
+      button('ws-drop-' + id, btnX, rowY, btnText, () => {
+        if (m.confirm === id) return wsEnrollmentAction(m, 'revoke', { id });
+        m.confirm = id;
+        draw();
+      });
+    });
+    const issueWithOrigin = () => {
+      if (!showOriginPicker) return wsEnrollmentAction(m, 'issue');
+      const chosen = selectedOrigin === '__custom__'
+        ? String(m.customOrigin ?? defaultCustomLan).trim()
+        : selectedOrigin;
+      return wsEnrollmentAction(m, 'issue', chosen ? { origin: chosen } : {});
+    };
+    if (showOriginPicker) {
+      const pickerY = listTop + (page.length || 1) + 1;
+      const prefix = 'адрес ';
+      const menuX = 3 + textWidth(prefix);
+      const maxBtnInner = Math.max(8, w - 3 - menuX - 2);
+      const currentLabel = selectedOrigin === '__custom__' ? 'свой локальный http' : selectedOrigin;
+      const options = availableOrigins.map((orig) => ({
+        text: (selectedOrigin === orig ? '● ' : '  ') + orig,
+        onActivate: () => {
+          m.selectedOrigin = orig;
+          draw();
+        },
+      }));
+      if (lanNodesEnabled) {
+        options.push({
+          text: (selectedOrigin === '__custom__' ? '● ' : '  ') + 'свой локальный http',
+          onActivate: () => {
+            m.selectedOrigin = '__custom__';
+            if (m.customOrigin === undefined) m.customOrigin = defaultCustomLan;
+            draw();
+          },
+        });
+      }
+      label('ws-enr-orig-lbl', pickerY, prefix, PALETTE.muted, textWidth(prefix));
+      items.push({
+        id: 'ws-enr-orig-menu',
+        type: 'menu',
+        compact: true,
+        x: menuX,
+        y: pickerY,
+        label: 'адрес приглашения',
+        text: '[' + fitText(currentLabel, maxBtnInner, true) + ']',
+        color: PALETTE.muted,
+        options,
+      });
+      if (isCustomOrigin) {
+        items.push({
+          id: 'ws-enr-orig-custom',
+          type: 'input',
+          x: 3,
+          y: pickerY + 1,
+          width: inner,
+          label: 'локальный http адрес',
+          placeholder: defaultCustomLan,
+          value: m.customOrigin ?? defaultCustomLan,
+          onInput: (v) => { m.customOrigin = v; },
+          onSubmit: issueWithOrigin,
+        });
+      }
+    }
+    items.push(...modalFooterPair(w, h,
+      { id: 'ws-enr-cancel', text: '[закрыть]', onActivate: () => { state.modal = null; draw(); } },
+      { id: 'ws-enr-add', text: '[выдать новый токен]', color: PALETTE.positive, onActivate: issueWithOrigin }));
+  }
+  return { id: 'modal-overlay', type: 'overlay', scrimTopRows: 0,
+    x: Math.floor((state.cols - w) / 2), y: Math.floor((state.rows - h) / 2),
+    width: w, height: h, label: 'среды', onDismiss: () => { state.modal = null; draw(); }, items };
+}
+
 function accessRequestsModal(m) {
   const list = Array.isArray(state.accessRequests) ? state.accessRequests : [];
   const w = Math.max(28, Math.min(state.cols - 2, 64));
@@ -1854,6 +2270,8 @@ function buildModalOverlay() {
   if (m.kind === 'node-rename') return nodeRenameModal(m);
   if (m.kind === 'node-owners') return nodeOwnersModal(m);
   if (m.kind === 'nodes') return nodeModal(m);
+  if (m.kind === 'ws-rename') return wsRenameModal(m);
+  if (m.kind === 'ws-enrollment') return wsEnrollmentModal(m);
   if (m.kind === 'issued-token' && m.token) {
     const w = Math.min(state.cols - 2, 64);
     const lines = m.token.match(new RegExp('.{1,' + (w - 6) + '}', 'g'));
@@ -2560,7 +2978,130 @@ function nodeTableColumns(cols, engines, pctPools = engines) {
   return result;
 }
 
+function wsTableColumns(cols) {
+  const gap = 2;
+  const coreCols = tableColumns(cols);
+  const shared = coreCols.filter(c => c.key === 'user' || c.key === 'id').map(c => ({ ...c }));
+  const firstRightCore = coreCols.find(c => c.key !== 'user' && c.key !== 'id');
+  const accessW = 8;
+  let rightX = firstRightCore ? firstRightCore.x : (shared.at(-1).x + shared.at(-1).width + gap);
+  const overflow = rightX + accessW - (cols - 2);
+  if (overflow > 0) {
+    const shrink = Math.min(overflow, Math.max(0, shared[0].width - 10));
+    shared[0].width -= shrink;
+    for (let i = 1; i < shared.length; i++) shared[i].x -= shrink;
+    rightX -= shrink;
+  }
+  const result = [...shared, { key: 'ws-access', title: 'доступ', width: accessW, x: rightX, align: 'center' }];
+  const statusX = rightX + accessW + gap;
+  const statusW = cols - 2 - statusX;
+  if (statusW >= 10) {
+    result.push({ key: 'ws-status', title: 'статус', width: statusW, x: statusX, align: 'left' });
+  }
+  return result;
+}
+
+function buildWsUserTable(items, headerY, bottom, panel) {
+  const isAdmin = Boolean(state.me?.admin);
+  const ws = panel?.workspace || null;
+  const panelUsers = Array.isArray(panel?.users) ? panel.users : [];
+  const panelUserMap = new Map(panelUsers.map(u => [u.id, u]));
+  const cols = wsTableColumns(state.cols);
+  const users = isAdmin ? getFilteredSortedUsers() : getFilteredSortedWsUsers(panel);
+  const rows = [];
+  const align = (c, text) => {
+    const spare = Math.max(0, c.width - textWidth(text));
+    return c.align === 'right' ? spare : c.align === 'center' ? Math.floor(spare / 2) : 0;
+  };
+  for (const c of cols) {
+    const dx = align(c, c.title);
+    items.push(caption('th-' + c.key, c.x + dx, headerY, c.width - dx, c.title));
+  }
+  const stride = 2;
+  const sepW = Math.max(1, state.cols - 4);
+  const waitingMsg = !ws ? (panel?.error || (state.tab ? 'загрузка…' : 'нет сред в управлении')) : '';
+  const waitingColor = panel?.error ? PALETTE.amber : PALETTE.muted;
+
+  users.forEach((u, index) => {
+    const y = index * stride;
+    const wsUser = panelUserMap.get(u.id);
+    const isWsOwner = Boolean(ws && u.id === ws.owner);
+    const isAllowed = isAdmin ? Boolean(u.allowed) : true;
+    const granted = Boolean(isWsOwner || wsUser?.granted || wsUser?.enabled || wsUser?.access);
+    for (const c of cols) {
+      const x = c.x - 1;
+      if (c.key === 'user') {
+        const name = u.username || u.id;
+        if (isAdmin) {
+          const tag = state.me?.owner === u.id ? ' · я' : '';
+          const note = userNote(u);
+          const noteSlot = note ? 4 : 0;
+          const btnText = '[' + fitText(name + tag, Math.max(4, c.width - 2 - noteSlot), true) + ']';
+          rows.push(action('u-open-' + u.id, x, y, btnText,
+            () => openUser(u), { label: 'открыть профиль ' + name, color: u.allowed ? PALETTE.positive : PALETTE.muted }));
+          if (note) {
+            rows.push(action('u-note-' + u.id, x + textWidth(btnText) + 1, y, '[?]',
+              () => openUserNote(u), { label: 'заметка ' + name, color: PALETTE.muted }));
+          }
+        } else {
+          const tag = isWsOwner ? '★ ' : '';
+          rows.push(caption('contact-' + u.id, x, y, c.width, tag + name, PALETTE.foreground));
+        }
+      } else if (c.key === 'id') {
+        const value = u.username ? u.id : '—';
+        rows.push(caption('u-id-' + u.id, x, y, c.width, value, value === '—' ? PALETTE.dim : PALETTE.muted));
+      } else if (c.key === 'ws-access') {
+        const btnText = granted ? '[доступ]' : '[нет]';
+        rows.push(action('ws-grant-' + u.id, x + align(c, btnText), y, btnText,
+          () => changeWorkspaceAccess(panel, { action: 'grant', target: u.id, enabled: !granted }), {
+            label: (u.username || u.id) + ' · ' + (granted ? 'доступ' : 'нет'),
+            disabled: !ws || !isAllowed || isWsOwner || panel?.busy,
+            color: granted ? PALETTE.positive : PALETTE.muted,
+          }));
+      } else if (c.key === 'ws-status') {
+        if (waitingMsg) {
+          if (index === 0) rows.push(caption('ws-tbl-status', x, y, c.width, waitingMsg, waitingColor));
+        } else if (isWsOwner) {
+          rows.push(caption('u-wst-' + u.id, x, y, c.width, '★ владелец', PALETTE.muted));
+        } else if (!isAllowed) {
+          rows.push(caption('u-wst-' + u.id, x, y, c.width, 'нет доступа', PALETTE.dim));
+        }
+      }
+    }
+    if (index < users.length - 1) {
+      rows.push({
+        id: 'u-sep-' + u.id,
+        type: 'text',
+        x: 1,
+        y: y + 1,
+        width: sepW,
+        text: '┄'.repeat(sepW),
+        color: PALETTE.line,
+        alpha: 0.75,
+      });
+    }
+  });
+  if (!users.length) {
+    const emptyMsg = waitingMsg || (state.loading ? 'загрузка…' : 'ничего не найдено');
+    rows.push(caption('u-empty', 1, 0, sepW, emptyMsg, waitingMsg ? waitingColor : PALETTE.muted));
+  }
+  const scrollH = Math.max(1, bottom - (headerY + 2));
+  items.push({
+    id: 'scroll-users',
+    type: 'scroll',
+    x: 1,
+    y: headerY + 2,
+    width: state.cols - 1,
+    height: scrollH,
+    contentRows: Math.max(1, users.length ? users.length * stride - 1 : 1),
+    label: 'доступ к среде',
+    items: rows,
+  });
+  return users.length;
+}
+
 function buildUserTable(items, headerY, bottom, { isCore = true, panel = null } = {}) {
+  if (!isCore && isWorkspaceTabId(state.tab)) return buildWsUserTable(items, headerY, bottom, panel);
   const isAdmin = Boolean(state.me?.admin);
   const node = !isCore ? panel?.node : null;
   const panelUsers = Array.isArray(panel?.users) ? panel.users : [];
@@ -4498,7 +5039,273 @@ function planNodeSettingsLayout(w, node) {
   };
 }
 
+function getWsHint(m, ws) {
+  if (!m || !ws) return null;
+  if (m.nameError) return { text: m.nameError, color: PALETTE.amber };
+  if (m.nameSaved) return { text: ws.name ? 'имя сохранено' : 'имя сброшено', color: PALETTE.positive };
+  if (ws.updateStatus?.error) return { text: `обновление: ${ws.updateStatus.error}`, color: PALETTE.amber };
+  if (!ws.online) return { text: 'среда не в сети', color: PALETTE.muted };
+  return null;
+}
+
+function planWsSettingsLayout(w, ws) {
+  const inner = Math.max(8, w - 4);
+  const mine = Boolean(ws?.mine);
+  const fullDelW = textWidth('управление') + 1 + textWidth('[владелец и админы]');
+  const shortDelW = textWidth('управление') + 1 + textWidth('[+ админы]');
+  const ownerMinW = mine ? 0 : Math.min(26, Math.max(16, textWidth('владелец: ' + (ws?.owner || '—'))));
+  const updLayout = planNodeUpdateLayout(w, ws);
+  const updRows = updLayout.rows;
+
+  const tiers = [
+    { shortDel: false, defLabel: 'по умолчанию' },
+    { shortDel: false, defLabel: 'по умолч.' },
+    { shortDel: true, defLabel: 'по умолчанию' },
+    { shortDel: true, defLabel: 'по умолч.' },
+    { shortDel: true, defLabel: 'умолч.' },
+  ];
+  const defBtnW = textWidth('[выкл]');
+  for (const t of tiers) {
+    const leftMinW = mine ? (t.shortDel ? shortDelW : fullDelW) : ownerMinW;
+    const rightNeedW = textWidth(t.defLabel) + 1 + defBtnW;
+    if (leftMinW + 2 + rightNeedW <= inner) {
+      const minCol2Rel = leftMinW + 2;
+      const maxCol2Rel = Math.max(minCol2Rel, inner - rightNeedW);
+      const col2Rel = Math.max(minCol2Rel, Math.min(maxCol2Rel, Math.floor(inner / 2)));
+      return {
+        twoCols: true,
+        rows: (mine ? 2 : 1) + updRows,
+        updLayout,
+        ...t,
+        leftAvail: col2Rel - 2,
+        col2Rel,
+      };
+    }
+  }
+  const tight = w < 46;
+  return {
+    twoCols: false,
+    rows: (mine ? 3 : 2) + updRows,
+    updLayout,
+    shortDel: inner < fullDelW,
+    defLabel: tight ? 'умолч.' : (inner < 36 ? 'по умолч.' : 'по умолчанию'),
+    leftAvail: inner,
+    col2Rel: 0,
+  };
+}
+
+function renderWsUpdateRow(items, m, ws, layout, ix, inner, rightEdge, hintY) {
+  const updLayout = layout.updLayout;
+  if (!updLayout || updLayout.rows <= 0 || !updLayout.info) return;
+  const info = updLayout.info;
+  const updY = hintY - updLayout.rows;
+  if (!info.supported) {
+    const lbl = updLayout.useShortLbl ? 'обновл.' : 'обновление';
+    const note = info.phaseText || '—';
+    items.push(caption('cfg-ws-upd-unsup', ix, updY, inner, fitText(`${lbl} · ${note}`, inner, true), PALETTE.muted));
+    return;
+  }
+  const autoOn = ws.autoUpdate !== false;
+  const updLbl = updLayout.useShortLbl ? 'обновл.' : 'автообновление';
+  const updLblW = textWidth(updLbl);
+  const btnText = autoOn ? '[вкл]' : '[выкл]';
+  const btnW = textWidth(btnText);
+  items.push(
+    caption('cfg-ws-upd-lbl', ix, updY, updLblW, updLbl, PALETTE.muted),
+    action('ws-auto-update', ix + updLblW + 1, updY, btnText,
+      () => changeWorkspaceAccess(m, { action: 'auto-update', enabled: !autoOn }), {
+        color: autoOn ? PALETTE.positive : PALETTE.muted,
+        disabled: m.busy,
+        label: `автообновление среды · ${autoOn ? 'вкл' : 'выкл'}`,
+      })
+  );
+
+  let cursorX = ix + updLblW + 1 + btnW;
+  const controlsW = info.controls.length
+    ? info.controls.reduce((sum, c, idx) => sum + textWidth(c.text) + (idx ? 1 : 0), 0)
+    : 0;
+
+  if (updLayout.singleLine) {
+    const statusMaxW = rightEdge - cursorX - (controlsW ? controlsW + 2 : 0);
+    if (info.statusText && statusMaxW >= 4) {
+      const shown = fitText(` · ${info.statusText}`, statusMaxW, true);
+      const shownW = textWidth(shown);
+      items.push(caption('cfg-ws-upd-st', cursorX, updY, shownW, shown, info.statusColor));
+      cursorX += shownW;
+    }
+    if (info.controls.length) {
+      let cx = Math.min(rightEdge - controlsW, cursorX + 2);
+      if (cx < cursorX + 1) cx = cursorX + 1;
+      for (const ctrl of info.controls) {
+        const cw = textWidth(ctrl.text);
+        if (cx + cw > rightEdge) break;
+        const wsCtrlId = ctrl.id.replace(/^node-/, 'ws-');
+        items.push(action(wsCtrlId, cx, updY, ctrl.text,
+          () => changeWorkspaceAccess(m, ctrl.change), {
+            color: ctrl.color,
+            disabled: m.busy,
+            label: ctrl.label.replace(/ноды|ноду/g, 'среды'),
+          }));
+        cx += cw + 1;
+      }
+    }
+    return;
+  }
+
+  const row1Avail = rightEdge - cursorX;
+  let countsShownOnRow1 = false;
+  if (info.statusText && row1Avail >= 6) {
+    const fullStr = ` · ${info.statusText}`;
+    const shortStr = ` · ${info.statusShort}`;
+    const picked = textWidth(fullStr) <= row1Avail
+      ? fullStr
+      : (textWidth(shortStr) <= row1Avail ? shortStr : fitText(shortStr, row1Avail, true));
+    countsShownOnRow1 = Boolean(info.countsText && (picked === fullStr || picked === shortStr));
+    items.push(caption('cfg-ws-upd-st', cursorX, updY, row1Avail, picked, info.statusColor));
+  }
+  if (updLayout.rows >= 2) {
+    const updY2 = updY + 1;
+    if (info.controls.length) {
+      let cx = ix;
+      for (const ctrl of info.controls) {
+        const cw = textWidth(ctrl.text);
+        if (cx + cw > rightEdge) break;
+        const wsCtrlId = ctrl.id.replace(/^node-/, 'ws-');
+        items.push(action(wsCtrlId, cx, updY2, ctrl.text,
+          () => changeWorkspaceAccess(m, ctrl.change), {
+            color: ctrl.color,
+            disabled: m.busy,
+            label: ctrl.label.replace(/ноды|ноду/g, 'среды'),
+          }));
+        cx += cw + 1;
+      }
+      if (!countsShownOnRow1 && info.countsText && cx + 4 < rightEdge) {
+        const restW = rightEdge - cx;
+        const extra = textWidth(`· ${info.countsText}`) <= restW
+          ? `· ${info.countsText}`
+          : fitText(`· ${info.countsShort}`, restW, true);
+        items.push(caption('cfg-ws-upd-cnt', cx, updY2, restW, extra, PALETTE.muted));
+      }
+    } else if (info.statusText) {
+      items.push(caption('cfg-ws-upd-st2', ix, updY2, inner,
+        fitText(info.statusText, inner, true), info.statusColor));
+    }
+  }
+}
+
+function buildWsSettingsIsland(items, x, y, w, h, refresh) {
+  const inner = Math.max(8, w - 4);
+  const ix = x + 2;
+  const m = state.panel;
+  const cachedWs = getManagedWorkspaces().find(item => item.id === state.tab);
+  const ws = m?.workspace || cachedWs;
+  const wsName = ws ? (ws.name ? ws.name + ' · ' + ws.id : ws.id) : (state.tab || 'среда');
+  const wsStatus = ws ? (ws.online ? ' · в сети' : ' · не в сети') : '';
+  const titleMaxW = Math.max(8, Math.min(38, w - (state.me.admin ? 6 : 16)));
+  items.push({
+    id: 'box-config',
+    type: 'box',
+    x,
+    y,
+    width: w,
+    height: h,
+    title: fitText('настройка · ' + wsName + wsStatus, titleMaxW, true),
+    color: PALETTE.muted,
+  });
+  if (!state.me.admin) {
+    rightActions(items, x + w - 2, y, [refresh]);
+  }
+  const settingsY = y + 1;
+  if (!m?.workspace) {
+    items.push(caption('cfg-status', ix, settingsY, inner,
+      m?.error || (state.tab ? 'загрузка…' : 'нет сред в управлении'),
+      m?.error ? PALETTE.amber : PALETTE.muted));
+    return;
+  }
+
+  const layout = planWsSettingsLayout(w, ws);
+  const rightEdge = x + w - 2;
+  const leftLimit = layout.leftAvail;
+  const delY = settingsY + 1;
+  const defY = layout.twoCols ? settingsY : settingsY + (ws.mine ? 2 : 1);
+  const hintY = settingsY + layout.rows;
+
+  if (ws.mine) {
+    const displayName = ws.name || ws.id;
+    const editText = '[изменить]';
+    const editW = textWidth(editText);
+    const delLbl = 'управление';
+    const delLblW = textWidth(delLbl);
+    const alignedValOffset = delLblW + 1;
+    const rawNameW = textWidth(displayName);
+    const useAlignedName = alignedValOffset + rawNameW + 1 + editW <= leftLimit;
+    const nameOffset = useAlignedName ? alignedValOffset : 4;
+    const maxNameW = Math.max(2, leftLimit - nameOffset - 1 - editW);
+    const shownName = fitText(displayName, maxNameW, true);
+    const shownNameW = textWidth(shownName);
+    const editX = ix + nameOffset + shownNameW + 1;
+    items.push(
+      caption('cfg-name-lbl', ix, settingsY, 3, 'имя'),
+      caption('cfg-name-val', ix + nameOffset, settingsY, shownNameW, shownName, PALETTE.foreground),
+      action('ws-name-edit', editX, settingsY, editText, () => {
+        state.modal = {
+          kind: 'ws-rename',
+          panel: m,
+          value: ws.name || '',
+          error: '',
+        };
+        draw();
+        if (typeof setTimeout === 'function') setTimeout(() => frame.focus?.('ws-rename-input'), 0);
+      }, { disabled: m.busy, label: 'изменить имя среды' }),
+    );
+    const delValFull = ws.delegated ? '[владелец и админы]' : '[только владелец]';
+    const delValShort = ws.delegated ? '[+ админы]' : '[владелец]';
+    const delText = layout.shortDel ? delValShort : delValFull;
+    const delBtnOpts = {
+      color: ws.delegated ? PALETTE.positive : PALETTE.muted,
+      disabled: m.busy,
+      label: ws.delegated ? 'управление: владелец и админы' : 'управление: только владелец',
+    };
+    const delBtnX = ix + delLblW + 1;
+    if (delBtnX + textWidth(delText) <= ix + leftLimit) {
+      items.push(
+        caption('cfg-del-lbl', ix, delY, delLblW, delLbl, PALETTE.muted),
+        action('ws-delegate', delBtnX, delY, delText,
+          () => changeWorkspaceAccess(m, { action: 'delegate', enabled: !ws.delegated }), delBtnOpts),
+      );
+    } else if (ix + textWidth(delValShort) <= ix + leftLimit) {
+      items.push(action('ws-delegate', ix, delY, delValShort,
+        () => changeWorkspaceAccess(m, { action: 'delegate', enabled: !ws.delegated }), delBtnOpts));
+    }
+  } else {
+    items.push(caption('cfg-owner', ix, settingsY, leftLimit, fitText('владелец: ' + (ws.owner || '—'), leftLimit, true), PALETTE.muted));
+  }
+
+  const rightX = layout.twoCols ? ix + layout.col2Rel : ix;
+  const defOn = Boolean(ws.defaultGrant ?? ws.defaultAccess ?? ws.defaultEnabled);
+  const defLabel = layout.defLabel;
+  const defLabelW = textWidth(defLabel);
+  const defBtnText = defOn ? '[вкл]' : '[выкл]';
+  items.push(
+    caption('cfg-ws-def-lbl', rightX, defY, defLabelW, defLabel, PALETTE.muted),
+    action('ws-default-grant', rightX + defLabelW + 1, defY, defBtnText,
+      () => changeWorkspaceAccess(m, { action: 'default-grant', enabled: !defOn }), {
+        color: defOn ? PALETTE.positive : PALETTE.muted,
+        disabled: m.busy,
+        label: 'доступ по умолчанию · ' + (defOn ? 'вкл' : 'выкл'),
+      }),
+  );
+
+  renderWsUpdateRow(items, m, ws, layout, ix, inner, rightEdge, hintY);
+
+  const hint = getWsHint(m, ws);
+  if (hint) {
+    items.push(caption('cfg-hint', ix, hintY, inner, fitText(hint.text, inner, true), hint.color));
+  }
+}
+
 function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
+  if (state.tab && isWorkspaceTabId(state.tab)) return buildWsSettingsIsland(items, x, y, w, h, refresh);
   const inner = Math.max(8, w - 4);
   const ix = x + 2;
 
@@ -4752,7 +5559,10 @@ function getNodeHint(m, node) {
 
 function buildChromeTabs(items, tabTopY, boxTopY) {
   const { cols } = state;
-  const tabs = state.managed.map(n => ({ id: n.id, title: n.name || n.id }));
+  const tabs = [
+    ...state.managed.map(n => ({ id: n.id, title: n.name || n.id })),
+    ...getManagedWorkspaces().map(w => ({ id: w.id, title: w.name || w.id })),
+  ];
   if (state.me.admin) tabs.unshift({ id: null, title: 'CORE' });
 
   const tabSpecs = [];
@@ -4767,12 +5577,24 @@ function buildChromeTabs(items, tabTopY, boxTopY) {
   const showReg = Boolean(state.me.admin);
   const regRelX = cur + (tabSpecs.length ? 1 : 0);
   const availNoScroll = Math.max(8, cols - 4);
-  const regVariants = ['[зарегистрировать ноду]', '[+ нода]', '[+]'];
+  const regPairs = [
+    ['[зарегистрировать ноду]', '[+ среда]'],
+    ['[+ нода]', '[+ среда]'],
+    ['[+ нода]', '[+ ср]'],
+    ['[+]', '[+с]'],
+  ];
+  const pickedRegPair = showReg
+    ? (regPairs.find(([nV, wV]) => regRelX + textWidth(nV) + 1 + textWidth(wV) <= availNoScroll) || (regRelX + textWidth('[+]') <= availNoScroll ? ['[+]', ''] : regPairs[regPairs.length - 1]))
+    : ['', ''];
+  const regVariants = [pickedRegPair[0]];
+  const wsRegText = pickedRegPair[1];
   const regText = showReg
     ? (regVariants.find(v => regRelX + textWidth(v) <= availNoScroll) || regVariants[regVariants.length - 1])
     : '';
   const regW = showReg ? textWidth(regText) : 0;
-  const totalStripW = showReg ? regRelX + regW : cur;
+  const wsRegW = showReg ? textWidth(wsRegText) : 0;
+  const wsRegRelX = regRelX + regW + 1;
+  const totalStripW = showReg ? (wsRegW ? wsRegRelX + wsRegW : regRelX + regW) : cur;
   const needsScroll = totalStripW > availNoScroll;
 
   if (!needsScroll) {
@@ -4821,6 +5643,7 @@ function buildChromeTabs(items, tabTopY, boxTopY) {
       });
     }
     if (showReg) {
+      if (wsRegText) items.push(action('btn-reg-ws', baseX + wsRegRelX, tabTopY + 1, wsRegText, openWsEnrollmentModal, { disabled: state.loading, label: 'зарегистрировать среду' }));
       items.push(action('btn-reg-node', baseX + regRelX, tabTopY + 1, regText, () => {
         state.modal = { kind: 'node-owners' };
         draw();
@@ -4856,6 +5679,7 @@ function buildChromeTabs(items, tabTopY, boxTopY) {
     );
   }
   if (showReg) {
+    if (wsRegText) tabScrollItems.push(action('btn-reg-ws', wsRegRelX, 1, wsRegText, openWsEnrollmentModal, { disabled: state.loading, label: 'зарегистрировать среду' }));
     tabScrollItems.push(action('btn-reg-node', regRelX, 1, regText, () => {
       state.modal = { kind: 'node-owners' };
       draw();
@@ -4883,7 +5707,8 @@ function buildMainItems() {
   buildHeaderBar(items);
 
   const isCore = !state.tab && state.me.admin;
-  const showNodeChart = !isCore && Boolean(state.tab);
+  const isWsTab = !isCore && isWorkspaceTabId(state.tab);
+  const showNodeChart = !isCore && !isWsTab && Boolean(state.tab);
   const stacked = state.me.admin && cols < 74;
   const sumW = cols >= 96 ? 36 : 34;
   const gapX = cols >= 96 ? 2 : 1;
@@ -4898,7 +5723,13 @@ function buildMainItems() {
   const activeNodeHint = showNodeChart ? getNodeHint(state.panel, state.panel?.node) : null;
   const nodeLayout = showNodeChart ? planNodeSettingsLayout(cfgW, activeNode) : null;
   const nodeIslandH = nodeDivRel + (nodeLayout ? nodeLayout.rows : 2) + (activeNodeHint ? 3 : 2);
-  const islandH = showNodeChart ? nodeIslandH : coreIslandH;
+  const activeWs = isWsTab
+    ? (state.panel?.workspace || getManagedWorkspaces().find(w => w.id === state.tab) || null)
+    : null;
+  const activeWsHint = isWsTab ? getWsHint(state.panel, state.panel?.workspace) : null;
+  const wsLayout = isWsTab ? planWsSettingsLayout(cfgW, activeWs) : null;
+  const wsIslandH = Math.max(coreIslandH, (wsLayout ? wsLayout.rows : 2) + (activeWsHint ? 3 : 2));
+  const islandH = showNodeChart ? nodeIslandH : isWsTab ? wsIslandH : coreIslandH;
   const bottomBlockH = stacked ? coreIslandH + islandH : Math.max(coreIslandH, islandH);
   const narrowToolbar = cols < 64;
   const div1 = narrowToolbar ? 3 : 2;

@@ -30,6 +30,10 @@ function nodeInstallerRelPath(channel) {
   return channel === "beta" ? "node/beta/install.sh" : "node/install.sh";
 }
 
+function workspaceInstallerRelPath(channel) {
+  return channel === "beta" ? "workspace/beta/install.sh" : "workspace/install.sh";
+}
+
 function atomicWrite(target, data, mode = 0o644) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
@@ -116,12 +120,39 @@ function packNodeBundle(servicesRoot, nodeVersion, commit, key) {
   }));
 }
 
+function packWorkspaceBundle(servicesRoot, workspaceVersion, commit, key) {
+  const ignorePath = path.join(servicesRoot, "amadeus-workspace/Dockerfile.dockerignore");
+  if (!fs.existsSync(ignorePath)) return null;
+  const files = {};
+  for (const line of fs.readFileSync(ignorePath, "utf8").split(/\r?\n/)) {
+    if (!line.startsWith("!") || (!line.endsWith(".js") && !line.endsWith(".mjs"))) continue;
+    if (/\/(bootstrap|release)\.mjs$/.test(line)) continue;
+    const rel = line.slice(1);
+    const full = path.join(servicesRoot, rel);
+    if (!fs.existsSync(full)) throw Error(`missing workspace file: ${rel}`);
+    files[rel] = fs.readFileSync(full, "utf8");
+  }
+  const safeCommit = /^[a-f0-9]{40}$/.test(String(commit || "")) ? commit : "0".repeat(40);
+  const payload = gzipSync(JSON.stringify({
+    format: 1,
+    layout: "workspace",
+    version: workspaceVersion,
+    commit: safeCommit,
+    files,
+  }));
+  return Buffer.from(JSON.stringify({
+    data: payload.toString("base64"),
+    signature: sign(null, payload, key).toString("base64"),
+  }));
+}
+
 export function publishRelease({
   keyPath,
   root,
   api,
   relay = null,
   node = null,
+  workspace = null,
   dist = null,
   nativeSpecs = null,
   desktopVersion = null,
@@ -129,6 +160,7 @@ export function publishRelease({
   catalog = null,
   installer = null,
   nodeInstaller = null,
+  workspaceInstaller = null,
   channel = "beta",
   commit = null,
   build = null,
@@ -138,6 +170,7 @@ export function publishRelease({
   const servicesRoot = path.resolve(api, "..");
   const relayDir = relay || path.join(servicesRoot, "kurisu-relay");
   const nodeDir = node || path.join(servicesRoot, "amadeus-node");
+  const workspaceDir = workspace || path.join(servicesRoot, "amadeus-workspace");
   const key = loadSigningKey(keyPath);
   const pubKey = createPublicKey(key);
   const dir = path.join(root, "v1");
@@ -187,6 +220,20 @@ export function publishRelease({
     if (nodeBytes) {
       nodeVersion = parsedNodeVer;
       nodeSpec = { version: nodeVersion, format: 1, ...blob(nodeBytes) };
+    }
+  }
+
+  let workspaceSpec = prevManifest?.workspace || null;
+  let workspaceVersion = workspaceSpec?.version || null;
+  const workspaceVersionPath = path.join(workspaceDir, "workspace-version.mjs");
+  if (fs.existsSync(workspaceVersionPath)) {
+    const m = /WORKSPACE_VERSION\s*=\s*(\d+)/.exec(fs.readFileSync(workspaceVersionPath, "utf8"));
+    const parsedWsVer = m ? Number(m[1]) : 0;
+    if (!Number.isSafeInteger(parsedWsVer) || parsedWsVer < 1) throw Error("invalid WORKSPACE_VERSION");
+    const wsBytes = packWorkspaceBundle(servicesRoot, parsedWsVer, normalizedCommit, key);
+    if (wsBytes) {
+      workspaceVersion = parsedWsVer;
+      workspaceSpec = { version: workspaceVersion, format: 1, ...blob(wsBytes) };
     }
   }
 
@@ -242,6 +289,7 @@ export function publishRelease({
     web,
     core,
     ...(nodeSpec ? { node: nodeSpec } : {}),
+    ...(workspaceSpec ? { workspace: workspaceSpec } : {}),
     desktop,
     native,
     packages,
@@ -257,6 +305,9 @@ export function publishRelease({
   if (nodeInstaller && fs.existsSync(nodeInstaller)) {
     atomicWrite(path.join(root, nodeInstallerRelPath(ch)), fs.readFileSync(nodeInstaller), 0o644);
   }
+  if (workspaceInstaller && fs.existsSync(workspaceInstaller)) {
+    atomicWrite(path.join(root, workspaceInstallerRelPath(ch)), fs.readFileSync(workspaceInstaller), 0o644);
+  }
 
   return {
     channel: ch,
@@ -267,6 +318,7 @@ export function publishRelease({
     version,
     coreVersion,
     nodeVersion,
+    workspaceVersion,
     desktop,
     packages: packages.length,
     native: Object.keys(native).length,
@@ -324,6 +376,7 @@ export function republishNativeOnly({
     version: manifest.web?.version || null,
     coreVersion: manifest.core?.version || null,
     nodeVersion: manifest.node?.version || null,
+    workspaceVersion: manifest.workspace?.version || null,
     desktop: manifest.desktop || null,
     packages: (manifest.packages || []).length,
     native: Object.keys(native).length,
@@ -362,6 +415,7 @@ export function promoteChannel({ keyPath, root, from = "beta", to = "stable" }) 
   verifyBlobOnDisk(dir, src.web, "web");
   if (src.core) verifyBlobOnDisk(dir, src.core, "core");
   if (src.node) verifyBlobOnDisk(dir, src.node, "node");
+  if (src.workspace) verifyBlobOnDisk(dir, src.workspace, "workspace");
   for (const [name, spec] of Object.entries(src.native || {})) {
     verifyBlobOnDisk(dir, spec, `native:${name}`);
   }
@@ -387,6 +441,10 @@ export function promoteChannel({ keyPath, root, from = "beta", to = "stable" }) 
   if (fs.existsSync(srcNodeInstaller)) {
     atomicWrite(path.join(root, nodeInstallerRelPath(dstChannel)), fs.readFileSync(srcNodeInstaller), 0o644);
   }
+  const srcWorkspaceInstaller = path.join(root, workspaceInstallerRelPath(srcChannel));
+  if (fs.existsSync(srcWorkspaceInstaller)) {
+    atomicWrite(path.join(root, workspaceInstallerRelPath(dstChannel)), fs.readFileSync(srcWorkspaceInstaller), 0o644);
+  }
 
   return {
     promoted: true,
@@ -398,6 +456,7 @@ export function promoteChannel({ keyPath, root, from = "beta", to = "stable" }) 
     version: manifest.web?.version || null,
     coreVersion: manifest.core?.version || null,
     nodeVersion: manifest.node?.version || null,
+    workspaceVersion: manifest.workspace?.version || null,
     desktop: manifest.desktop || null,
   };
 }
@@ -434,10 +493,13 @@ function parseCliArgs(argv) {
     else if (a === "--root") opts.root = next();
     else if (a === "--api") opts.api = next();
     else if (a === "--relay") opts.relay = next();
+    else if (a === "--node") opts.node = next();
+    else if (a === "--workspace") opts.workspace = next();
     else if (a === "--dist") opts.dist = next();
     else if (a === "--catalog") opts.catalog = next();
     else if (a === "--installer") opts.installer = next();
     else if (a === "--node-installer") opts.nodeInstaller = next();
+    else if (a === "--workspace-installer") opts.workspaceInstaller = next();
     else if (a === "--channel") opts.channel = next();
     else if (a === "--commit") opts.commit = next();
     else if (a === "--build") opts.build = Number(next());
@@ -454,7 +516,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (opts.help) {
     console.log([
       "Usage:",
-      "  node publish.mjs --key KEY --root RELEASES --api API [--relay RELAY] [--dist DIST] [--catalog CATALOG] [--installer INSTALL_SH] [--node-installer NODE_INSTALL_SH] [--channel stable|beta] [--commit SHA] [--build NUM]",
+      "  node publish.mjs --key KEY --root RELEASES --api API [--relay RELAY] [--node NODE] [--workspace WORKSPACE] [--dist DIST] [--catalog CATALOG] [--installer INSTALL_SH] [--node-installer NODE_INSTALL_SH] [--workspace-installer WORKSPACE_INSTALL_SH] [--channel stable|beta] [--commit SHA] [--build NUM]",
       "  node publish.mjs --promote --key KEY --root RELEASES [--from beta --to stable]",
       "  node publish.mjs KEY RELEASES API DIST CATALOG [RELAY]   (legacy positional form)",
     ].join("\n"));

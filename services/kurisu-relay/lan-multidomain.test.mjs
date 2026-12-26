@@ -571,6 +571,7 @@ test("4. AMADEUS_LAN_ENABLED=0 in Core: strict allowlist blocks everything excep
     ["POST", "/admin/auth/verify-code", { code: "ABCD-EFGH" }],
     ["POST", "/_page-api/auth/verify-code", { code: "ABCD-EFGH" }],
     ["POST", "/app/node/v4/pair", { code: "123" }],
+    ["POST", "/app/workspace/v1/pair", { code: "123" }],
     ["POST", "/device/pair", { invite: "bad", shares: [] }],
     ["GET", "/snapshots/snap_01", null],
     ["GET", "/master_ferrari/my-page", null],
@@ -655,9 +656,16 @@ test("4. AMADEUS_LAN_ENABLED=0 in Core: strict allowlist blocks everything excep
     body: { code: "123" },
   });
   assert.equal(nodePairHttps.status, 200);
+
+  const wsPairHttps = await httpReq(relayPort, "POST", "/app/workspace/v1/pair", {
+    host: "core.example.org",
+    headers: validProxyHeaders,
+    body: { code: "123" },
+  });
+  assert.equal(wsPairHttps.status, 200);
 });
 
-test("4b. AMADEUS_LAN_ENABLED=1 + AMADEUS_LAN_NODES=0: blocks plain HTTP /app/node/v4/* while allowing /app/api/*", async (t) => {
+test("4b. AMADEUS_LAN_ENABLED=1 + AMADEUS_LAN_NODES=0: blocks plain HTTP /app/node/v4/* and /app/workspace/v1/* while allowing /app/api/*", async (t) => {
   applyEnv(t, {
     AMADEUS_CORE_ONLY: "1",
     AMADEUS_LAN_ENABLED: "1",
@@ -667,20 +675,34 @@ test("4b. AMADEUS_LAN_ENABLED=1 + AMADEUS_LAN_NODES=0: blocks plain HTTP /app/no
   const { relayPort } = await setupRelayFixture(t);
   const lanHost = "192.168.1.50:24881";
 
-  // Plain HTTP /app/node/v4/* MUST return 403
-  for (const nodePath of ["/app/node/v4/pair", "/app/node/v4/connect", "/app/node/v4/data"]) {
+  // Plain HTTP /app/node/v4/* and /app/workspace/v1/* MUST return 403
+  for (const nodePath of [
+    "/app/node/v4/pair",
+    "/app/node/v4/connect",
+    "/app/node/v4/data",
+    "/app/workspace/v1/pair",
+    "/app/workspace/v1/connect",
+    "/app/workspace/v1/data",
+  ]) {
     const res = await httpReq(relayPort, "POST", nodePath, { host: lanHost, body: { code: "123" } });
     assert.equal(res.status, 403, `${nodePath} over plain HTTP must return 403 when AMADEUS_LAN_NODES=0`);
     assert.equal(res.json?.error, "подключение нод по http отключено в настройках core");
   }
 
-  // HTTPS /app/node/v4/pair MUST succeed
+  // HTTPS /app/node/v4/pair and /app/workspace/v1/pair MUST succeed
   const httpsNode = await httpReq(relayPort, "POST", "/app/node/v4/pair", {
     host: lanHost,
     headers: { "x-forwarded-proto": "https" },
     body: { code: "123" },
   });
   assert.equal(httpsNode.status, 200);
+
+  const httpsWs = await httpReq(relayPort, "POST", "/app/workspace/v1/pair", {
+    host: lanHost,
+    headers: { "x-forwarded-proto": "https" },
+    body: { code: "123" },
+  });
+  assert.equal(httpsWs.status, 200);
 
   // Plain HTTP /app/login-code + /app/api/me MUST work over LAN HTTP
   const loginRes = await httpReq(relayPort, "POST", "/app/login-code", {

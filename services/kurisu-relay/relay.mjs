@@ -574,7 +574,10 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
 
     if (pageUser) headers['x-amadeus-page-user'] = pageUser;
     const targetPath = overridePath || req.url;
-    const isSse = targetPath?.startsWith('/app/api/events') || targetPath === '/app/node/v4/connect';
+    const isSse =
+      targetPath?.startsWith('/app/api/events') ||
+      targetPath === '/app/node/v4/connect' ||
+      targetPath === '/app/workspace/v1/connect';
     if (isSse) {
       req.setTimeout(0);
       res.setTimeout(0);
@@ -743,13 +746,17 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
       }
     }
 
-    if (urlPath.startsWith('/app/node/v4/') && process.env.AMADEUS_CORE_ONLY === '1' && process.env.AMADEUS_LAN_NODES === '0' && !isHttpsRequest(req)) {
+    if ((urlPath.startsWith('/app/node/v4/') || urlPath.startsWith('/app/workspace/v1/')) &&
+        process.env.AMADEUS_CORE_ONLY === '1' && process.env.AMADEUS_LAN_NODES === '0' && !isHttpsRequest(req)) {
       res.writeHead(403, {'Content-Type':'application/json','Cache-Control':'no-store'})
         .end(JSON.stringify({ error: 'подключение нод по http отключено в настройках core' }));
       return;
     }
 
-    if (!isAdminHost && req.method === 'POST' && ['/app/node/v4/pair', '/app/node/v4/connect', '/app/node/v4/data'].includes(rawUrl)) {
+    if (!isAdminHost && req.method === 'POST' && [
+      '/app/node/v4/pair', '/app/node/v4/connect', '/app/node/v4/data',
+      '/app/workspace/v1/pair', '/app/workspace/v1/connect', '/app/workspace/v1/data',
+    ].includes(rawUrl)) {
       return proxyToChatApi(req, res, null);
     }
 
@@ -1053,7 +1060,14 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           if (urlPath.startsWith('/app/api/console/') && req.method === 'POST') {
             if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') fail(415, 'требуется json');
             if (urlPath === '/app/api/console/open') {
-              const { device, target } = await body(req);
+              const reqData = await body(req);
+              const { device, target, project } = reqData || {};
+              if (typeof device === 'string' && device.startsWith('ws:')) {
+                const wsPayload = { device, target, ...(project !== undefined ? { project } : {}) };
+                const result = await callChatApiJson('POST', urlPath, wsPayload, owner);
+                res.writeHead(result.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(result.data));
+                return;
+              }
               const d = devices.get(device);
               if (!d?.binding || d.owner !== owner || !d.tunnel || d.tunnel.destroyed || !d.mounted) fail(404, 'пк не подключён');
               if (!['home','project'].includes(target) || (target === 'project' && !d.fullWorkspace)) fail(400, 'неверная среда');

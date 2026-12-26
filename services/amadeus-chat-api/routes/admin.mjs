@@ -181,6 +181,7 @@ function readCoreSettings(botTokenEnv) {
 
 export async function handleAdminRoutes({
   nodes,
+  workspaces = null,
   db = null,
   req,
   res,
@@ -223,7 +224,7 @@ export async function handleAdminRoutes({
       });
       return true;
     }
-    if (!info.admin && !nodes.access.owns(info.id)) {
+    if (!info.admin && !nodes.access.owns(info.id) && !workspaces?.access?.owns?.(info.id)) {
       sendJson(res, 403, {
         ok: false,
         code: "NOT_ADMIN",
@@ -267,9 +268,47 @@ export async function handleAdminRoutes({
     const owner = authenticateApi(req);
     const admin = adminService.isAdmin(owner);
     const nodeOwner = nodes.access.owns(owner);
-    if (req.method === "GET" && pathname === "/admin/api/check" && (admin || nodeOwner)) {
+    const ownsWorkspace = Boolean(workspaces?.access?.owns?.(owner));
+    if (req.method === "GET" && (pathname === "/admin/api/check" || pathname === "/admin/api/me") && (admin || nodeOwner || ownsWorkspace)) {
       const username = await resolveOwnerUsername(owner);
-      sendJson(res, 200, { ok: true, owner, username, admin, nodeOwner });
+      sendJson(res, 200, {
+        ok: true,
+        owner,
+        username,
+        admin,
+        isAdmin: admin,
+        nodeOwner,
+        ownsNode: nodeOwner,
+        ownsWorkspace,
+      });
+      return true;
+    }
+    if (req.method === "POST" && pathname === "/admin/api/workspace-access" && (admin || ownsWorkspace)) {
+      if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+        sendJson(res, 415, { error: "нужен json" });
+        return true;
+      }
+      if (!workspaces?.access) {
+        sendJson(res, 503, { error: "реестр сред недоступен" });
+        return true;
+      }
+      const request = await readJsonBody(req, 2048);
+      const result = workspaces.access.panel(owner, request || {});
+      const hubWsVer =
+        hub.workspaceVersion?.() ??
+        hub.release?.()?.workspace ??
+        hub.status?.()?.coreUpdate?.workspaceVersion ??
+        null;
+      if (Number.isSafeInteger(hubWsVer) && hubWsVer > 0) {
+        const attachHubVer = (w) => {
+          if (w?.updateStatus && w.updateStatus.hubVersion == null) {
+            w.updateStatus.hubVersion = hubWsVer;
+          }
+        };
+        if (result?.workspace) attachHubVer(result.workspace);
+        if (Array.isArray(result?.workspaces)) result.workspaces.forEach(attachHubVer);
+      }
+      sendJson(res, 200, result);
       return true;
     }
     if (req.method === "POST" && pathname === "/admin/api/node-access" && (admin || nodeOwner)) {
@@ -320,6 +359,7 @@ export async function handleAdminRoutes({
           return sendJson(res, 415, { error: "expected json" }), true;
         hub.configure(await readJsonBody(req, 2048));
         void nodes.updates?.syncFromHub?.();
+        void workspaces?.updates?.syncFromHub?.();
       }
       sendJson(res, 200, {
         ...hub.status(),
@@ -740,6 +780,31 @@ export async function handleAdminRoutes({
       );
       return true;
     }
+    if (req.method === "POST" && pathname === "/admin/api/workspace-enrollment") {
+      if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+        sendJson(res, 415, { error: "нужен json" });
+        return true;
+      }
+      if (!workspaces?.enrollment) {
+        sendJson(res, 503, { error: "реестр сред недоступен" });
+        return true;
+      }
+      const body = (await readJsonBody(req, 2048)) || {};
+      const hasExplicitOwner =
+        body.owner !== undefined && body.owner !== null && String(body.owner).trim() !== "";
+      sendJson(
+        res,
+        200,
+        workspaces.enrollment.admin({
+          owner: hasExplicitOwner ? body.owner : owner,
+          action: body.action,
+          id: body.id,
+          ...(body.origin !== undefined ? { origin: body.origin } : {}),
+          allOwners: !hasExplicitOwner,
+        })
+      );
+      return true;
+    }
     if (req.method === "GET" && pathname === "/admin/api/users") {
       const [data, username] = await Promise.all([adminService.listUsers(), resolveOwnerUsername(owner)]);
       const activeRuns = typeof chatOrchestrator?.listActiveRuns === "function" ? chatOrchestrator.listActiveRuns() : [];
@@ -759,7 +824,7 @@ export async function handleAdminRoutes({
         activeByNode,
         pendingRequests: pendingRequests.length,
       };
-      sendJson(res, 200, { me: { owner, username, admin, nodeOwner, manageBase: adminService.canManageBase(owner),
+      sendJson(res, 200, { me: { owner, username, admin, isAdmin: admin, nodeOwner, ownsNode: nodeOwner, ownsWorkspace, manageBase: adminService.canManageBase(owner),
         baseOwner: adminService.baseOwner, baseName: nodes.access.nameOf("nd1") },
         userDefaults: adminService.getUserDefaults(), ...data, accessRequests: pendingRequests, summary });
       return true;
@@ -813,7 +878,10 @@ export async function handleAdminRoutes({
       const before = adminService.getAllowList();
       const beforeSet = new Set(before);
       const data = await adminService.addOrUpdateUser(owner, body);
-      for (const id of before) if (!nodes.access.active(id)) nodes.enrollment.suspend(id);
+      for (const id of before) {
+        if (!nodes.access.active(id)) nodes.enrollment.suspend(id);
+        if (workspaces?.access && !workspaces.access.active(id)) workspaces.enrollment?.suspend?.(id);
+      }
       const after = adminService.getAllowList();
       const newlyAllowed = after.filter((id) => !beforeSet.has(id));
       if (newlyAllowed.length) {
@@ -854,13 +922,14 @@ export async function handleAdminRoutes({
       const body = await readJsonBody(req);
       const data = await adminService.removeUser(owner, body.id);
       nodes.enrollment.revokeOwner(String(body.id).trim());
+      workspaces?.enrollment?.revokeOwner?.(String(body.id).trim());
       sendJson(res, 200, { ok: true, ...data });
       return true;
     }
     if (req.method === "POST" && pathname === "/admin/api/tokens/issue") {
       const body = await readJsonBody(req);
       const target = String(body.id || owner).trim();
-      if (target !== owner && nodes.access.owns(target)) {
+      if (target !== owner && (nodes.access.owns(target) || workspaces?.access?.owns?.(target))) {
         sendJson(res, 403, { error: "владелец ноды выпускает свой токен сам" });
         return true;
       }

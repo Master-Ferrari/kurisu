@@ -175,7 +175,7 @@ function buildDialogDefaultsSection({
   const thinkMenuW = textWidth(thinkLbl);
 
   const ws = m.workspace || { mode: 'none' };
-  const wsShort = fitButton(formatWorkspaceBadge(ws, state.me?.devices, fitText), leftWidth);
+  const wsShort = fitButton(formatWorkspaceBadge(ws, state.me?.devices, fitText, 'пк', state.workspaces), leftWidth);
   const mcps = cloneMcpList(m.mcps);
   const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText), rightWidth);
 

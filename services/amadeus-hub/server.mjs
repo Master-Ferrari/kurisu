@@ -11,6 +11,8 @@ const ALLOWED_FILES = new Set([
   "/core/beta/install.sh",
   "/node/install.sh",
   "/node/beta/install.sh",
+  "/workspace/install.sh",
+  "/workspace/beta/install.sh",
 ]);
 http.createServer(async (req, res) => {
   const immutable = /^\/v1\/[a-f0-9]{64}$/.test(req.url);

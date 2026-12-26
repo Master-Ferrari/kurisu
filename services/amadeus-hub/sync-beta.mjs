@@ -90,6 +90,7 @@ function readCurrentBetaMeta(root) {
       webVersion: parsed?.manifest?.web?.version || null,
       coreVersion: parsed?.manifest?.core?.version || null,
       nodeVersion: parsed?.manifest?.node?.version || null,
+      workspaceVersion: parsed?.manifest?.workspace?.version || null,
       desktop: parsed?.manifest?.desktop || null,
     };
   } catch {
@@ -201,6 +202,7 @@ export async function syncBetaFromCi({
         version: current.webVersion,
         coreVersion: current.coreVersion,
         nodeVersion: current.nodeVersion,
+        workspaceVersion: current.workspaceVersion,
         desktop: current.desktop,
       };
     }
@@ -237,9 +239,11 @@ export async function syncBetaFromCi({
     const apiDir = path.join(extractDir, "services/amadeus-chat-api");
     const relayDir = path.join(extractDir, "services/kurisu-relay");
     const nodeDir = path.join(extractDir, "services/amadeus-node");
+    const workspaceDir = path.join(extractDir, "services/amadeus-workspace");
     const catalogPath = path.join(extractDir, "services/amadeus-hub/catalog.json");
     const installerPath = path.join(extractDir, "services/amadeus-core/install.sh");
     const nodeInstallerPath = path.join(extractDir, "services/amadeus-node/docker/install.sh");
+    const workspaceInstallerPath = path.join(extractDir, "services/amadeus-workspace/install.sh");
 
     const result = publishRelease({
       keyPath,
@@ -247,6 +251,7 @@ export async function syncBetaFromCi({
       api: apiDir,
       relay: relayDir,
       node: fs.existsSync(nodeDir) ? nodeDir : null,
+      workspace: fs.existsSync(workspaceDir) ? workspaceDir : null,
       dist: dist && fs.existsSync(dist) ? dist : null,
       nativeSpecs,
       desktopVersion: clients?.desktopVersion || null,
@@ -254,6 +259,7 @@ export async function syncBetaFromCi({
       catalog: fs.existsSync(catalogPath) ? catalogPath : null,
       installer: fs.existsSync(installerPath) ? installerPath : null,
       nodeInstaller: fs.existsSync(nodeInstallerPath) ? nodeInstallerPath : null,
+      workspaceInstaller: fs.existsSync(workspaceInstallerPath) ? workspaceInstallerPath : null,
       channel: "beta",
       commit: release.commit,
       build: release.build,

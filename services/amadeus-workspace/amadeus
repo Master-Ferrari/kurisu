@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+set -uo pipefail
+cd "${AMADEUS_WORKSPACE_DIR:-$(dirname "$0")}" || exit 1
+export MSYS_NO_PATHCONV=1
+
+env_engine=''
+env_image=''
+env_name=''
+env_volume=''
+env_apparmor=''
+
+load_env() {
+  local file="$1" line key val
+  [[ -f "$file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%$'\r'}
+    [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
+    key=${line%%=*}
+    val=${line#*=}
+    case "$key" in
+      AMADEUS_ENGINE) [[ -n "$env_engine" ]] || env_engine="$val" ;;
+      AMADEUS_IMAGE) [[ -n "$env_image" ]] || env_image="$val" ;;
+      AMADEUS_WORKSPACE_NAME) [[ -n "$env_name" ]] || env_name="$val" ;;
+      AMADEUS_WORKSPACE_VOLUME) [[ -n "$env_volume" ]] || env_volume="$val" ;;
+      AMADEUS_APPARMOR) [[ -n "$env_apparmor" ]] || env_apparmor="$val" ;;
+    esac
+  done < "$file"
+}
+
+detect_engine() {
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    printf 'docker'
+  elif command -v podman >/dev/null 2>&1 && podman info >/dev/null 2>&1; then
+    printf 'podman'
+  else
+    return 1
+  fi
+}
+
+load_env "$PWD/.env"
+
+engine=${ENGINE:-${AMADEUS_ENGINE:-$env_engine}}
+if [[ -z "$engine" ]]; then
+  engine=$(detect_engine) || { echo 'нужен запущенный docker или podman' >&2; exit 1; }
+fi
+[[ "$engine" == docker || "$engine" == podman ]] || { echo "неподдерживаемый движок: $engine (ожидается docker или podman)" >&2; exit 2; }
+
+image=${AMADEUS_IMAGE:-${env_image:-ghcr.io/master-ferrari/amadeus-workspace:latest}}
+name=${AMADEUS_WORKSPACE_NAME:-${env_name:-amadeus-workspace}}
+volume=${AMADEUS_WORKSPACE_VOLUME:-${env_volume:-${name}_data}}
+if [[ -n "${AMADEUS_APPARMOR:-}" ]]; then
+  apparmor="$AMADEUS_APPARMOR"
+elif [[ -n "$env_apparmor" ]]; then
+  apparmor="$env_apparmor"
+elif [[ -f "$PWD/.amadeus-apparmor" ]]; then
+  apparmor=1
+else
+  apparmor=0
+fi
+
+[[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || { echo "некорректное имя контейнера: $name" >&2; exit 2; }
+
+exists() {
+  "$engine" container inspect "$1" >/dev/null 2>&1
+}
+
+container_state() {
+  local s
+  s=$("$engine" inspect --format '{{.State.Status}}' "$1" 2>/dev/null || echo missing)
+  s=${s%$'\r'}
+  if [[ -n "$s" ]]; then printf '%s' "$s"; else printf 'missing'; fi
+}
+
+container_image_matches() {
+  local cur_img want_img
+  cur_img=$("$engine" inspect --format '{{.Image}}' "$name" 2>/dev/null || true)
+  cur_img=${cur_img%$'\r'}
+  cur_img=${cur_img#sha256:}
+  want_img=$("$engine" image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)
+  want_img=${want_img%$'\r'}
+  want_img=${want_img#sha256:}
+  [[ -n "$cur_img" && -n "$want_img" && "$cur_img" == "$want_img" ]]
+}
+
+run_container() {
+  local -a args=() EXTRA_RUN_ARGS=()
+  local overrides_file=${AMADEUS_WORKSPACE_OVERRIDES:-"$PWD/overrides.env"}
+  if [[ -f "$overrides_file" ]]; then
+    # shellcheck disable=SC1090
+    source "$overrides_file"
+  fi
+
+  args+=(
+    -d
+    --name "$name"
+    --label "amadeus.workspace.install=$PWD"
+    --restart unless-stopped
+  )
+
+  if [[ "$engine" == docker ]]; then
+    args+=(--init)
+  else
+    local p
+    for p in "$(command -v catatonit 2>/dev/null || true)" /usr/libexec/podman/catatonit /usr/lib/podman/catatonit /usr/libexec/catatonit/catatonit /usr/bin/catatonit; do
+      if [[ -n "$p" && -x "$p" ]]; then
+        args+=(--init --init-path "$p")
+        break
+      fi
+    done
+  fi
+
+  args+=(
+    --read-only
+    --add-host host.docker.internal:host-gateway
+    --cap-drop ALL
+    --cap-add SETUID
+    --cap-add SETGID
+    --cap-add KILL
+    --security-opt no-new-privileges:true
+    --security-opt "seccomp=$PWD/seccomp.json"
+  )
+
+  if [[ "$engine" == podman ]]; then
+    args+=(--security-opt unmask=ALL)
+  else
+    args+=(--security-opt systempaths=unconfined)
+  fi
+
+  if [[ "$apparmor" == 1 ]]; then
+    args+=(--security-opt apparmor=amadeus-workspace)
+  fi
+
+  args+=(
+    --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m
+    -v "$volume:/data"
+    --health-cmd 'test -S /channel/update.sock && test -S /channel/workspace.sock && { test ! -f /channel/binding.json || test -f /tmp/registered; }'
+    --health-interval 5s
+    --health-timeout 3s
+    --health-retries 22
+  )
+
+  if (( ${#EXTRA_RUN_ARGS[@]} > 0 )); then
+    args+=("${EXTRA_RUN_ARGS[@]}")
+  fi
+
+  "$engine" run "${args[@]}" "$image" >/dev/null
+}
+
+wait_ready() {
+  local i state
+  for i in $(seq 1 110); do
+    state=$(container_state "$name")
+    if [[ "$state" == running ]]; then
+      if "$engine" exec -u worker "$name" sh -c 'test -S /channel/update.sock && test -S /channel/workspace.sock' </dev/null >/dev/null 2>&1; then
+        return 0
+      fi
+    elif [[ "$state" == exited || "$state" == dead || "$state" == missing ]]; then
+      if (( i > 5 )); then
+        echo "контейнер $name не запустился (состояние: $state)" >&2
+        return 1
+      fi
+    fi
+    sleep 1
+  done
+  echo "истекло время ожидания готовности контейнера $name" >&2
+  return 1
+}
+
+ensure_started() {
+  if ! exists "$name"; then
+    run_container || return 1
+  else
+    if "$engine" image inspect "$image" >/dev/null 2>&1 && ! container_image_matches; then
+      "$engine" stop "$name" >/dev/null 2>&1 || true
+      "$engine" rm "$name" >/dev/null 2>&1 || true
+      run_container || return 1
+    elif [[ $(container_state "$name") != running ]]; then
+      "$engine" start "$name" >/dev/null || return 1
+    fi
+  fi
+  wait_ready
+}
+
+clean_input() {
+  local s="${1-}"
+  s="${s//$'\e'\[200~/}"
+  s="${s//$'\e'\[201~/}"
+  s="${s//$'\r'/}"
+  s="${s//$'\xc2\xa0'/}"
+  s="${s//$'\xe2\x80\x8b'/}"
+  s="${s//$'\xe2\x80\x8c'/}"
+  s="${s//$'\xe2\x80\x8d'/}"
+  s="${s//$'\xef\xbb\xbf'/}"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+workspace_status() {
+  "$engine" exec -u worker "$name" sh -c '
+    if test -f /users/.isolated; then
+      echo "изоляция bwrap активна"
+    fi
+    if test -f /tmp/registered; then
+      echo "$(cat /tmp/registered) в сети"
+    elif test -f /channel/binding.json; then
+      echo "ожидание core"
+    fi' </dev/null
+}
+
+status_cmd() {
+  local state
+  state=$(container_state "$name")
+  printf 'контейнер: %s (%s, %s)\n' "$state" "$name" "$engine"
+  if [[ "$state" == running ]]; then
+    workspace_status || true
+  fi
+}
+
+stop_cmd() {
+  if exists "$name" && [[ $(container_state "$name") == running ]]; then
+    "$engine" stop "$name" >/dev/null
+  fi
+}
+
+restart_cmd() {
+  if ! exists "$name"; then
+    ensure_started
+    return
+  fi
+  "$engine" restart "$name" >/dev/null || return 1
+  wait_ready
+}
+
+logs_cmd() {
+  if (( $# > 0 )); then
+    "$engine" logs "$@" "$name"
+  else
+    "$engine" logs --tail 60 "$name"
+  fi
+}
+
+pair() {
+  if "$engine" exec -u wslink "$name" test -f /identity/workspace.json </dev/null; then
+    echo 'среда уже зарегистрирована'
+    return
+  fi
+  echo 'поддерживается https://... и локальный http://<lan-ip>:<port>/#...'
+  echo '(или http://host.docker.internal:<port>/#..., если core на этой же машине)'
+  local invitation
+  read -rsp 'вставьте ссылку из админки и нажмите enter ' invitation
+  echo
+  invitation=$(clean_input "$invitation")
+  printf '%s\n' "$invitation" | "$engine" exec -i -u wslink "$name" node /opt/amadeus/amadeus-workspace/link.mjs pair || return
+  local i
+  for i in {1..15}; do
+    if "$engine" exec -u worker "$name" test -f /tmp/registered </dev/null 2>/dev/null; then return; fi
+    sleep 1
+  done
+  echo 'регистрация сохранена, ожидание подключения'
+}
+
+menu() {
+  ensure_started || exit 1
+  while true; do
+    printf '\nAmadeus\n'
+    workspace_status
+    printf '\n  1  подключиться к core\n  0  выход\n'
+    read -rp '> ' choice || break
+    choice=$(clean_input "$choice")
+    case "$choice" in
+      1) pair ;;
+      0) break ;;
+    esac
+  done
+}
+
+case "${1:-menu}" in
+  menu) menu ;;
+  start) ensure_started ;;
+  stop) stop_cmd ;;
+  restart) restart_cmd ;;
+  status) status_cmd ;;
+  logs) shift; logs_cmd "$@" ;;
+  *) echo 'usage: amadeus [menu | start | stop | restart | status | logs]' >&2; exit 2 ;;
+esac

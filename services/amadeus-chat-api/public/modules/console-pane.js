@@ -18,8 +18,29 @@ export function createConsolePaneState() {
 }
 
 export function buildConsoleDevices(onlineDevices, pairedDevices) {
-  const onlineByBinding = new Map();
+  const pcOnline = [];
+  const wsEntries = [];
   for (const d of onlineDevices || []) {
+    if (!d) continue;
+    if (d.kind === 'ws' || String(d.deviceId || '').startsWith('ws:')) {
+      const wsId = String(d.wsId || String(d.deviceId || '').replace(/^ws:/, '')).trim();
+      const numMatch = /^ws(\d+)$/i.exec(wsId);
+      const number = Number.isInteger(d.number) && d.number > 0 ? d.number : (numMatch ? Number(numMatch[1]) : 0);
+      wsEntries.push({
+        kind: 'ws',
+        wsId,
+        deviceId: d.deviceId || (wsId ? `ws:${wsId}` : ''),
+        number,
+        label: String(d.label || d.name || wsId || 'среда').trim(),
+        projects: Array.isArray(d.projects) ? d.projects.map(p => String(p || '').trim()).filter(Boolean) : [],
+        online: d.online !== false,
+      });
+    } else {
+      pcOnline.push(d);
+    }
+  }
+  const onlineByBinding = new Map();
+  for (const d of pcOnline) {
     if (d?.bindingId) onlineByBinding.set(d.bindingId, d);
   }
   const merged = [];
@@ -36,7 +57,7 @@ export function buildConsoleDevices(onlineDevices, pairedDevices) {
       online: Boolean(on),
     });
   }
-  for (const on of onlineDevices || []) {
+  for (const on of pcOnline) {
     if (!on?.bindingId || seen.has(on.bindingId)) continue;
     seen.add(on.bindingId);
     merged.push({
@@ -47,7 +68,7 @@ export function buildConsoleDevices(onlineDevices, pairedDevices) {
       online: true,
     });
   }
-  return numberDevices(merged, pairedDevices || []);
+  return [...numberDevices(merged, pairedDevices || []), ...wsEntries];
 }
 
 export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 0, headerInset = 0, sheet = null) {
@@ -247,7 +268,7 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
       x: 2,
       y,
       width: Math.max(1, innerW - 4),
-      text: 'нет привязанных пк',
+      text: 'нет доступных сред',
       color: PALETTE.dim,
     });
     y += 2;
@@ -257,9 +278,140 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
 
     cs.devices.forEach((device, idx) => {
       const cardY = y;
+      const isWs = device.kind === 'ws' || String(device.deviceId || '').startsWith('ws:');
+      const cardBg = undefined;
+      const innerCardW = Math.max(4, cardW - 4);
+
+      if (isWs) {
+        const wsTag = device.number ? 'ср' + device.number : (device.wsId || 'ср');
+        const wsTitle = device.label && device.label.toLowerCase() !== wsTag.toLowerCase()
+          ? `${wsTag} · ${device.label}`
+          : wsTag;
+        const projects = Array.isArray(device.projects) ? device.projects : [];
+        const wsBtnSpecs = device.online
+          ? [
+              {
+                id: `con-ws-home-${idx}`,
+                raw: 'дом',
+                label: 'домашняя папка',
+                onActivate: () => connectConsole(pane, device.deviceId, 'home', wsTitle),
+              },
+              ...projects.map((proj, pi) => ({
+                id: `con-ws-proj-${idx}-${pi}`,
+                raw: proj,
+                label: `проект ${proj}`,
+                onActivate: () => connectConsole(pane, device.deviceId, 'project', `${wsTitle}/${proj}`, proj),
+              })),
+            ]
+          : [];
+        const placedBtns = [];
+        let rowOff = 0;
+        let curBtnX = 0;
+        for (const spec of wsBtnSpecs) {
+          const btnTxt = `[${fitText(spec.raw, Math.max(2, innerCardW - 2), true)}]`;
+          const btnW = textWidth(btnTxt);
+          if (curBtnX > 0 && curBtnX + 1 + btnW > innerCardW) {
+            rowOff += 1;
+            curBtnX = 0;
+          }
+          const xPos = curBtnX > 0 ? curBtnX + 1 : 0;
+          placedBtns.push({ ...spec, text: btnTxt, x: cardX + 2 + xPos, y: cardY + 3 + rowOff });
+          curBtnX = xPos + btnW;
+        }
+        const bodyRows = device.online ? Math.max(1, rowOff + 1) : 1;
+        const cardH = 4 + bodyRows;
+
+        scrollItems.push({
+          id: `con-card-${idx}`,
+          type: 'box',
+          x: cardX,
+          y: cardY,
+          width: cardW,
+          height: cardH,
+          dividers: [2],
+          color: device.online ? PALETTE.line : PALETTE.dim,
+          bg: cardBg,
+        });
+
+        const stTxt = device.online ? '● онлайн' : '○ не в сети';
+        const stW = textWidth(stTxt);
+        const stX = Math.max(cardX + 2, cardX + cardW - 2 - stW);
+        scrollItems.push({
+          id: `con-st-${idx}`,
+          type: 'text',
+          x: stX,
+          y: cardY + 1,
+          width: stW,
+          text: stTxt,
+          color: device.online ? PALETTE.green : PALETTE.dim,
+          bg: cardBg,
+        });
+
+        const leftMax = Math.max(1, stX - (cardX + 2) - 1);
+        let curX = cardX + 2;
+        const tagFit = fitText(wsTag, leftMax, true);
+        const tagW = textWidth(tagFit);
+        scrollItems.push({
+          id: `con-num-${idx}`,
+          type: 'text',
+          x: curX,
+          y: cardY + 1,
+          width: tagW,
+          text: tagFit,
+          color: device.online ? PALETTE.foreground : PALETTE.muted,
+          bg: cardBg,
+        });
+        curX += tagW;
+
+        const meta = device.label && device.label.toLowerCase() !== wsTag.toLowerCase()
+          ? ' · ' + device.label
+          : '';
+        const metaAvail = stX - curX - 1;
+        if (meta && metaAvail > 2) {
+          scrollItems.push({
+            id: `con-meta-${idx}`,
+            type: 'text',
+            x: curX,
+            y: cardY + 1,
+            width: metaAvail,
+            text: fitText(meta, metaAvail, true),
+            color: PALETTE.muted,
+            bg: cardBg,
+          });
+        }
+
+        if (!device.online) {
+          scrollItems.push({
+            id: `con-off-${idx}`,
+            type: 'text',
+            x: cardX + 2,
+            y: cardY + 3,
+            width: innerCardW,
+            text: fitText('среда не в сети', innerCardW, true),
+            color: PALETTE.dim,
+            bg: cardBg,
+          });
+        } else {
+          for (const btn of placedBtns) {
+            scrollItems.push({
+              id: btn.id,
+              type: 'button',
+              x: btn.x,
+              y: btn.y,
+              text: btn.text,
+              label: btn.label,
+              bg: cardBg,
+              onActivate: btn.onActivate,
+            });
+          }
+        }
+
+        y = cardY + cardH + 1;
+        return;
+      }
+
       const pcTag = 'пк' + device.number;
       const cardH = !device.online ? 5 : 6;
-      const cardBg = undefined;
 
       scrollItems.push({
         id: `con-card-${idx}`,
@@ -324,7 +476,6 @@ export function buildConsolePaneItems(ctx, pane, width, height, headerReserve = 
         });
       }
 
-      const innerCardW = Math.max(4, cardW - 4);
       if (!device.online) {
         scrollItems.push({
           id: `con-off-${idx}`,

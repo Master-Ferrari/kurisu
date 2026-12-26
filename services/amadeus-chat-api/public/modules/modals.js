@@ -13,6 +13,7 @@ import {
   toggleWorkspaceItem,
   upsertWorkspaceItem,
   workspaceItems,
+  wsDisplayName,
 } from './workspace.js';
 import { DEFAULT_FONT_SIZE, MONO_FONTS, PALETTE, THEMES } from './constants.js';
 import {
@@ -253,7 +254,7 @@ export function buildChatSettingsCardItems(
     },
   ];
 
-  const workspaceBadge = formatWorkspaceBadge(s.workspace, state.me?.devices, fitText, getDeviceDisplayName(state));
+  const workspaceBadge = formatWorkspaceBadge(s.workspace, state.me?.devices, fitText, getDeviceDisplayName(state), state.workspaces);
   const rightButtons = isLegacy
     ? [...refButtons]
     : [
@@ -487,6 +488,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     loadAuthenticatedData,
     loadLimits,
     loadVmDirs,
+    loadWsDirs,
     bindWorkspace,
     respondToPcApproval,
     updatePcStatus,
@@ -1090,7 +1092,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         { id: 'cds-box', type: 'box', x: 0, y: 0, width: w, height: h, title: m.isDir ? 'удалить папку' : 'удалить файл', color: PALETTE.muted },
         modalCloseBtn('cds-close', w),
         { id: 'cds-txt', type: 'text', x: 3, y: 3, width: w - 6, text: `удалить «${fitText(m.label || '', w - 18, true)}» навсегда?`, color: PALETTE.foreground },
-        ...modalFooterPair(w, h, { id: 'cds-no', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } }, { id: 'cds-ok', text: '[удалить]', intent: 'danger', onActivate: () => deleteStorageItem(m.relPath, m.label) }, 'cds-act-dot'),
+        ...modalFooterPair(w, h, { id: 'cds-no', text: '[отмена]', onActivate: () => { state.modal = null; draw(); } }, { id: 'cds-ok', text: '[удалить]', intent: 'danger', onActivate: () => deleteStorageItem(m.relPath, m.label, m.wsId || '') }, 'cds-act-dot'),
       ],
     };
   }
@@ -1106,12 +1108,13 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       state.modal = null;
       draw();
       try {
-        await api('/app/api/storage/mkdir', {
+        const wsId = m.wsId || (String(state.storage.currentRoot || '').startsWith('ws:') ? String(state.storage.currentRoot).slice(3) : '');
+        await api(wsId ? '/app/api/ws/mkdir' : '/app/api/storage/mkdir', {
           method: 'POST',
-          body: JSON.stringify({ parentRel: state.storage.currentRel || '.', name }),
+          body: JSON.stringify(wsId ? { wsId, parentRel: state.storage.currentRel || '.', name } : { parentRel: state.storage.currentRel || '.', name }),
         });
         showNotice(`папка «${name}» создана`);
-        await loadStorageDir(state.storage.currentRel || '.');
+        await loadStorageDir(state.storage.currentRel || '.', '', state.storage.currentRoot || 'cloud');
       } catch (err) {
         showNotice(err.message);
       }
@@ -1866,7 +1869,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     ];
 
     const ws = m.workspace || { mode: 'none' };
-    const wsShort = fitButton(formatWorkspaceBadge(ws, state.me?.devices, fitText), leftWidth);
+    const wsShort = fitButton(formatWorkspaceBadge(ws, state.me?.devices, fitText, 'пк', state.workspaces), leftWidth);
     const mcps = Array.isArray(m.mcps) ? m.mcps : [];
     const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText), rightWidth);
 
@@ -2325,6 +2328,52 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         },
       });
     }
+    const wsList = Array.isArray(state.workspaces)
+      ? state.workspaces
+      : (Array.isArray(state.me?.workspaces) ? state.me.workspaces : []);
+    const buildWsDraft = (tabId, wsObj) => {
+      if (m.draftsByTab[tabId]) return { ...m.draftsByTab[tabId] };
+      const existingInitial = findWorkspaceItem(m.initialWs, { mode: 'ws', wsId: wsObj.id }, devicesList);
+      if (existingInitial) return { ...existingInitial };
+      return {
+        mode: 'ws',
+        wsId: wsObj.id,
+        relPath: '.',
+        name: wsObj.name || wsObj.id,
+        label: wsObj.name || wsObj.id,
+      };
+    };
+    wsList.forEach((wsObj) => {
+      if (!wsObj?.id) return;
+      const tabId = 'ws:' + wsObj.id;
+      const wsRef = { mode: 'ws', wsId: wsObj.id };
+      const checked = Boolean(findWorkspaceItem(m.draftWs, wsRef, devicesList));
+      const num = Number.isInteger(wsObj.number) && wsObj.number > 0
+        ? wsObj.number
+        : (/^ws(\d+)$/i.exec(wsObj.id)?.[1] || '');
+      const titlePart = wsObj.name || wsObj.id;
+      const tabLabel = num ? `ср${num} · ${titlePart}` : titlePart;
+      tabDefs.push({
+        id: tabId,
+        label: tabLabel,
+        ws: wsObj,
+        checked,
+        onToggle: () => {
+          const draft = buildWsDraft(tabId, wsObj);
+          m.draftsByTab[tabId] = { ...draft };
+          m.draftWs = toggleWorkspaceItem(m.draftWs, checked ? wsRef : draft, devicesList);
+          if (!checked && wsObj.online) loadWsDirs?.(wsObj.id, '.');
+          draw();
+        },
+        onSelect: () => {
+          m.tab = tabId;
+          if (!m.draftsByTab[tabId]) m.draftsByTab[tabId] = buildWsDraft(tabId, wsObj);
+          if (wsObj.online) loadWsDirs?.(wsObj.id, '.');
+          draw();
+        },
+      });
+    });
+
     const vmEnabled = Boolean(state.me?.vmEnabled ?? state.me?.consoleEnabled);
     if (vmEnabled) {
       const vmChecked = Boolean(findWorkspaceItem(m.draftWs, 'vm', devicesList));
@@ -2378,7 +2427,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const tab = m.tab;
     const activeTabDef = tabDefs.find((t) => t.id === tab) || tabDefs[0] || null;
 
-    const footRows = formatWorkspaceDetails(m.draftWs, devicesList);
+    const footRows = formatWorkspaceDetails(m.draftWs, devicesList, 'пк', wsList);
     const footTitle = isChanged ? 'новая среда' : 'текущая среда';
     const w = Math.min(state.cols - 4, 84);
     const splitX = Math.max(24, Math.min(34, Math.floor(w * 0.4)));
@@ -2396,6 +2445,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     const isVmTab = tab === 'vm';
     const isPcTab = tab.startsWith('pc:');
+    const isWsTab = tab.startsWith('ws:');
 
     const dismissWs = () => {
       state.modal = isProjPick ? m.forProjectModal : null;
@@ -2456,7 +2506,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       x: 0,
       y: 0,
       room: Math.max(3, wsRefRight - 31),
-      onActivate: () => refreshMe(true),
+      onActivate: () => {
+        refreshMe(true);
+        if (isWsTab) loadWsDirs?.(tab.slice(3), state.wsBrowse?.[tab.slice(3)]?.relPath || '.');
+      },
     });
     wsRefBtn.x = Math.max(2, wsRefRight - textWidth(wsRefBtn.text));
     wsRefBtn.bg = PALETTE.background;
@@ -2822,6 +2875,196 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
             },
           });
         }
+      }
+    } else if (isWsTab) {
+      const wsObj = activeTabDef?.ws || wsList.find((w) => w && 'ws:' + w.id === tab) || null;
+      const wsId = wsObj?.id || tab.slice(3);
+      const online = Boolean(wsObj?.online);
+      const wsTitle = wsDisplayName(wsObj || { wsId }, wsList);
+      const statusDot = online ? '● онлайн' : '○ не в сети';
+      const statusCol = online ? PALETTE.green : PALETTE.dim;
+
+      if (!online) {
+        items.push(
+          {
+            id: 'wsw-st',
+            type: 'rich',
+            x: rightX,
+            y: bodyTop,
+            width: rightW,
+            runs: [
+              { text: statusDot, color: statusCol },
+              { text: ` · ${wsTitle}`, color: PALETTE.muted },
+            ],
+          },
+          {
+            id: 'wsw-off',
+            type: 'text',
+            x: rightX,
+            y: bodyTop + 2,
+            width: rightW,
+            height: 2,
+            wrap: true,
+            text: 'среда не в сети — подключи спутник, чтобы выбирать папки проектов.',
+            color: PALETTE.dim,
+          }
+        );
+      } else {
+        if (!state.wsBrowse || typeof state.wsBrowse !== 'object') state.wsBrowse = {};
+        const wb = state.wsBrowse[wsId] || (state.wsBrowse[wsId] = {
+          relPath: '.',
+          dirs: [],
+          loading: false,
+          loaded: false,
+          error: '',
+          newDirName: '',
+        });
+        if (!wb.loaded && !wb.loading && !wb.error && !wb._queued && typeof loadWsDirs === 'function') {
+          wb._queued = true;
+          Promise.resolve().then(() => {
+            wb._queued = false;
+            if (!wb.loaded && !wb.loading) loadWsDirs(wsId, wb.relPath || '.');
+          });
+        }
+        const upBtnTxt = '[↑ вверх]';
+        const hasUp = Boolean(wb.relPath && wb.relPath !== '.');
+        const upW = hasUp ? textWidth(upBtnTxt) : 0;
+        items.push({
+          id: 'wsw-st',
+          type: 'rich',
+          x: rightX,
+          y: bodyTop,
+          width: Math.max(10, rightW - (hasUp ? upW + 2 : 0)),
+          runs: [
+            { text: statusDot, color: statusCol },
+            { text: ` · ${wsTitle}`, color: PALETTE.muted },
+          ],
+        });
+        if (hasUp) {
+          items.push({
+            id: 'wsw-up',
+            type: 'button',
+            x: rightX + rightW - upW,
+            y: bodyTop,
+            text: upBtnTxt,
+            onActivate: () => {
+              const parts = String(wb.relPath || '').split('/').filter(Boolean);
+              parts.pop();
+              loadWsDirs?.(wsId, parts.length ? parts.join('/') : '.');
+            },
+          });
+        }
+        items.push({
+          id: 'wsw-lbl',
+          type: 'text',
+          x: rightX,
+          y: bodyTop + 1,
+          width: rightW,
+          text: wb.relPath && wb.relPath !== '.' ? `обзор: /${wb.relPath}` : 'папки проектов:',
+          marquee: true,
+          color: PALETTE.dim,
+        });
+
+        const mkY = footDivY - 1;
+        const listY = bodyTop + 2;
+        const listH = Math.max(2, mkY - listY - 1);
+        const dirItems = [];
+        if (wb.loading && !wb.dirs.length) {
+          dirItems.push({ id: 'wsw-load', type: 'text', x: 0, y: 0, width: rightW, text: 'загрузка…', color: PALETTE.muted });
+        } else if (wb.error) {
+          dirItems.push({ id: 'wsw-err', type: 'text', x: 0, y: 0, width: rightW, text: wb.error, color: PALETTE.negative });
+        } else if (!wb.dirs.length) {
+          dirItems.push({ id: 'wsw-empty', type: 'text', x: 0, y: 0, width: rightW, text: 'папок пока нет', color: PALETTE.dim });
+        } else {
+          const wsRef = { mode: 'ws', wsId };
+          wb.dirs.forEach((d, di) => {
+            const rel = d.relPath || (wb.relPath && wb.relPath !== '.' ? `${wb.relPath}/${d.name}` : d.name);
+            const candidate = {
+              mode: 'ws',
+              wsId,
+              relPath: rel,
+              name: d.name || rel,
+              label: wsObj?.name || wsId,
+            };
+            const selected = Boolean(findWorkspaceItem(m.draftWs, candidate, devicesList));
+            const rowW = Math.max(10, rightW - 1);
+            const lbl = fitText(d.name || rel, Math.max(4, rowW - 4), true);
+            dirItems.push({
+              id: `wsw-dir-${di}`,
+              type: 'button',
+              x: 0,
+              y: di,
+              width: rowW,
+              fullHitWidth: true,
+              text: selected ? `[✓ ${lbl}]` : `[${lbl}]`,
+              color: selected ? PALETTE.positive : PALETTE.muted,
+              onActivate: () => {
+                if (rel !== '.' && findWorkspaceItem(m.draftWs, { mode: 'ws', wsId, relPath: '.' }, devicesList)) {
+                  m.draftWs = toggleWorkspaceItem(m.draftWs, { mode: 'ws', wsId, relPath: '.' }, devicesList);
+                }
+                m.draftWs = toggleWorkspaceItem(m.draftWs, candidate, devicesList);
+                m.draftsByTab[tab] =
+                  findWorkspaceItem(m.draftWs, candidate, devicesList) ||
+                  findWorkspaceItem(m.draftWs, wsRef, devicesList) ||
+                  candidate;
+                draw();
+              },
+            });
+          });
+        }
+        items.push({
+          id: 'wsw-dirs-scroll',
+          type: 'scroll',
+          x: rightX,
+          y: listY,
+          width: w - rightX,
+          height: listH,
+          label: 'папки проектов среды',
+          contentRows: Math.max(listH, dirItems.length),
+          items: dirItems,
+        });
+
+        const doWsMkdir = async () => {
+          const name = String(wb.newDirName || '').trim();
+          if (!name) return;
+          try {
+            await api('/app/api/ws/mkdir', {
+              method: 'POST',
+              body: JSON.stringify({ wsId, parentRel: wb.relPath || '.', name }),
+            });
+            wb.newDirName = '';
+            await loadWsDirs?.(wsId, wb.relPath || '.');
+            showNotice(`папка «${name}» создана`);
+          } catch (err) {
+            showNotice(err.message);
+          }
+        };
+        const mkBtnTxt = '[+ папка]';
+        const mkBtnW = textWidth(mkBtnTxt);
+        const mkInW = Math.max(8, rightW - mkBtnW - 2);
+        items.push(
+          {
+            id: 'wsw-mkdir-in',
+            type: 'input',
+            x: rightX,
+            y: mkY,
+            width: mkInW,
+            value: wb.newDirName || '',
+            placeholder: 'новая папка…',
+            label: 'имя новой папки проекта',
+            onInput: (v) => { wb.newDirName = v; },
+            onSubmit: doWsMkdir,
+          },
+          {
+            id: 'wsw-mkdir-btn',
+            type: 'button',
+            x: rightX + rightW - mkBtnW,
+            y: mkY,
+            text: mkBtnTxt,
+            color: String(wb.newDirName || '').trim() ? PALETTE.positive : PALETTE.muted,
+            onActivate: doWsMkdir,
+          }
+        );
       }
     } else if (isVmTab) {
       const vb = state.vmBrowse;

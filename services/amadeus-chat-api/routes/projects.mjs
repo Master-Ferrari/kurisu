@@ -1,5 +1,5 @@
 import { isLegacySessionKey } from "../legacy-reader.mjs";
-import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec } from "../sandbox.mjs";
+import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec, normalizeWsRelPath } from "../sandbox.mjs";
 import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -14,6 +14,7 @@ export async function handleProjectRoutes({
   selfChat,
   chatOrchestrator,
   projectsStore,
+  workspaces = null,
   adminService = null,
   vmOpts,
   eventBus,
@@ -80,7 +81,7 @@ export async function handleProjectRoutes({
   // POST /app/api/projects/ungrouped-defaults
   if (req.method === "POST" && pathname === "/app/api/projects/ungrouped-defaults") {
     const body = await readJsonBody(req);
-    const defaults = await normalizeIncomingDefaults(body.defaults || body, owner, vmOpts, isAdmin, allowVm);
+    const defaults = await normalizeIncomingDefaults(body.defaults || body, owner, vmOpts, isAdmin, allowVm, workspaces);
     const saved = projectsStore.setUngroupedDefaults(owner, defaults);
     eventBus.broadcast(owner, "sessions", { action: "projects_changed" });
     sendJson(res, 200, { ok: true, ungroupedDefaults: saved });
@@ -90,7 +91,7 @@ export async function handleProjectRoutes({
   // POST /app/api/projects
   if (req.method === "POST" && pathname === "/app/api/projects") {
     const body = await readJsonBody(req);
-    const defaults = await normalizeIncomingDefaults(body.defaults, owner, vmOpts, isAdmin, allowVm);
+    const defaults = await normalizeIncomingDefaults(body.defaults, owner, vmOpts, isAdmin, allowVm, workspaces);
     const project = projectsStore.create(owner, {
       name: body.name || "",
       defaults,
@@ -110,7 +111,7 @@ export async function handleProjectRoutes({
     const id = String(body.id || "").trim();
     const defaults =
       body.defaults !== undefined
-        ? await normalizeIncomingDefaults(body.defaults, owner, vmOpts, isAdmin, allowVm)
+        ? await normalizeIncomingDefaults(body.defaults, owner, vmOpts, isAdmin, allowVm, workspaces)
         : undefined;
     const project = projectsStore.patch(id, owner, {
       introWords: body.introWords,
@@ -209,7 +210,7 @@ export async function handleProjectRoutes({
   return false;
 }
 
-async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false, allowVm = false) {
+async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false, allowVm = false, workspaces = null) {
   if (!raw || typeof raw !== "object") return {};
   const out = {};
   if (typeof raw.nodeId === "string") out.nodeId = raw.nodeId.trim().slice(0, 60);
@@ -232,7 +233,7 @@ async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false, al
       const resolvedItems = [];
       for (const item of raw.workspace.items) {
         if (!item || typeof item !== "object" || item.mode === "multi" || item.mode === "none") continue;
-        const sub = await normalizeIncomingDefaults({ workspace: item }, owner, vmOpts, isAdmin, allowVm);
+        const sub = await normalizeIncomingDefaults({ workspace: item }, owner, vmOpts, isAdmin, allowVm, workspaces);
         if (sub.workspace && sub.workspace.mode !== "none") resolvedItems.push(sub.workspace);
       }
       out.workspace = normalizeWorkspaceSpec({ mode: "multi", items: resolvedItems });
@@ -272,6 +273,29 @@ async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false, al
         ...(raw.workspace.deviceShortId ? { deviceShortId: String(raw.workspace.deviceShortId).slice(0, 24) } : {}),
         ...(raw.workspace.deviceLabel ? { deviceLabel: String(raw.workspace.deviceLabel).slice(0, 80) } : {}),
         ...(raw.workspace.localPath ? { localPath: String(raw.workspace.localPath).slice(0, 300) } : {}),
+        ...(raw.workspace.shareId ? { shareId: String(raw.workspace.shareId).slice(0, 80) } : {}),
+      };
+    } else if (raw.workspace.mode === "ws") {
+      const wsId = String(raw.workspace.wsId || "").trim();
+      if (!/^ws[1-9]\d{0,5}$/.test(wsId)) {
+        throw Object.assign(new Error("некорректный идентификатор среды"), { status: 400 });
+      }
+      const relPath = normalizeWsRelPath(raw.workspace.relPath ?? ".");
+      if (relPath === null) {
+        throw Object.assign(new Error("некорректный путь папки в среде"), { status: 400 });
+      }
+      if (workspaces?.inspect && !workspaces.inspect(owner, wsId)) {
+        throw Object.assign(new Error(`нет доступа к среде ${wsId}`), { status: 403 });
+      }
+      const fallbackName = relPath === "." ? (raw.workspace.name || "projects") : relPath.split("/").pop();
+      const wsInfo = workspaces?.inspect ? workspaces.inspect(owner, wsId) : null;
+      const label = String(wsInfo?.name || raw.workspace.label || wsId).slice(0, 80);
+      out.workspace = {
+        mode: "ws",
+        wsId,
+        relPath,
+        name: String(raw.workspace.name || fallbackName).slice(0, 120),
+        ...(label ? { label } : {}),
       };
     } else {
       out.workspace = { mode: "none" };

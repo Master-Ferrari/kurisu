@@ -1,0 +1,10 @@
+**
+!amadeus-chat-api/node-wire.mjs
+!amadeus-chat-api/user-scope.mjs
+!amadeus-workspace/workspace-version.mjs
+!amadeus-workspace/bootstrap.mjs
+!amadeus-workspace/release.mjs
+!amadeus-workspace/link.mjs
+!amadeus-workspace/worker.mjs
+!amadeus-workspace/sandbox-exec.mjs
+!amadeus-workspace/supervise.sh

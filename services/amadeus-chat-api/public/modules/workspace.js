@@ -36,24 +36,65 @@ function pcCompactTag(ref, devices = [], fallback = 'пк') {
   return device?.label || ref?.deviceLabel || ref?.label || fallback;
 }
 
-// All token glyphs occupy one grid cell. Leave room for the count of hidden PCs.
-export function connectionTokens(connected, devices, width) {
+function wsNumber(ref, ws = null) {
+  const n = Number(ws?.number ?? ref?.number);
+  if (Number.isInteger(n) && n > 0) return n;
+  const id = String(ws?.id || ref?.wsId || ref?.id || '').trim();
+  const m = /^ws(\d+)$/i.exec(id);
+  return m ? Number(m[1]) : 0;
+}
+
+export function findWorkspaceSatellite(ref, workspaces = []) {
+  if (!ref || !Array.isArray(workspaces) || !workspaces.length) return null;
+  const id = String(ref.wsId || ref.id || '').trim();
+  if (!id) return null;
+  return workspaces.find(w => w && String(w.id || w.wsId || '').trim() === id) || null;
+}
+
+export function wsDisplayName(ref, workspaces = []) {
+  const ws = findWorkspaceSatellite(ref, workspaces);
+  const id = String(ws?.id || ref?.wsId || ref?.id || '').trim();
+  const num = wsNumber(ref, ws);
+  const rawName = String(ws?.name || (ref?.label && ref.label !== id ? ref.label : '') || '').trim();
+  if (num && rawName) return `ср${num}·${rawName}`;
+  if (id) return id;
+  if (num) return `ср${num}`;
+  return rawName || 'среда';
+}
+
+function wsCompactTag(ref, workspaces = []) {
+  const ws = findWorkspaceSatellite(ref, workspaces);
+  const num = wsNumber(ref, ws);
+  if (num) return `ср${num}`;
+  return String(ws?.name || ref?.wsId || ref?.id || 'ср').trim();
+}
+
+// All token glyphs occupy one grid cell. Leave room for the count of hidden PCs/workspaces.
+export function connectionTokens(connected, devices, width, workspaces = []) {
   const token = (name, online) => ({ text: (online == null ? '?' : online ? '●' : '○') + name, online });
   const client = token('клиент', connected);
   if (width < client.text.length) return [];
   const tokens = [client];
   let remaining = width - client.text.length;
-  for (const [i, device] of devices.entries()) {
-    const pc = token('пк' + device.number, connected ? device.online : null);
-    const after = devices.length - i - 1;
+  const peers = [
+    ...(Array.isArray(devices) ? devices : []).map((device) =>
+      token('пк' + device.number, connected ? device.online : null)
+    ),
+    ...(Array.isArray(workspaces) ? workspaces : []).map((ws, idx) => {
+      const num = wsNumber(ws) || (idx + 1);
+      return token('ср' + num, connected ? Boolean(ws.online) : null);
+    }),
+  ];
+  for (const [i, peer] of peers.entries()) {
+    const after = peers.length - i - 1;
     const reserve = after ? 2 + String(after).length : 0;
-    if (1 + pc.text.length + reserve > remaining) {
+    if (1 + peer.text.length + reserve > remaining) {
       const more = '+' + (after + 1);
       if (more.length + 1 <= remaining) tokens.push({ text: more, online: null });
       break;
     }
-    tokens.push(pc);
-    remaining -= 1 + pc.text.length;
+    tokens.push(peer);
+    remaining -= 1 + peer.text.length;
   }
   return tokens;
 }
@@ -95,6 +136,15 @@ function matchesItemTarget(item, target, devices = []) {
   if (typeof target === 'string') return item.mode === target;
   if (item.mode !== target.mode) return false;
   if (item.mode === 'vm' || item.mode === 'host') return true;
+  if (item.mode === 'ws') {
+    const idA = String(item.wsId || item.id || '').trim();
+    const idB = String(target.wsId || target.id || '').trim();
+    if (!idA || !idB || idA !== idB) return false;
+    const hasRelA = item.relPath !== undefined && item.relPath !== null && String(item.relPath).trim() !== '';
+    const hasRelB = target.relPath !== undefined && target.relPath !== null && String(target.relPath).trim() !== '';
+    if (!hasRelA || !hasRelB) return true;
+    return normRel(item.relPath) === normRel(target.relPath);
+  }
   if (item.mode === 'pc') {
     if (!samePcIdentity(item, target, devices)) return false;
     if (item.shareId && target.shareId) return item.shareId === target.shareId;
@@ -154,6 +204,15 @@ const sameLeafWorkspace = (a, b) => {
     const sameRoot = !rA || !rB || rA === rB;
     return sameRoot && normRel(a.relPath) === normRel(b.relPath);
   }
+  if (ma === 'ws') {
+    const idA = String(a.wsId || a.id || '').trim();
+    const idB = String(b.wsId || b.id || '').trim();
+    if (!idA || !idB || idA !== idB) return false;
+    const hasRelA = a.relPath !== undefined && a.relPath !== null && String(a.relPath).trim() !== '';
+    const hasRelB = b.relPath !== undefined && b.relPath !== null && String(b.relPath).trim() !== '';
+    if (!hasRelA && !hasRelB) return true;
+    return normRel(a.relPath) === normRel(b.relPath);
+  }
   if (ma === 'pc') {
     if (a.bindingId && b.bindingId) {
       if (a.bindingId !== b.bindingId) return false;
@@ -188,7 +247,7 @@ export const sameWorkspace = (a, b) => {
   return true;
 };
 
-export function formatWorkspaceSummary(ws, devices = [], fallbackPc = 'пк') {
+export function formatWorkspaceSummary(ws, devices = [], fallbackPc = 'пк', workspaces = []) {
   const items = workspaceItems(ws);
   if (!items.length) return 'без среды';
   const fmtOne = (item, compact) => {
@@ -196,6 +255,17 @@ export function formatWorkspaceSummary(ws, devices = [], fallbackPc = 'пк') {
     if (item.mode === 'vm') {
       const rp = normRel(item.relPath);
       return rp !== '.' ? `сервер Amadeus/${rp}` : 'сервер Amadeus/';
+    }
+    if (item.mode === 'ws') {
+      const name = wsDisplayName(item, workspaces);
+      const rp = normRel(item.relPath);
+      const folder = rp !== '.' ? rp : (item.name && item.name !== name && item.name !== item.wsId ? item.name : '');
+      if (compact) {
+        return items.some(other => other !== item && other.mode === 'ws' && String(other.wsId || other.id || '') === String(item.wsId || item.id || ''))
+          ? [name, folder].filter(Boolean).join('/')
+          : (folder ? `${wsCompactTag(item, workspaces)}/${folder}` : name);
+      }
+      return folder ? `${name}/${folder}` : name;
     }
     if (item.mode === 'pc') {
       const name = pcDisplayName(item, devices, fallbackPc);
@@ -209,7 +279,7 @@ export function formatWorkspaceSummary(ws, devices = [], fallbackPc = 'пк') {
   return items.map(it => fmtOne(it, true)).filter(Boolean).join(' + ') || 'без среды';
 }
 
-export function formatWorkspaceDetails(ws, devices = [], fallbackPc = 'пк') {
+export function formatWorkspaceDetails(ws, devices = [], fallbackPc = 'пк', workspaces = []) {
   const items = workspaceItems(ws);
   if (!items.length) {
     return [
@@ -223,6 +293,14 @@ export function formatWorkspaceDetails(ws, devices = [], fallbackPc = 'пк') {
       let group = groups.find(g => g.mode === 'pc' && samePcIdentity(g.first, item, devices));
       if (!group) {
         group = { mode: 'pc', first: item, items: [] };
+        groups.push(group);
+      }
+      group.items.push(item);
+    } else if (item.mode === 'ws') {
+      const wsId = String(item.wsId || item.id || '').trim();
+      let group = groups.find(g => g.mode === 'ws' && String(g.first.wsId || g.first.id || '').trim() === wsId);
+      if (!group) {
+        group = { mode: 'ws', first: item, items: [] };
         groups.push(group);
       }
       group.items.push(item);
@@ -250,6 +328,15 @@ export function formatWorkspaceDetails(ws, devices = [], fallbackPc = 'пк') {
         const tone = rawPath || meaningfulName ? 'muted' : 'dim';
         rows.push({ kind: 'detail', prefix, text, tone });
       });
+    } else if (group.mode === 'ws') {
+      const label = wsDisplayName(group.first, workspaces);
+      rows.push({ kind: 'heading', text: label, tone: 'foreground' });
+      group.items.forEach((it, idx) => {
+        const prefix = idx === group.items.length - 1 ? '└ ' : '├ ';
+        const rp = normRel(it.relPath);
+        const text = rp !== '.' ? `/${rp}` : (it.name && it.name !== it.wsId && it.name !== label ? `/${it.name}` : '/');
+        rows.push({ kind: 'detail', prefix, text, tone: 'muted' });
+      });
     } else if (group.mode === 'vm') {
       const rp = normRel(group.first.relPath);
       rows.push({ kind: 'heading', text: 'сервер Amadeus', tone: 'foreground' });
@@ -262,9 +349,15 @@ export function formatWorkspaceDetails(ws, devices = [], fallbackPc = 'пк') {
   return rows;
 }
 
-export function formatComposerWorkspace(ws, devices = []) {
+export function formatComposerWorkspace(ws, devices = [], workspaces = []) {
   return workspaceItems(ws).map(item => {
-    if (item.mode !== 'pc') return formatWorkspaceSummary(item, devices);
+    if (item.mode === 'ws') {
+      const tag = wsCompactTag(item, workspaces);
+      const rp = normRel(item.relPath);
+      const folder = rp !== '.' ? rp.split('/').filter(Boolean).pop() : (item.name && item.name !== item.wsId ? item.name : '');
+      return folder ? `${tag}·${folder}` : tag;
+    }
+    if (item.mode !== 'pc') return formatWorkspaceSummary(item, devices, 'пк', workspaces);
     const device = findWorkspaceDevice(item, devices);
     const pc = 'пк' + (item.number || device?.number || '');
     const path = String(item.localPath || '').trim();
@@ -275,7 +368,7 @@ export function formatComposerWorkspace(ws, devices = []) {
   }).join(' + ') || 'без среды';
 }
 
-export function formatWorkspaceBadge(ws, devices = [], fitTextFn = (s) => s, fallbackPc = 'пк') {
+export function formatWorkspaceBadge(ws, devices = [], fitTextFn = (s) => s, fallbackPc = 'пк', workspaces = []) {
   const items = workspaceItems(ws);
   if (!items.length) return '[среда:без среды]';
   if (items.length === 1) {
@@ -284,6 +377,13 @@ export function formatWorkspaceBadge(ws, devices = [], fitTextFn = (s) => s, fal
       const devShort = fitTextFn(pcDisplayName(it, devices, fallbackPc), 12, true);
       return `[среда:${devShort}\\${fitTextFn(it.name || 'папка', 10, true)}]`;
     }
+    if (it.mode === 'ws') {
+      const wsShort = fitTextFn(wsDisplayName(it, workspaces), 12, true);
+      const rp = normRel(it.relPath);
+      const folderRaw = rp !== '.' ? (it.name || rp.split('/').filter(Boolean).pop() || rp) : (it.name || 'папка');
+      const folderShort = fitTextFn(folderRaw, 10, true);
+      return `[среда:${wsShort}/${folderShort}]`;
+    }
     if (it.mode === 'vm') {
       return `[среда:сервер Amadeus/${fitTextFn(it.name || it.relPath || 'папка', 12, true)}]`;
     }
@@ -291,6 +391,7 @@ export function formatWorkspaceBadge(ws, devices = [], fitTextFn = (s) => s, fal
   }
   const parts = items.map(it => {
     if (it.mode === 'pc') return fitTextFn(pcCompactTag(it, devices, fallbackPc), 10, true);
+    if (it.mode === 'ws') return fitTextFn(wsCompactTag(it, workspaces), 10, true);
     if (it.mode === 'vm') return 'вм';
     if (it.mode === 'host') return 'vm Amadeus';
     return '';
@@ -298,7 +399,7 @@ export function formatWorkspaceBadge(ws, devices = [], fitTextFn = (s) => s, fal
   return `[среда:${fitTextFn(parts.join(' + '), 24, true)}]`;
 }
 
-export function workspaceSidebarTag(ws, devices = []) {
+export function workspaceSidebarTag(ws, devices = [], workspaces = []) {
   const items = workspaceItems(ws);
   if (!items.length) return { text: '', hasHost: false };
   if (items.length === 1) {
@@ -306,6 +407,11 @@ export function workspaceSidebarTag(ws, devices = []) {
     if (m === 'pc') {
       const number = findWorkspaceDevice(items[0], devices)?.number || items[0].number;
       return { text: 'пк' + (number || ''), hasHost: false };
+    }
+    if (m === 'ws') {
+      const wsObj = findWorkspaceSatellite(items[0], workspaces);
+      const num = wsNumber(items[0], wsObj);
+      return { text: 'ср' + (num || ''), hasHost: false };
     }
     if (m === 'vm') return { text: 'срв', hasHost: false };
     if (m === 'host') return { text: 'vm', hasHost: true };

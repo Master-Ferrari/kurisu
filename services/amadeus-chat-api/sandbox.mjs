@@ -290,6 +290,23 @@ export function hostFilePath(mounts, file, mountedOnly = false) {
   }
 }
 
+const WS_ID_RE = /^ws[1-9]\d{0,5}$/;
+
+export function normalizeWsRelPath(raw) {
+  if (raw === undefined || raw === null) return ".";
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(/\\/g, "/").trim().replace(/^\/+|\/+$/g, "");
+  if (!cleaned || cleaned === ".") return ".";
+  if (cleaned.includes("\0") || /^[A-Za-z]:/.test(cleaned) || cleaned.length > 240) return null;
+  const parts = [];
+  for (const seg of cleaned.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") return null;
+    parts.push(seg);
+  }
+  return parts.length ? parts.join("/") : ".";
+}
+
 function normalizeLeafWorkspace(ws) {
   if (!ws || typeof ws !== "object") return null;
   if (ws.mode === "host") {
@@ -316,6 +333,19 @@ function normalizeLeafWorkspace(ws) {
       ...(ws.shareId ? { shareId: String(ws.shareId).slice(0, 40) } : {}),
     };
   }
+  if (ws.mode === "ws") {
+    const wsId = String(ws.wsId || "").trim();
+    const relPath = normalizeWsRelPath(ws.relPath);
+    if (!WS_ID_RE.test(wsId) || relPath === null) return null;
+    const fallbackName = relPath === "." ? wsId : relPath.split("/").pop();
+    return {
+      mode: "ws",
+      wsId,
+      relPath,
+      name: String(ws.name || fallbackName).slice(0, 120),
+      ...(ws.label ? { label: String(ws.label).slice(0, 80) } : {}),
+    };
+  }
   return null;
 }
 
@@ -328,6 +358,9 @@ function workspaceItemKey(item) {
       'l:' + String(item.deviceLabel || item.name || "pc").trim().toLowerCase();
     const local = String(item.localPath || '').replace(/\\/g, '/').replace(/\/+$/, '');
     return JSON.stringify(['pc', device, item.shareId || (/^[a-z]:/i.test(local) ? local.toLowerCase() : local)]);
+  }
+  if (item.mode === "ws") {
+    return JSON.stringify(["ws", item.wsId, normalizeWsRelPath(item.relPath) || "."]);
   }
   return "";
 }
@@ -381,6 +414,7 @@ export function resolveExecutionWorkspace({
   clientMcps = null,
   sessionMcps = null,
   numberedDevices = null,
+  availableWorkspaces = null,
   clientDeviceId = "",
   tokenLease = null,
   sandboxedRemote = false,
@@ -397,6 +431,7 @@ export function resolveExecutionWorkspace({
   const hostItem = items.find((i) => i.mode === "host") || null;
   const vmItem = allowVm ? items.find((i) => i.mode === "vm") || null : null;
   const pcItems = items.filter((i) => i.mode === "pc");
+  const wsEnvItems = items.filter((i) => i.mode === "ws");
 
   let cwd = ownerRoot;
   const extraBindDirs = [];
@@ -472,7 +507,7 @@ export function resolveExecutionWorkspace({
     );
   }
 
-  if (pcItems.length > 0 && pcWorkspaceProxy && pcApiUrl) {
+  if ((pcItems.length > 0 || wsEnvItems.length > 0) && pcWorkspaceProxy && pcApiUrl) {
     // Never guess a PC number from the selection order if the relay is unavailable.
     const pcs = pcItems.map((pc, idx) => {
       const device = numberedDevices?.find(d => pc.bindingId
@@ -500,13 +535,47 @@ export function resolveExecutionWorkspace({
       if (group.length > 1) group.forEach((pc, index) => { pc.alias += '.' + (index + 1); });
     }
 
+    const wsTargets = wsEnvItems.map((w) => {
+      const liveWs = Array.isArray(availableWorkspaces)
+        ? availableWorkspaces.find((x) => x && x.id === w.wsId)
+        : null;
+      const relPath = normalizeWsRelPath(w.relPath) || ".";
+      const projName = w.name || (relPath === "." ? "projects" : relPath.split("/").pop());
+      const wsLabel = liveWs?.name || w.label || w.wsId;
+      return {
+        alias: w.wsId,
+        wsId: w.wsId,
+        relPath,
+        name: projName,
+        label: wsLabel,
+      };
+    });
+    const wsGroups = new Map();
+    for (const w of wsTargets) {
+      if (!wsGroups.has(w.alias)) wsGroups.set(w.alias, []);
+      wsGroups.get(w.alias).push(w);
+    }
+    for (const group of wsGroups.values()) {
+      if (group.length > 1) group.forEach((w, index) => { w.alias += "." + (index + 1); });
+    }
+
+    const totalTargets = pcs.length + wsTargets.length;
+    const formatWsDesc = (w) => {
+      const wsHead = w.label && w.label !== w.wsId ? `${w.label} · ${w.wsId}` : w.wsId;
+      const proj = w.relPath && w.relPath !== "." ? w.relPath : (w.name || "projects");
+      return `${wsHead} / ${proj}`;
+    };
+
     const transferTargets = [];
-    if (pcs.length === 1) {
+    if (pcs.length === 1 && wsTargets.length === 0) {
       transferTargets.push(`pc (${pcs[0].deviceLabel || pcs[0].name || "PC"})`);
     } else {
       for (const p of pcs) {
         transferTargets.push(`${p.alias} (${[p.deviceLabel, p.name || p.localPath].filter(Boolean).join(" · ") || "PC"})`);
       }
+    }
+    for (const w of wsTargets) {
+      transferTargets.push(`${w.alias} (${formatWsDesc(w)})`);
     }
     if (vmRoot) {
       const vmLbl =
@@ -517,20 +586,21 @@ export function resolveExecutionWorkspace({
       transferTargets.push("host (vm Amadeus)");
     }
 
-    const transferEnabled = pcs.length >= 2 || Boolean(vmRoot) || hostActive;
+    const transferEnabled = totalTargets >= 2 || Boolean(vmRoot) || hostActive;
     const token = pcWorkspaceProxy.mintToken({
       owner,
       sessionKey: session.key,
       purpose: "pc",
       ...leaseOpts,
       workspaceKey: JSON.stringify(normalizeWorkspaceSpec(session.workspace)),
-      bindingId: pcs[0].bindingId,
-      deviceId: pcs[0].deviceId,
-      deviceLabel: pcs[0].deviceLabel,
-      localPath: pcs[0].localPath,
-      shareId: pcs[0].shareId,
-      name: pcs[0].name,
+      bindingId: pcs[0]?.bindingId || "",
+      deviceId: pcs[0]?.deviceId || "",
+      deviceLabel: pcs[0]?.deviceLabel || "",
+      localPath: pcs[0]?.localPath || "",
+      shareId: pcs[0]?.shareId || "",
+      name: pcs[0]?.name || wsTargets[0]?.name || "",
       pcs,
+      workspaces: wsTargets,
       vmRoot,
       hostEnabled: hostActive,
       hostCwd: hostActive ? cwd : "",
@@ -538,18 +608,21 @@ export function resolveExecutionWorkspace({
       readOnly: Boolean(session.readOnly),
     });
 
+    const multiTargetsDesc = [
+      ...pcs.map((p) => `${p.alias} (${[p.deviceLabel, p.name || p.localPath].filter(Boolean).join(" · ") || "PC"})`),
+      ...wsTargets.map((w) => `${w.alias} (${formatWsDesc(w)})`),
+    ];
+
     const envMap = {
       AMADEUS_PC_API_URL: pcApiUrl,
       AMADEUS_PC_SCHEDULER: "1",
       AMADEUS_PC_TOKEN: token,
       AMADEUS_MCP_DESCRIPTION: builtinDescriptions.pc,
       AMADEUS_OWNER: owner,
-      ...(pcs.length >= 2
+      ...(totalTargets >= 2
         ? {
             AMADEUS_PC_MULTI: "1",
-            AMADEUS_PC_TARGETS: pcs
-              .map((p) => `${p.alias} (${[p.deviceLabel, p.name || p.localPath].filter(Boolean).join(" · ") || "PC"})`)
-              .join(", "),
+            AMADEUS_PC_TARGETS: multiTargetsDesc.join(", "),
           }
         : {}),
       ...(transferEnabled
@@ -567,24 +640,45 @@ export function resolveExecutionWorkspace({
       envList: Object.entries(envMap).map(([name, value]) => ({ name, value })),
     };
 
-    if (pcs.length === 1) {
-      const label = [pcs[0].deviceLabel, pcs[0].name || pcs[0].localPath].filter(Boolean).join(" · ") || "PC";
+    if (wsTargets.length === 0) {
+      if (pcs.length === 1) {
+        const label = [pcs[0].deviceLabel, pcs[0].name || pcs[0].localPath].filter(Boolean).join(" · ") || "PC";
+        hintParts.push(
+          `[Amadeus PC workspace connected via MCP server "pc": ${pcs[0].alias} = ${label}` +
+            `${session.readOnly ? " (READ-ONLY mode: write/edit/exec disabled)" : ""}.\n` +
+            `Use pc tools (status, list, read, edit, write, search, exec${transferEnabled ? ", transfer" : ""}) to inspect and work with files on the user's computer.]`
+        );
+      } else {
+        const desc = pcs
+          .map((p) => `- ${p.alias} = ${[p.deviceLabel, p.name || p.localPath].filter(Boolean).join(" · ") || "PC"}`)
+          .join("\n");
+        hintParts.push(
+          `[Amadeus PC workspaces connected via MCP server "pc"${session.readOnly ? " (READ-ONLY mode: write/edit/exec/transfer disabled)" : ""}:\n${desc}\n` +
+            "" +
+            `Pass parameter pc (${pcs.map((p) => `"${p.alias}"`).join(", ")} or a unique device label) to pc tools (status, list, read, edit, write, search, exec).]`
+        );
+      }
+      hintParts.push("[Independent PC calls may run concurrently. Wait for dependent operations. Commands queue per folder. On a file conflict, read again before retrying.]");
+    } else if (pcs.length === 0 && wsTargets.length === 1) {
+      const w = wsTargets[0];
       hintParts.push(
-        `[Amadeus PC workspace connected via MCP server "pc": ${pcs[0].alias} = ${label}` +
+        `[Amadeus satellite workspace connected via MCP server "pc": ${w.alias} = ${formatWsDesc(w)}` +
           `${session.readOnly ? " (READ-ONLY mode: write/edit/exec disabled)" : ""}.\n` +
-          `Use pc tools (status, list, read, edit, write, search, exec${transferEnabled ? ", transfer" : ""}) to inspect and work with files on the user's computer.]`
+          `Use pc tools (status, list, read, edit, write, search, exec${transferEnabled ? ", transfer" : ""}) to work with files and run Linux bash commands inside the isolated bwrap project folder.]`
       );
+      hintParts.push("[Independent PC/workspace calls may run concurrently. Wait for dependent operations. Commands queue per folder. On a file conflict, read again before retrying.]");
     } else {
-      const desc = pcs
-        .map((p) => `- ${p.alias} = ${[p.deviceLabel, p.name || p.localPath].filter(Boolean).join(" · ") || "PC"}`)
-        .join("\n");
+      const lines = [
+        ...pcs.map((p) => `- ${p.alias} (PC) = ${[p.deviceLabel, p.name || p.localPath].filter(Boolean).join(" · ") || "PC"}`),
+        ...wsTargets.map((w) => `- ${w.alias} (Linux workspace) = ${formatWsDesc(w)}`),
+      ].join("\n");
+      const allAliases = [...pcs.map((p) => `"${p.alias}"`), ...wsTargets.map((w) => `"${w.alias}"`)].join(", ");
       hintParts.push(
-        `[Amadeus PC workspaces connected via MCP server "pc"${session.readOnly ? " (READ-ONLY mode: write/edit/exec/transfer disabled)" : ""}:\n${desc}\n` +
-          "" +
-          `Pass parameter pc (${pcs.map((p) => `"${p.alias}"`).join(", ")} or a unique device label) to pc tools (status, list, read, edit, write, search, exec).]`
+        `[Amadeus workspaces connected via MCP server "pc"${session.readOnly ? " (READ-ONLY mode: write/edit/exec/transfer disabled)" : ""}:\n${lines}\n` +
+          `Pass parameter pc (${allAliases}) to pc tools (status, list, read, edit, write, search, exec).]`
       );
+      hintParts.push("[Independent PC/workspace calls may run concurrently. Wait for dependent operations. Commands queue per folder. On a file conflict, read again before retrying.]");
     }
-    hintParts.push("[Independent PC calls may run concurrently. Wait for dependent operations. Commands queue per folder. On a file conflict, read again before retrying.]");
     if (transferEnabled) {
       hintParts.push(
         `[Use pc.transfer to copy files or folders directly between attached environments without passing file contents through chat context.\nAvailable transfer endpoints:\n${transferTargets.map((t) => `- ${t}`).join("\n")}]`
@@ -807,7 +901,7 @@ export function resolveExecutionWorkspace({
     );
   }
 
-  if (pcItems.length === 0 && hintParts.length > 0) {
+  if (pcItems.length === 0 && wsEnvItems.length === 0 && hintParts.length > 0) {
     hintParts.push("[В приложении Amadeus на пк я могу дать тебе доступ к моему пк.]");
   }
 

@@ -559,6 +559,7 @@ export function createChatOrchestrator(opts) {
       try {
         const workspaceEnv = resolveExecutionWorkspace({
           session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl, isAdmin: adminService.isAdmin(owner), allowVm: hasVmAccess(owner),
+          availableWorkspaces: opts.workspaces?.list?.(owner) || null,
           tokenLease: { leaseId, requireActiveTurn: true },
         });
         usage = await getEngine(session).readContextUsage({ session, workspaceEnv }).catch(() => null);
@@ -903,6 +904,7 @@ export function createChatOrchestrator(opts) {
       agentChain: Array.isArray(agentChain) ? [...agentChain] : [session.key],
       pendingMcpReload: [],
       mcpReloadCount: 0,
+      externalDiffs: [],
       abortRequested: false,
       restartingMcp: false,
       registeredWait: false,
@@ -989,7 +991,9 @@ export function createChatOrchestrator(opts) {
         workspaceEnv = resolveExecutionWorkspace({
           session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl,
           isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
-          sessionMcps, numberedDevices, clientDeviceId,
+          sessionMcps, numberedDevices,
+          availableWorkspaces: opts.workspaces?.list?.(ownerStr) || null,
+          clientDeviceId,
           tokenLease: { leaseId: currentLeaseId, requireActiveTurn: true },
           sandboxedRemote: Boolean(opts.nodes?.isTrustedNative?.(session.nodeId)),
         });
@@ -1184,7 +1188,11 @@ export function createChatOrchestrator(opts) {
             execs = Array.isArray(execs) ? [...mergedExecs, ...execs] : mergedExecs;
             liveRun.execCount = execs.length;
             tools = mergeTools(mergedTools, tools);
-            diffs = mergeDiffEntries([...mergedDiffs, ...(Array.isArray(diffs) ? diffs : [])]);
+            diffs = mergeDiffEntries([
+              ...mergedDiffs,
+              ...(liveRun.externalDiffs || []),
+              ...(Array.isArray(diffs) ? diffs : []),
+            ]);
             db.updateMessage(assistantPlaceholder.entryId, {
               text: stripCommittedPrefix(liveRun, cpText),
               tools,
@@ -1207,8 +1215,12 @@ export function createChatOrchestrator(opts) {
           if (Array.isArray(passResult.execs) && passResult.execs.length) {
             mergedExecs.push(...passResult.execs);
           }
-          if (Array.isArray(passResult.diffs) && passResult.diffs.length) {
-            mergedDiffs = mergeDiffEntries([...mergedDiffs, ...passResult.diffs]);
+          if ((Array.isArray(passResult.diffs) && passResult.diffs.length) || liveRun.externalDiffs?.length) {
+            mergedDiffs = mergeDiffEntries([
+              ...mergedDiffs,
+              ...(liveRun.externalDiffs || []),
+              ...(Array.isArray(passResult.diffs) ? passResult.diffs : []),
+            ]);
           }
           if (Array.isArray(passResult.generatedPaths) && passResult.generatedPaths.length) {
             mergedGeneratedPaths.push(...passResult.generatedPaths);
@@ -2017,6 +2029,7 @@ export function createChatOrchestrator(opts) {
           pcApiUrl: opts.pcApiUrl,
           isAdmin: adminService.isAdmin(owner),
           allowVm: hasVmAccess(owner),
+          availableWorkspaces: opts.workspaces?.list?.(owner) || null,
           tokenLease: { leaseId, requireActiveTurn: true },
         });
         const forkedEngine = await sourceEngine
@@ -2083,6 +2096,7 @@ export function createChatOrchestrator(opts) {
           pcApiUrl: opts.pcApiUrl,
           isAdmin: adminService.isAdmin(owner),
           allowVm: hasVmAccess(owner),
+          availableWorkspaces: opts.workspaces?.list?.(owner) || null,
           tokenLease: { leaseId, requireActiveTurn: true },
         });
         const rev = await sessEngine
@@ -2272,6 +2286,7 @@ export function createChatOrchestrator(opts) {
       allowVm: hasVmAccess(ownerStr),
       sessionMcps,
       numberedDevices,
+      availableWorkspaces: opts.workspaces?.list?.(ownerStr) || null,
       clientDeviceId,
     });
 
@@ -2343,6 +2358,15 @@ export function createChatOrchestrator(opts) {
     };
   }
 
+  function recordFileDiff(sessionKey, diffEntry) {
+    const key = String(sessionKey || "");
+    if (!key || !diffEntry || !diffEntry.path) return false;
+    const run = activeRuns.get(key);
+    if (!run) return false;
+    run.externalDiffs = mergeDiffEntries([...(run.externalDiffs || []), diffEntry]);
+    return true;
+  }
+
   return {
     activeRuns,
     queuedTurns,
@@ -2366,6 +2390,7 @@ export function createChatOrchestrator(opts) {
     abortAllRuns,
     answerQuestion,
     recordMcpDecision,
+    recordFileDiff,
     forkSession,
     rewindSession,
     compactSession,

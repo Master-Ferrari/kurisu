@@ -5,6 +5,7 @@ import { readJsonBody, sendJson } from './helpers.mjs';
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const wsIdRe = /^ws[1-9]\d{0,5}$/;
 const endReasons = {
   denied: 'доступ к консоли отклонён',
   unsupported: 'запущенный клиент на выбранном пк не поддерживает эту версию консоли',
@@ -13,7 +14,7 @@ const endReasons = {
   disconnected: 'не удалось открыть канал консоли. проверь подключение пк',
 };
 
-export function createConsoleSessions({ mountsRoot = '/run/amadeus-workspaces', listDevices }) {
+export function createConsoleSessions({ mountsRoot = '/run/amadeus-workspaces', listDevices, workspaces = null }) {
   const sessions = new Map();
   function touch(s) {
     clearTimeout(s.timer);
@@ -23,12 +24,86 @@ export function createConsoleSessions({ mountsRoot = '/run/amadeus-workspaces', 
   function close(s) {
     sessions.delete(s.id);
     clearTimeout(s.timer);
-    s.socket.destroy();
+    if (s.socket) s.socket.destroy();
+    if (s.closeBackend) {
+      const fn = s.closeBackend;
+      s.closeBackend = null;
+      try { fn(); } catch {}
+    }
     s.closed = true;
     s.wake?.();
   }
   async function open(owner, body) {
     const device = body.device;
+    if (typeof device === 'string' && device.startsWith('ws:')) {
+      if (!workspaces) fail(503, 'среды недоступны');
+      const wsId = device.slice(3).trim();
+      if (!wsIdRe.test(wsId)) fail(400, 'неверная среда');
+      let rawTarget = typeof body.target === 'string' ? body.target : '';
+      let project = typeof body.project === 'string' ? body.project.trim() : '';
+      if (rawTarget.startsWith('project:')) {
+        if (!project) project = rawTarget.slice('project:'.length).trim();
+        rawTarget = 'project';
+      }
+      if (!['project', 'home'].includes(rawTarget)) fail(400, 'неверная среда');
+      const target = rawTarget === 'project' ? 'project' : 'home';
+      if (target === 'project') {
+        if (!project || project === '.' || project.includes('..') || /[\\/\0]/.test(project)) {
+          fail(400, 'неверная папка проекта');
+        }
+      } else {
+        project = '';
+      }
+      workspaces.resolve(owner, wsId);
+      for (const prior of sessions.values()) {
+        if (prior.owner === owner && prior.device === device && prior.closed) close(prior);
+      }
+      const sessionId = randomBytes(32).toString('hex');
+      const s = {
+        owner,
+        device,
+        wsId,
+        ptySessionId: sessionId,
+        id: sessionId,
+        chunks: [],
+        size: 0,
+        status: 'ready',
+        closed: false,
+        closeBackend: () => {
+          void workspaces.closePty(owner, wsId, { sessionId }).catch(() => {});
+        },
+      };
+      sessions.set(s.id, s);
+      touch(s);
+      try {
+        await workspaces.openPty(
+          owner,
+          wsId,
+          { sessionId, target, project, cols: 80, rows: 24 },
+          (evt) => {
+            if (evt?.data) {
+              const buf = Buffer.from(evt.data, 'base64');
+              if (buf.length && s.size + buf.length <= 524288) {
+                s.chunks.push(buf);
+                s.size += buf.length;
+              }
+            }
+            if (evt?.error && !s.error) s.error = String(evt.error);
+            if (evt?.closed) {
+              s.closeBackend = null;
+              s.closed = true;
+            }
+            s.wake?.();
+          }
+        );
+      } catch (err) {
+        s.closeBackend = null;
+        sessions.delete(s.id);
+        clearTimeout(s.timer);
+        throw err;
+      }
+      return { id: s.id };
+    }
     if (typeof device !== 'string' || !uuid.test(device) || !['project','home'].includes(body.target)) fail(400, 'неверная среда');
     const devices = await listDevices(owner);
     const selected = devices.find(d => d.id === device && d.binding);
@@ -69,10 +144,30 @@ export function createConsoleSessions({ mountsRoot = '/run/amadeus-workspaces', 
     const body = await readJsonBody(req, 100000);
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'требуется объект json');
     if (action === 'devices') {
-      const devices = (await listDevices(owner)).filter(d => d.binding).map(d => ({
+      const pcDevices = (await listDevices(owner)).filter(d => d.binding).map(d => ({
         deviceId: d.id, bindingId: d.binding, label: d.label, folderName: d.shares?.[0]?.name || ''
       }));
-      return sendJson(res, 200, { devices });
+      const wsOnline = (workspaces?.list?.(owner) || []).filter(w => w.online);
+      const wsDevices = await Promise.all(wsOnline.map(async (w) => {
+        let projects = [];
+        try {
+          const listed = await workspaces.callProjects(owner, w.id, { action: 'list', relPath: '.' });
+          if (Array.isArray(listed?.dirs)) {
+            projects = listed.dirs.map(d => d?.name).filter(Boolean);
+          }
+        } catch {}
+        return {
+          deviceId: 'ws:' + w.id,
+          bindingId: 'ws:' + w.id,
+          wsId: w.id,
+          kind: 'ws',
+          online: true,
+          label: w.label,
+          folderName: 'проекты',
+          projects,
+        };
+      }));
+      return sendJson(res, 200, { devices: [...pcDevices, ...wsDevices] });
     }
     if (action === 'open') return sendJson(res, 200, await open(owner, body));
     const s = sessions.get(body.id);
@@ -102,7 +197,7 @@ export function createConsoleSessions({ mountsRoot = '/run/amadeus-workspaces', 
         s.chunks = [];
         s.size = 0;
         if (s.closed) close(s);
-        else s.socket.resume();
+        else s.socket?.resume();
         return sendJson(res, 200, { status: s.closed ? 'closed' : s.status, data, error: s.error });
       } finally { s.reading = false; }
     } else if (action === 'write' || action === 'resize') {
@@ -119,11 +214,26 @@ export function createConsoleSessions({ mountsRoot = '/run/amadeus-workspaces', 
         data.writeUInt32BE(body.cols);
         data.writeUInt32BE(body.rows, 4);
       }
-      if (s.socket.writableLength > 262144) fail(429, 'терминал занят');
-      const header = Buffer.alloc(5);
-      header[0] = action === 'resize' ? 82 : 73;
-      header.writeUInt32BE(data.length, 1);
-      await new Promise((resolve, reject) => s.socket.write(Buffer.concat([header, data]), err => err ? reject(err) : resolve()));
+      if (s.wsId) {
+        if (action === 'write') {
+          await workspaces.writePty(owner, s.wsId, {
+            sessionId: s.ptySessionId,
+            data: data.toString('base64'),
+          });
+        } else {
+          await workspaces.resizePty(owner, s.wsId, {
+            sessionId: s.ptySessionId,
+            cols: body.cols,
+            rows: body.rows,
+          });
+        }
+      } else {
+        if (s.socket.writableLength > 262144) fail(429, 'терминал занят');
+        const header = Buffer.alloc(5);
+        header[0] = action === 'resize' ? 82 : 73;
+        header.writeUInt32BE(data.length, 1);
+        await new Promise((resolve, reject) => s.socket.write(Buffer.concat([header, data]), err => err ? reject(err) : resolve()));
+      }
     } else fail(404, 'неизвестное действие');
     sendJson(res, 200, { ok: true });
   }

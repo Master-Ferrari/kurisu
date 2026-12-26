@@ -1,5 +1,6 @@
 import { createNodeRegistry } from "./node-registry.mjs";
 import { createNodeLimitHistory } from "./node-limit-history.mjs";
+import { createWorkspaceRegistry } from "./workspace-registry.mjs";
 import crypto from "node:crypto";
 import dns from "node:dns";
 import fs from "node:fs";
@@ -183,7 +184,6 @@ export function createChatApiServer({
     const { d } = await pilotCache.get(owner, { force: true });
     return d?.consoleDevices || d?.devices || [];
   };
-  const consoles = createConsoleSessions({ mountsRoot, listDevices: listLiveDevices });
 
   async function resolveOwnerUsername(owner) {
     if (usernameCache.has(owner)) return usernameCache.get(owner);
@@ -207,13 +207,17 @@ export function createChatApiServer({
 
   let storageArtifactsRef = null;
   let userLimitsRef = null;
+  let workspaces = null;
   const adminService = createAdminService({
     baseOwner,
     canManageBase: actor => !baseOwner || nodes.access.canManage(actor, "nd1"),
-    ownsNode: actor => nodes.access.owns(actor),
+    ownsNode: actor => Boolean(nodes.access.owns(actor) || workspaces?.access?.owns?.(actor)),
     getNodeCounts: () => nodes.enrollment?.counts?.() || new Map(),
     contactUsername: id => db.getTgUser(id)?.username,
-    onUserGranted: (id, opts) => nodes?.access?.applyDefaultsForUser?.(id, opts),
+    onUserGranted: (id, opts) => {
+      nodes?.access?.applyDefaultsForUser?.(id, opts);
+      workspaces?.access?.applyDefaultsForUser?.(id);
+    },
     initialAcl: initialAcl || openclawConfig,
     metaPath: adminMetaPath,
     tokensPath: adminTokensPath,
@@ -224,6 +228,15 @@ export function createChatApiServer({
     getStorageUsage: (owner) => storageArtifactsRef?.getUsage(owner),
     getLimitsSnapshot: (owner) => userLimitsRef?.getSnapshot(owner),
   });
+  workspaces = createWorkspaceRegistry({ adminService, db: db.rawDb });
+  workspaces.onLinkChange((wsId) => {
+    for (const uid of adminService.getAllowList()) {
+      if (workspaces.access?.hasGrant?.(uid, wsId)) {
+        eventBus.broadcast(uid, "devices", { wsId });
+      }
+    }
+  });
+  const consoles = createConsoleSessions({ mountsRoot, listDevices: listLiveDevices, workspaces });
 
   const userLimits = createUserLimitsService({
     db,
@@ -274,12 +287,18 @@ export function createChatApiServer({
     pluginMcps,
     pcApprovals,
     pilot,
+    workspaces,
     ...(mountsRoot ? { mountsRoot } : {}),
     getSessionWorkspace: (key, owner) => db.getSession(key, owner)?.workspace,
     isSessionReadOnly: (sessionKey) => {
       if (!sessionKey) return false;
       return Boolean(db.getSession(sessionKey)?.readOnly);
     },
+    isSessionAutoApproved: (sessionKey) => {
+      if (!sessionKey) return false;
+      return Boolean(db.getSession(sessionKey)?.autoApprove);
+    },
+    onFileDiff: (sessionKey, diffEntry) => orchestratorRef?.recordFileDiff?.(sessionKey, diffEntry),
     isSessionActive: (sessionKey) => Boolean(orchestratorRef?.hasActiveSessionContext?.(sessionKey)),
   });
 
@@ -347,6 +366,7 @@ export function createChatApiServer({
     db,
     projectsStore,
     nodes,
+    workspaces,
     codexEngine,
     agyEngine,
     claudeEngine,
@@ -485,6 +505,10 @@ export function createChatApiServer({
       if (req.method === "POST" && pathname.startsWith("/app/node/v4/")) {
         authenticateInternalKeyOnly(req);
         return await nodes.enrollment.http(req, res, pathname);
+      }
+      if (req.method === "POST" && pathname.startsWith("/app/workspace/v1/")) {
+        authenticateInternalKeyOnly(req);
+        return await workspaces.enrollment.http(req, res, pathname);
       }
       if (pathname === "/health") {
         return sendJson(res, 200, {
@@ -674,6 +698,7 @@ export function createChatApiServer({
       if (
         await handleAdminRoutes({
           nodes,
+          workspaces,
           db,
           req,
           res,
@@ -759,6 +784,7 @@ export function createChatApiServer({
           agentId,
           db,
           nodes,
+          workspaces,
           codexEngine,
           agyEngine,
           claudeEngine,
@@ -790,6 +816,7 @@ export function createChatApiServer({
           storageArtifacts,
           mediaStore,
           pcProxy: pcWorkspaceProxy,
+          workspaces,
           distRoot,
         })
       ) {
@@ -828,6 +855,7 @@ export function createChatApiServer({
           selfChat,
           chatOrchestrator,
           projectsStore,
+          workspaces,
           adminService,
           vmOpts: effectiveVmOpts,
           eventBus,
@@ -848,6 +876,7 @@ export function createChatApiServer({
           chatOrchestrator,
           telegramBridge,
           nodes,
+          workspaces,
           codexEngine,
           agyEngine,
           claudeEngine,
@@ -972,6 +1001,7 @@ export function createChatApiServer({
     chatOrchestrator.chatWaits.stop();
     chatOrchestrator.queuedTurns.stop();
     nodes.close();
+    workspaces.close();
     codexEngine.shutdownAll?.();
     agyEngine.shutdownAll?.();
     claudeEngine.shutdownAll?.();
@@ -980,7 +1010,7 @@ export function createChatApiServer({
   };
   server.on("close", shutdown);
 
-  return { server, nodes, nodeLimitHistory, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, clientsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
+  return { server, nodes, workspaces, nodeLimitHistory, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, clientsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -1014,7 +1044,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 
   let triggerSafeRestartExit = () => {};
   let handleSafeRestartCancel = () => {};
-  const { server, shutdown, nodes, safeRestart, chatOrchestrator } = createChatApiServer({
+  const { server, shutdown, nodes, workspaces, safeRestart, chatOrchestrator } = createChatApiServer({
     baseOwner: process.env.AMADEUS_BASE_NODE_OWNER || null,
     nodeConfig: process.env.AMADEUS_NODES ? JSON.parse(fs.readFileSync(process.env.AMADEUS_NODES, "utf8")) : null,
     amadeusConfig,
@@ -1044,6 +1074,17 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   });
   nodes.onLinkChange(() => {
     void nodes.updates.syncFromHub();
+  });
+
+  workspaces.updates.configure({
+    getHubRelease: () => hub.workspaceRelease?.(),
+    getHubNodeVersion: () => hub.workspaceVersion?.(),
+    getUpdateMode: () => hub.updateMode?.() || "normal",
+    isNodeAutoUpdateEnabled: (id) => workspaces.access?.autoUpdateEnabled?.(id) ?? true,
+    abortNodeRuns: (id) => workspaces.abortActive(id),
+  });
+  workspaces.onLinkChange(() => {
+    void workspaces.updates.syncFromHub();
   });
 
   const coreBotToken = coreOnly ? String(process.env.AMADEUS_TELEGRAM_BOT_TOKEN || "").trim() : "";
@@ -1105,8 +1146,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       }
       return sent;
     }
-    // Core is up to date -> distribute updates to Nodes (Web and Client are already active on Hub).
+    // Core is up to date -> distribute updates to Nodes and Workspaces (Web and Client are already active on Hub).
     void nodes.updates.syncFromHub();
+    void workspaces.updates.syncFromHub();
     return false;
   });
   hub.start();
