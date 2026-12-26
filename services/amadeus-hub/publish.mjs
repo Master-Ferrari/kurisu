@@ -26,6 +26,10 @@ function installerRelPath(channel) {
   return channel === "beta" ? "core/beta/install.sh" : "core/install.sh";
 }
 
+function nodeInstallerRelPath(channel) {
+  return channel === "beta" ? "node/beta/install.sh" : "node/install.sh";
+}
+
 function atomicWrite(target, data, mode = 0o644) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
@@ -124,6 +128,7 @@ export function publishRelease({
   clientsDigest = null,
   catalog = null,
   installer = null,
+  nodeInstaller = null,
   channel = "beta",
   commit = null,
   build = null,
@@ -248,6 +253,9 @@ export function publishRelease({
 
   if (installer && fs.existsSync(installer)) {
     atomicWrite(path.join(root, installerRelPath(ch)), fs.readFileSync(installer), 0o644);
+  }
+  if (nodeInstaller && fs.existsSync(nodeInstaller)) {
+    atomicWrite(path.join(root, nodeInstallerRelPath(ch)), fs.readFileSync(nodeInstaller), 0o644);
   }
 
   return {
@@ -375,6 +383,10 @@ export function promoteChannel({ keyPath, root, from = "beta", to = "stable" }) 
   if (fs.existsSync(srcInstaller)) {
     atomicWrite(path.join(root, installerRelPath(dstChannel)), fs.readFileSync(srcInstaller), 0o644);
   }
+  const srcNodeInstaller = path.join(root, nodeInstallerRelPath(srcChannel));
+  if (fs.existsSync(srcNodeInstaller)) {
+    atomicWrite(path.join(root, nodeInstallerRelPath(dstChannel)), fs.readFileSync(srcNodeInstaller), 0o644);
+  }
 
   return {
     promoted: true,
@@ -425,6 +437,7 @@ function parseCliArgs(argv) {
     else if (a === "--dist") opts.dist = next();
     else if (a === "--catalog") opts.catalog = next();
     else if (a === "--installer") opts.installer = next();
+    else if (a === "--node-installer") opts.nodeInstaller = next();
     else if (a === "--channel") opts.channel = next();
     else if (a === "--commit") opts.commit = next();
     else if (a === "--build") opts.build = Number(next());
@@ -441,7 +454,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (opts.help) {
     console.log([
       "Usage:",
-      "  node publish.mjs --key KEY --root RELEASES --api API [--relay RELAY] [--dist DIST] [--catalog CATALOG] [--installer INSTALL_SH] [--channel stable|beta] [--commit SHA] [--build NUM]",
+      "  node publish.mjs --key KEY --root RELEASES --api API [--relay RELAY] [--dist DIST] [--catalog CATALOG] [--installer INSTALL_SH] [--node-installer NODE_INSTALL_SH] [--channel stable|beta] [--commit SHA] [--build NUM]",
       "  node publish.mjs --promote --key KEY --root RELEASES [--from beta --to stable]",
       "  node publish.mjs KEY RELEASES API DIST CATALOG [RELAY]   (legacy positional form)",
     ].join("\n"));

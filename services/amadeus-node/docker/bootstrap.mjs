@@ -84,14 +84,16 @@ async function serve() {
       }
       return version;
     }
-    if (cmd.startsWith("stage ")) {
-      const rest = cmd.slice(6);
+    if (cmd.startsWith("stage ") || cmd.startsWith("stage-force ")) {
+      const forceStage = cmd.startsWith("stage-force ");
+      const rest = cmd.slice(forceStage ? 12 : 6);
       const sp = rest.indexOf(" ");
       if (sp < 1) throw Error("invalid stage command");
       const target = Number(rest.slice(0, sp));
       const b64 = rest.slice(sp + 1);
       if (!Number.isSafeInteger(target) || target < 1 || !b64) throw Error("invalid stage payload");
-      if (target <= Math.max(state.high || 0, version)) {
+      const floor = forceStage ? version : Math.max(state.high || 0, version);
+      if (target <= floor) {
         return staged === target ? target : 0;
       }
       const bytes = Buffer.from(b64, "base64");

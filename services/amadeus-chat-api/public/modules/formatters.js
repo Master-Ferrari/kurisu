@@ -33,7 +33,8 @@ export function sessionIndicator(session, { hasQuestion, isWorking, isWaiting, b
 export function sessionModelId(session, state) {
   if (session.model) return session.model;
   const engine = session.source === 'agy' || session.engine === 'agy' ? 'agy' : session.source === 'claude' || session.engine === 'claude' ? 'claude' : 'codex';
-  const models = session.nodeId && session.nodeId !== 'nd1' ? state.nodeModels?.[session.nodeId] : state.models;
+  const id = session.nodeId || 'nd1';
+  const models = state.nodeModels?.[id] || (id === 'nd1' ? state.models : null) || state.models;
   return preferredModelId(engine, modelsForEngine(models, engine));
 }
 

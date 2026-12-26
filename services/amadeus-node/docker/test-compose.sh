@@ -1,57 +1,97 @@
 #!/usr/bin/env bash
-# Disposable project and throwaway TLS endpoint. Never use subscription credentials in CI.
+# Disposable container and throwaway TLS endpoint. Never use subscription credentials in CI.
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ ! -e .env ]] || exit 1
+
+engine=${ENGINE:-docker}
+[[ "$engine" == docker || "$engine" == podman ]] || { echo "unsupported ENGINE: $engine" >&2; exit 2; }
+export ENGINE="$engine"
+
 export AMADEUS_PKI=$(mktemp -d)
 export COMPOSE_PROJECT_NAME="amadeus-test-${AMADEUS_PKI##*.}"
 COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME,,}
-export CORE_HOST=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
-export COMPOSE_FILE="compose.yaml:$AMADEUS_PKI/test.yaml"
+export AMADEUS_NODE_NAME="$COMPOSE_PROJECT_NAME"
+export AMADEUS_NODE_VOLUME="${COMPOSE_PROJECT_NAME}_data"
+export AMADEUS_NODE_OVERRIDES="$AMADEUS_PKI/overrides.env"
+
+if [[ "$engine" == podman ]]; then
+  export CORE_HOST=$("$engine" network inspect podman --format '{{(index .Subnets 0).Gateway}}' 2>/dev/null || echo 10.88.0.1)
+else
+  export CORE_HOST=$("$engine" network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+fi
+
 cleanup() {
-  if [[ $? != 0 ]]; then docker compose logs --tail=30 || true; fi
+  if [[ $? != 0 ]]; then "$engine" logs --tail=30 "$AMADEUS_NODE_NAME" 2>/dev/null || true; fi
   if [[ -n ${core:-} ]]; then kill "$core" 2>/dev/null || true; fi
-  docker compose down -v --remove-orphans || true
-  for name in identity profile workspace guests; do docker volume rm "${COMPOSE_PROJECT_NAME}_$name" || true; done
+  "$engine" rm -f "$AMADEUS_NODE_NAME" >/dev/null 2>&1 || true
+  "$engine" volume rm "$AMADEUS_NODE_VOLUME" >/dev/null 2>&1 || true
+  for name in identity profile workspace guests; do "$engine" volume rm "${COMPOSE_PROJECT_NAME}_$name" >/dev/null 2>&1 || true; done
   rm -rf "$AMADEUS_PKI"
 }
 trap cleanup EXIT
+
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$AMADEUS_PKI/core.key" -out "$AMADEUS_PKI/core.crt" \
   -subj /CN=core.test -addext "subjectAltName=IP:$CORE_HOST" -days 1 2>/dev/null
 chmod 644 "$AMADEUS_PKI/core.crt"
 node test-pack.mjs
-cat > "$AMADEUS_PKI/test.yaml" <<EOF
-services:
-  node:
-    environment:
-      AMADEUS_REQUIRE_GUESTS: "1"
-      NODE_EXTRA_CA_CERTS: /core.crt
-    volumes:
-      - "$AMADEUS_PKI/core.crt:/core.crt:ro"
-      - "$AMADEUS_PKI/fixtures:/fixtures:ro"
-      - "$AMADEUS_PKI/fixtures/release.mjs:/opt/amadeus/amadeus-node/docker/release.mjs:ro"
 
+cat > "$AMADEUS_NODE_OVERRIDES" <<EOF
+EXTRA_RUN_ARGS=(
+  -e AMADEUS_REQUIRE_GUESTS=1
+  -e NODE_EXTRA_CA_CERTS=/core.crt
+  -v "$AMADEUS_PKI/core.crt:/core.crt:ro"
+  -v "$AMADEUS_PKI/fixtures:/fixtures:ro"
+  -v "$AMADEUS_PKI/fixtures/release.mjs:/opt/amadeus/amadeus-node/docker/release.mjs:ro"
+)
 EOF
-if docker info --format '{{json .SecurityOptions}}' | grep -q apparmor; then
-  sudo apparmor_parser -r apparmor
-  export COMPOSE_FILE="$COMPOSE_FILE:compose.apparmor.yaml"
+
+apparmor_enabled=0
+if [[ "$engine" == podman ]]; then
+  if "$engine" info --format '{{json .Host.Security.AppArmorEnabled}}' 2>/dev/null | grep -qi true; then
+    apparmor_enabled=1
+  fi
+else
+  if "$engine" info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -qi apparmor; then
+    apparmor_enabled=1
+  fi
 fi
-docker compose config --quiet
+
+if [[ "$apparmor_enabled" == 1 ]]; then
+  aa_parser=$(command -v apparmor_parser || printf '/usr/sbin/apparmor_parser')
+  sudo "$aa_parser" -r apparmor
+  export AMADEUS_APPARMOR=1
+else
+  export AMADEUS_APPARMOR=0
+fi
+
+# Validate legacy compose files when Docker Compose is present.
+if [[ "$engine" == docker ]] && docker compose version >/dev/null 2>&1; then
+  compose_files="compose.yaml"
+  if [[ "$AMADEUS_APPARMOR" == 1 ]]; then compose_files="$compose_files:compose.apparmor.yaml"; fi
+  COMPOSE_FILE="$compose_files" docker compose config --quiet
+fi
+
 export AMADEUS_IMAGE=amadeus-tested:local
-docker build -f Dockerfile -t "$AMADEUS_IMAGE" ../..
+"$engine" build -f Dockerfile -t "$AMADEUS_IMAGE" ../..
+
 # Simulate the old four persistent volumes; never use customer credentials.
 old=()
 for name in identity profile workspace guests; do
   old+=(-v "${COMPOSE_PROJECT_NAME}_$name:/old/$name")
 done
-docker run --rm --network none "${old[@]}" --entrypoint bash "$AMADEUS_IMAGE" -ec '
+"$engine" run --rm --network none "${old[@]}" --entrypoint bash "$AMADEUS_IMAGE" -ec '
   for d in /old/*; do echo migrated > "$d/marker"; chmod 700 "$d"; chown -R node:node "$d"; done'
 bash migrate.sh "$AMADEUS_IMAGE"
-docker compose up -d --wait
-docker compose exec -T -u link node grep -q migrated /identity/marker
-docker compose exec -T -u node node sh -ec 'for d in /repo /home/node /workspaces; do grep -q migrated "$d/marker"; done'
-docker compose exec -T -u node node /usr/local/bin/amadeus-bwrap --unshare-pid --ro-bind / / --proc /proc -- /bin/true
-docker compose exec -T -u node node sh -ec '
+
+bash amadeus start
+bash amadeus status | grep -q "running ($AMADEUS_NODE_NAME, $engine)"
+bash amadeus logs --tail=5 >/dev/null
+
+"$engine" exec -u link "$AMADEUS_NODE_NAME" grep -q migrated /identity/marker
+"$engine" exec -u node "$AMADEUS_NODE_NAME" sh -ec 'for d in /repo /home/node /workspaces; do grep -q migrated "$d/marker"; done'
+"$engine" exec -u node "$AMADEUS_NODE_NAME" /usr/local/bin/amadeus-bwrap --unshare-pid --ro-bind / / --proc /proc -- /bin/true
+"$engine" exec -u node "$AMADEUS_NODE_NAME" sh -ec '
   test "$(id -u)" != 0
   test ! -r /identity && test ! -w /channel
   test -w /repo && test -w "$HOME"
@@ -62,7 +102,8 @@ docker compose exec -T -u node node sh -ec '
   # Exercise registration with installed binaries without performing an OAuth login.
   touch "$HOME/.enabled-agy" "$HOME/.enabled-codex"
 '
-docker compose exec -T -u node node node --input-type=module <<'JS'
+
+"$engine" exec -i -u node "$AMADEUS_NODE_NAME" node --input-type=module <<'JS'
 import {buildSandboxSpawn, PC_MCP_SCRIPT, USER_MCP_BRIDGE_SCRIPT} from "./amadeus-chat-api/sandbox.mjs";
 import {spawn, spawnSync} from "node:child_process";
 import fs from "node:fs";
@@ -138,6 +179,7 @@ await new Promise((resolve, reject) => {
   }) + "\n");
 });
 JS
+
 node test-core.mjs &
 core=$!
 for i in {1..50}; do [[ ! -s "$AMADEUS_PKI/invitation" ]] || break; sleep 0.2; done
@@ -145,15 +187,17 @@ printf '4\n%s\n0\n' "$(cat "$AMADEUS_PKI/invitation")" | bash amadeus > "$AMADEU
 if grep -q 'node_' "$AMADEUS_PKI/menu"; then echo "invitation was echoed"; exit 1; fi
 cat "$AMADEUS_PKI/menu"
 grep -q 'nd2 в сети' "$AMADEUS_PKI/menu"
-docker compose exec -T -u node node test ! -r /identity/node.json
-docker compose exec -T -u link node test -s /identity/node.json
-docker compose exec -T -u node node test -f /workspaces/.isolated
+
+"$engine" exec -u node "$AMADEUS_NODE_NAME" test ! -r /identity/node.json
+"$engine" exec -u link "$AMADEUS_NODE_NAME" test -s /identity/node.json
+"$engine" exec -u node "$AMADEUS_NODE_NAME" test -f /workspaces/.isolated
 touch "$AMADEUS_PKI/paired"
+
 for i in {1..1200}; do [[ ! -e "$AMADEUS_PKI/ready" ]] || break; kill -0 "$core"; sleep 0.2; done
 test -f "$AMADEUS_PKI/ready"
-engine=$(docker compose ps -q node)
-before=$(docker inspect -f '{{.RestartCount}}' "$engine")
-docker compose exec -T -u node node node -e '
+
+before=$("$engine" inspect -f '{{.RestartCount}}' "$AMADEUS_NODE_NAME")
+"$engine" exec -u node "$AMADEUS_NODE_NAME" node -e '
   const fs = require("node:fs");
   for (const p of fs.readdirSync("/proc")) {
     if (!(+p > 1) || +p === process.pid) continue;
@@ -168,5 +212,9 @@ docker compose exec -T -u node node node -e '
 ' || test "$?" = 137
 touch "$AMADEUS_PKI/crashed"
 wait "$core"
-test "$(docker inspect -f '{{.RestartCount}}' "$engine")" -gt "$before"
+test "$("$engine" inspect -f '{{.RestartCount}}' "$AMADEUS_NODE_NAME")" -gt "$before"
 core=
+
+bash amadeus restart
+bash amadeus stop
+test "$("$engine" inspect -f '{{.State.Status}}' "$AMADEUS_NODE_NAME")" != running

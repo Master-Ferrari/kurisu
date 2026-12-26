@@ -294,6 +294,16 @@ export async function handleAdminRoutes({
         return true;
       }
       const result = nodes.access.panel(owner, request || {});
+      const hubNodeVer = hub.release?.()?.node ?? hub.status?.()?.coreUpdate?.nodeVersion ?? null;
+      if (Number.isSafeInteger(hubNodeVer) && hubNodeVer > 0) {
+        const attachHubVer = (n) => {
+          if (n?.updateStatus && n.updateStatus.hubVersion == null) {
+            n.updateStatus.hubVersion = hubNodeVer;
+          }
+        };
+        if (result?.node) attachHubVer(result.node);
+        if (Array.isArray(result?.nodes)) result.nodes.forEach(attachHubVer);
+      }
       if (nodeLimitHistory && request?.action === "get" && typeof request.id === "string") {
         result.limitHistory = nodeLimitHistory.getHistory(request.id);
       }

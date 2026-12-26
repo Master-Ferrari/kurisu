@@ -1943,24 +1943,68 @@ async function copyMediaFile(file, { nodeId = '', copyKey = '', pane = null } = 
   }
 }
 
-function sessionModels(session) {
-  const id = session?.nodeId || 'nd1';
-  return id === 'nd1' ? state.models : state.nodeModels?.[id] || [];
+function defaultNodeId(preferred = '') {
+  const pref = typeof preferred === 'string' ? preferred.trim() : '';
+  const list = Array.isArray(state.nodes) ? state.nodes.filter(Boolean) : [];
+  if (!list.length) return pref || 'nd1';
+  if (pref && list.some((n) => n.id === pref && n.online)) return pref;
+  const firstOnline = list.find((n) => n.online);
+  if (firstOnline?.id) return firstOnline.id;
+  if (pref && list.some((n) => n.id === pref)) return pref;
+  return list[0]?.id || pref || 'nd1';
 }
 
-async function refreshNodes() {
+function isSessionNodeUnavailable(session) {
+  if (!session || session.legacy || isLegacySessionKey(session.key) || session.key === selfChatKey()) {
+    return false;
+  }
+  const id = session.nodeId || 'nd1';
+  if (Array.isArray(state.nodes)) {
+    const node = state.nodes.find((n) => n && n.id === id);
+    return !node || !node.online;
+  }
+  return Boolean(session.nodeUnavailable);
+}
+
+function isActiveNodeUnavailable(pane = state) {
+  if (isSelfChatActive(pane) || isLegacySessionKey(pane.activeKey)) return false;
+  return isSessionNodeUnavailable(activeSession(pane));
+}
+
+function sessionModels(session) {
+  const id = session?.nodeId || defaultNodeId();
+  return state.nodeModels?.[id] || (id === 'nd1' ? state.models : null) || state.models || [];
+}
+
+async function refreshNodes({ reloadModels = true } = {}) {
+  if (!state.authed) return;
   const epoch = state.authEpoch;
   const { nodes } = await api('/app/api/nodes');
-  if (epoch !== state.authEpoch || !state.authed) return;
+  if (epoch !== state.authEpoch || !state.authed || !Array.isArray(nodes)) return;
+  const prevNodes = Array.isArray(state.nodes) ? state.nodes : [];
+  const prevOnlineIds = new Set(prevNodes.filter((n) => n?.online).map((n) => n.id));
   state.nodes = nodes;
-  const cache = state.nodeModels = {};
+  if (!state.nodeModels || typeof state.nodeModels !== 'object') {
+    state.nodeModels = {};
+  }
+  const cache = reloadModels ? (state.nodeModels = { ...state.nodeModels }) : state.nodeModels;
+  const defId = defaultNodeId();
+  if (cache[defId]?.length) {
+    state.models = cache[defId];
+  }
   draw();
-  await Promise.all(nodes.filter(n => n.online).map(async node => {
+  const toFetch = nodes.filter(
+    (n) => n.online && (reloadModels || !prevOnlineIds.has(n.id) || !Array.isArray(cache[n.id]) || !cache[n.id].length)
+  );
+  await Promise.all(toFetch.map(async (node) => {
     try {
       const data = await api('/app/api/models?nodeId=' + encodeURIComponent(node.id));
       if (epoch !== state.authEpoch || state.nodeModels !== cache) return;
       cache[node.id] = data.models || [];
-      if (node.id === 'nd1') state.models = cache[node.id];
+      const curDefId = defaultNodeId();
+      if (node.id === curDefId || !state.models?.length) {
+        state.models = cache[curDefId] || cache[node.id];
+      }
       draw();
     } catch {}
   }));
@@ -1986,7 +2030,7 @@ function openNewDialogModal(opts = {}) {
 
   state.modal = {
     kind: 'new-project',
-    nodeId: opts.nodeId || baseDefs.nodeId || 'nd1',
+    nodeId: defaultNodeId(opts.nodeId || baseDefs.nodeId),
     title: typeof opts.title === 'string' ? opts.title : '',
     projectId: proj ? proj.id : '',
     engine,
@@ -2052,7 +2096,7 @@ function openAskNeighborModal(session, { asSubchat = false } = {}) {
   openNewDialogModal({
     title: `${s.title || 'диалог'} - вопрос`.slice(0, 72),
     projectId: effectiveProjectId,
-    nodeId: s.nodeId || 'nd1',
+    nodeId: defaultNodeId(s.nodeId),
     engine: s.source === 'agy' || s.engine === 'agy' ? 'agy' : s.source === 'claude' || s.engine === 'claude' ? 'claude' : 'codex',
     model: s.model || '',
     thinkingLevel: s.thinkingLevel || '',
@@ -3393,6 +3437,7 @@ async function refreshMe(force = false) {
     if (current()) {
       if (!me.owner) throw new Error('missing account');
       applyMe(me);
+      refreshNodes({ reloadModels: false }).catch(() => {});
     }
   } catch {
     if (current()) state.clientConnected = false;
@@ -3564,6 +3609,7 @@ function getUiCtx(pane = state) {
     saveProjectSettings,
     saveUngroupedDefaults,
     refreshNodes,
+    defaultNodeId,
     deleteCustomProject,
     markProjectRead,
     isSessionWorking,
@@ -4297,8 +4343,11 @@ function buildPaneNavigation(pane, items) {
 
 function describeComposer(pane) {
   const session = activeSession(pane);
-  return paneComposer(pane, session, isSelfChatActive(pane), isLegacySessionKey(pane.activeKey) || session?.legacy,
-    editingLayout, session && pane.rightView === 'chat' ? activeThinkingOptions(session) : []);
+  const self = isSelfChatActive(pane);
+  const legacy = Boolean(isLegacySessionKey(pane.activeKey) || session?.legacy);
+  const unavailable = !self && !legacy && isSessionNodeUnavailable(session);
+  return paneComposer(pane, session, self, legacy,
+    editingLayout, session && pane.rightView === 'chat' ? activeThinkingOptions(session) : [], unavailable);
 }
 
 function buildPaneWorkspace(rect, consoleRects = null) {
@@ -4459,6 +4508,7 @@ function buildMainItems() {
   const consoleFavsOpen = consoleSelected && !editingLayout && Boolean(state.console.favoritesOpen);
   const activeSessForLayout = chatSelected ? activeSession() : null;
   const legacyComposerActive = chatSelected && Boolean(isLegacySessionKey(state.activeKey) || activeSessForLayout?.legacy);
+  const nodeUnavailableComposerActive = chatSelected && !legacyComposerActive && !isSelfChatActive() && isSessionNodeUnavailable(activeSessForLayout);
   const isStreamingNow = chatSelected && Boolean(state.streamingRunId);
   const hasDeferredQueue = isStreamingNow && getQueueForSession(state.activeKey).length > 0;
   const showComposerSelfBtn = !isSelfChatActive();
@@ -4493,9 +4543,9 @@ function buildMainItems() {
   const inputW = Math.max(12, rightW - rightBtnsW - 6);
   const topBtnCount = 1 + (showComposerSelfBtn ? 1 : 0);
   const minComposerRows = isStreamingNow ? topBtnCount + 3 : 5;
-  const hasAtts = chatSelected && !legacyComposerActive && state.pendingAttachments.length > 0;
+  const hasAtts = chatSelected && !legacyComposerActive && !nodeUnavailableComposerActive && state.pendingAttachments.length > 0;
   const attachRows = hasAtts ? COMPOSER_ATTACH_ROWS : 0;
-  const showVoiceBtn = chatSelected && !legacyComposerActive;
+  const showVoiceBtn = chatSelected && !legacyComposerActive && !nodeUnavailableComposerActive;
   const voiceRows = showVoiceBtn ? 1 : 0;
   const maxComposerRows = Math.max(minComposerRows, Math.min(16 + voiceRows, panelH - 8 - attachRows - 2));
   const rowsForText = (text, rich = false) => {
@@ -4674,7 +4724,7 @@ function buildMainItems() {
           state.modal = {
             kind: 'project-create',
             name: '',
-            nodeId: 'nd1',
+            nodeId: defaultNodeId(state.ungroupedDefaults?.nodeId),
             workspace: { mode: 'none' },
             mcps: [],
             engine: 'codex',
@@ -5057,7 +5107,7 @@ function buildMainItems() {
   const hasConsoleText = Boolean(state.console.inputText.trim());
   const vr = state.voiceRec;
   const textareaH = showVoiceBtn ? Math.max(1, composerRows - 1) : composerRows;
-  const quoteSel = chatSelected && isComposerActiveForQuote() ? activeMessageQuote : null;
+  const quoteSel = chatSelected && !nodeUnavailableComposerActive && isComposerActiveForQuote() ? activeMessageQuote : null;
 
   if (consoleFavsOpen) {
     const hoverOnly = window.matchMedia('(hover: hover)').matches;
@@ -5138,7 +5188,7 @@ function buildMainItems() {
     label: consoleSelected ? 'поле ввода команды для консоли' : 'поле ввода сообщения',
     enterNewline: isMobileClient(),
     enterKeyHint: isMobileClient() ? 'enter' : 'send',
-    disabled: consoleSelected ? false : (!state.activeKey || vr.status !== 'idle'),
+    disabled: consoleSelected ? false : (!state.activeKey || nodeUnavailableComposerActive || vr.status !== 'idle'),
     inlineAction: quoteSel
       ? {
           key: `${quoteSel.paneId}:${quoteSel.chatRef}:${quoteSel.msgNum}:${quoteSel.text}`,
@@ -5441,7 +5491,7 @@ function buildMainItems() {
     items.push({ ...btn, buttonSurface: 'composer', x: btnColX, y: bottomStartY + bi });
   });
   }
-  if ((!chatSelected && !consoleSelected) || editingLayout) {
+  if ((!chatSelected && !consoleSelected) || editingLayout || nodeUnavailableComposerActive) {
     for (const item of items.slice(composerStart)) {
       if (['textarea', 'button', 'menu'].includes(item.type)) {
         item.disabled = true;
@@ -6446,12 +6496,25 @@ async function refreshSessions() {
   }
   const sessionKeys = new Set(state.sessions.map(s => s.key));
   headerContext.prune(sessionKeys);
+  let needNodesSync = false;
   for (const s of state.sessions) {
     if (s.subagents) applySessionSubagents(s.key, s.subagents);
     syncSessionHeaderContext(s);
-    if (isSessionOpenInAnyPane(s.key) && s.engineThreadId && !s.legacy && !s.hasActiveRun && !s.contextMeasuredAt) {
+    if (
+      Array.isArray(state.nodes) &&
+      !s.legacy &&
+      !isLegacySessionKey(s.key) &&
+      s.key !== selfChatKey() &&
+      Boolean(s.nodeUnavailable) !== isSessionNodeUnavailable(s)
+    ) {
+      needNodesSync = true;
+    }
+    if (isSessionOpenInAnyPane(s.key) && s.engineThreadId && !s.legacy && !s.hasActiveRun && !s.contextMeasuredAt && !isSessionNodeUnavailable(s)) {
       warmSessionContext(s.key);
     }
+  }
+  if (needNodesSync) {
+    refreshNodes({ reloadModels: false }).catch(() => {});
   }
   for (const s of previousSessions) {
     if (!sessionKeys.has(s.key)) {
@@ -7704,7 +7767,7 @@ async function createProject(title, engine = 'codex', projectId = '', extraOpts 
   try {
     const payload = {
       title,
-      nodeId: extraOpts.nodeId || 'nd1',
+      nodeId: defaultNodeId(extraOpts.nodeId),
       engine,
       ...(projectId ? { projectId } : {}),
       ...(extraOpts.model ? { model: extraOpts.model } : {}),
@@ -8004,7 +8067,7 @@ async function deleteSelfChatMessage(entryId) {
 }
 
 async function openLimitsModal() {
-  state.modal = { kind: 'limits', nodeId: activeSession()?.nodeId || 'nd1' };
+  state.modal = { kind: 'limits', nodeId: defaultNodeId(activeSession()?.nodeId) };
   await loadLimits();
 }
 
@@ -8094,7 +8157,7 @@ async function startVoiceRecording() {
   const sessionKey = state.activeKey;
   const epoch = state.authEpoch;
   const vr = state.voiceRec;
-  if (vr.status !== 'idle' || !state.activeKey || isLegacyActive()) return;
+  if (vr.status !== 'idle' || !state.activeKey || isLegacyActive() || isActiveNodeUnavailable()) return;
   if (!navigator.mediaDevices?.getUserMedia) {
     showNotice(
       typeof window !== 'undefined' && !window.isSecureContext
@@ -8342,6 +8405,10 @@ function openFilePicker(target = 'chat') {
     showNotice('это архивный диалог — прикрепление недоступно');
     return;
   }
+  if (target === 'chat' && isActiveNodeUnavailable()) {
+    showNotice('нода диалога недоступна — доступен только просмотр');
+    return;
+  }
   pendingFilePickTarget = target;
   if (!hiddenFileInput) {
     hiddenFileInput = document.createElement('input');
@@ -8513,6 +8580,10 @@ async function handleIncomingFiles(files, target = 'chat') {
   }
   if (isLegacyActive()) {
     showNotice('это архивный диалог — прикрепление недоступно');
+    return;
+  }
+  if (isActiveNodeUnavailable()) {
+    showNotice('нода диалога недоступна — доступен только просмотр');
     return;
   }
   const s = activeSession();
@@ -9998,7 +10069,7 @@ function getQueueForSession(key) {
 }
 
 function enqueueComposerMessage(opts = null) {
-  if (!state.activeKey || isSelfChatActive() || isLegacyActive()) return;
+  if (!state.activeKey || isSelfChatActive() || isLegacyActive() || isActiveNodeUnavailable()) return;
   if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
     showNotice('дождись окончания загрузки файлов…');
     return;
@@ -10031,7 +10102,7 @@ function enqueueComposerMessage(opts = null) {
 }
 
 async function sendNowFromComposer() {
-  if (!state.activeKey || isSelfChatActive() || isLegacyActive()) return;
+  if (!state.activeKey || isSelfChatActive() || isLegacyActive() || isActiveNodeUnavailable()) return;
   if (state.pendingAttachments.some((a) => a.status === 'uploading')) {
     showNotice('дождись окончания загрузки файлов…');
     return;
@@ -10260,7 +10331,7 @@ async function flushQueueForSession(sessionKey) {
 
 async function sendMessage(overrideText = null, opts = null) {
   const pane = opts?.pane || state;
-  if (pane.rightView !== 'chat' || !pane.activeKey || (pane.streamingRunId && !opts?.defer && !opts?.sendNow) || isLegacyActive()) return;
+  if (pane.rightView !== 'chat' || !pane.activeKey || (pane.streamingRunId && !opts?.defer && !opts?.sendNow) || isLegacyActive() || (!isSelfChatActive(pane) && isActiveNodeUnavailable(pane))) return;
   const isOverride = typeof overrideText === 'string';
   const text = (isOverride ? overrideText : pane.composerText).trim();
   if (!isOverride && /^\/artifact\b/i.test(text)) {
@@ -10668,7 +10739,16 @@ async function handleStreamEvent(eventName, rawData) {
     if (eventName === 'pc-approval') return await syncPcApprovals();
     if (eventName === 'plugins') return await pluginRuntime.handleSseEvent(p, state.clientId);
     if (eventName === 'clients') return clientsStore.handleSseEvent(p);
+    if (eventName === 'nodes') {
+      await refreshNodes({ reloadModels: false }).catch(() => {});
+      return;
+    }
     if (eventName === 'sessions') {
+      if (p.action === 'nodes_changed') {
+        await refreshNodes({ reloadModels: false }).catch(() => {});
+        scheduleSessionsSync();
+        return;
+      }
       if (p.action === 'project_order_changed') {
         if (p.clientId && p.clientId === state.clientId) return;
         if (!hasPendingProjectOrderSave() && Array.isArray(p.projectOrder)) {
@@ -10938,6 +11018,7 @@ function connectSSE() {
   state.es = es;
   es.addEventListener('open', () => {
     if (sseOpenedOnce && state.authed) {
+      refreshNodes({ reloadModels: false }).catch(() => {});
       refreshSessions().catch(() => {});
       refreshOpenHistories();
     }
@@ -10954,6 +11035,7 @@ function connectSSE() {
   es.addEventListener('mcp_request', (ev) => handleStreamEvent('mcp_request', ev.data));
   es.addEventListener('selfchat', (ev) => handleStreamEvent('selfchat', ev.data));
   es.addEventListener('sessions', (ev) => handleStreamEvent('sessions', ev.data));
+  es.addEventListener('nodes', (ev) => handleStreamEvent('nodes', ev.data));
   es.addEventListener('pc-approval', (ev) => handleStreamEvent('pc-approval', ev.data));
   es.addEventListener('draft', (ev) => handleStreamEvent('draft', ev.data));
   es.addEventListener('plugins', (ev) => handleStreamEvent('plugins', ev.data));
@@ -11020,6 +11102,7 @@ window.addEventListener('dragenter', (e) => {
   if (state.screen !== 'main' || !state.authed) return;
   if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
+  if (state.rightView !== 'storage' && (!state.activeKey || isLegacyActive() || isActiveNodeUnavailable())) return;
   dragDepth++;
   if (!state.dragOver) {
     state.dragOver = true;

@@ -172,3 +172,232 @@ test("per-node autoUpdate defaults to enabled and disabling cancels pending upda
   updates.close();
   db.close();
 });
+
+test("switching timeout transitions to failed with error and unblocks turn queue instead of hanging offline", async () => {
+  const logs = [];
+  const route = {
+    link: {
+      version: 100,
+      async call(method, args) {
+        assert.equal(method, "update");
+        assert.equal(args.action, "apply");
+        // Node disconnects to restart, but never comes back within timeout
+        route.link = null;
+        return "switching";
+      },
+    },
+  };
+  const routes = new Map([["nd2", route]]);
+  const updates = createNodeUpdates(routes, () => new Promise(r => setTimeout(r, 10)), {
+    switchTimeoutMs: 35,
+    log: (msg) => logs.push(msg),
+  });
+  updates.configure({
+    getHubRelease: async () => ({ version: 102, bytes: Buffer.from("bundle-v102") }),
+    getUpdateMode: () => "fast",
+    isNodeAutoUpdateEnabled: () => true,
+  });
+  const pool = createTurnPool(session => !updates.blocked(session.nodeId));
+  updates.bind(pool);
+
+  const rel = pool.claim({ key: "t1", nodeId: "nd2" });
+  await updates.syncFromHub();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(updates.status("nd2").phase, "draining");
+  assert.equal(updates.blocked("nd2"), true);
+
+  let resumed = false;
+  const queued = pool.reserve({ key: "t2", nodeId: "nd2" }, new AbortController().signal, () => { resumed = true; });
+  rel();
+
+  // Wait for switchTimeoutMs to fire and unblock the queue
+  for (let i = 0; i < 40 && updates.status("nd2").phase !== "failed"; i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  const st = updates.status("nd2");
+  assert.equal(st.phase, "failed");
+  assert.equal(st.error, "нода не вернулась после перезапуска");
+  assert.equal(st.fromVersion, 100);
+  assert.equal(st.target, 102);
+  assert.equal(st.hubVersion, 102);
+  assert.ok(st.updatedAt > 0);
+  assert.equal(updates.blocked("nd2"), false, "failed phase must NOT keep node blocked");
+
+  // Queued turn must be dispatched once failed unblocks the node
+  await queued;
+  assert.equal(resumed, true);
+
+  // When node returns later, manual retry can start cleanly (not stuck in running=true)
+  route.link = {
+    version: 100,
+    async call(method, args) {
+      route.link = { version: args.target };
+      return "switching";
+    },
+  };
+  updates.request("nd2", "fast", { manual: true });
+  for (let i = 0; i < 40 && updates.status("nd2").phase !== "updated"; i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.equal(updates.status("nd2").phase, "updated");
+  assert.ok(logs.some(l => l.includes("[node-update] nd2 v100 -> v102: failed (нода не вернулась после перезапуска)")));
+  assert.ok(logs.some(l => l.includes("[node-update] nd2 v100 -> v102: updated")));
+  updates.close();
+});
+
+test("pre-stage, rollback handling, and manual forceStage retry after rollback", async () => {
+  const fakeBundle = Buffer.from("signed-bundle-v106");
+  const calls = [];
+  let high = 104;
+  let staged = 0;
+  let failNextTrial = true;
+
+  function makeLink(version) {
+    return {
+      version,
+      supportsStage: true,
+      async call(method, args) {
+        assert.equal(method, "update");
+        calls.push(args);
+        if (args.action === "stage") {
+          const floor = args.force || args.forceStage ? version : Math.max(high, version);
+          if (args.target <= floor) return 0;
+          staged = args.target;
+          return staged;
+        }
+        if (args.action === "apply") {
+          assert.equal(args.bundle, undefined, "pre-staged update should not resend bundle on apply");
+          assert.equal(staged, args.target);
+          high = Math.max(high, args.target);
+          staged = 0;
+          if (failNextTrial) {
+            failNextTrial = false;
+            route.link = makeLink(version); // rolled back to 104
+          } else {
+            route.link = makeLink(args.target); // upgraded to 106
+          }
+          return "switching";
+        }
+        throw Error("unknown action");
+      },
+    };
+  }
+
+  const route = { link: makeLink(104) };
+  const updates = createNodeUpdates(new Map([["nd1", route]]), () => setImmediate(), { log: null });
+  updates.configure({
+    getHubRelease: async () => ({ version: 106, bytes: fakeBundle }),
+    getUpdateMode: () => "fast",
+    isNodeAutoUpdateEnabled: () => true,
+  });
+  const pool = createTurnPool(session => !updates.blocked(session.nodeId));
+  updates.bind(pool);
+
+  // First attempt: auto-update pre-stages, applies, then rolls back
+  await updates.syncFromHub();
+  for (let i = 0; i < 30 && updates.status("nd1").phase !== "rolled-back"; i++) await setImmediate();
+  const afterRollback = updates.status("nd1");
+  assert.equal(afterRollback.phase, "rolled-back");
+  assert.equal(afterRollback.fromVersion, 104);
+  assert.equal(afterRollback.target, 106);
+  assert.ok(afterRollback.updatedAt > 0);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].action, "stage");
+  assert.equal(calls[0].forceStage, undefined);
+  assert.equal(calls[1].action, "apply");
+
+  // Auto syncFromHub must NOT clobber rolled-back with stage rejected for same target
+  await updates.syncFromHub();
+  await setImmediate();
+  assert.equal(updates.status("nd1").phase, "rolled-back");
+  assert.equal(calls.length, 2);
+
+  // Manual retry sends forceStage: true and succeeds despite high === 106
+  updates.request("nd1", "fast", { manual: true });
+  for (let i = 0; i < 30 && updates.status("nd1").phase !== "updated"; i++) await setImmediate();
+  assert.equal(updates.status("nd1").phase, "updated");
+  assert.equal(updates.status("nd1").version, 106);
+  assert.equal(calls.length, 4);
+  assert.equal(calls[2].action, "stage");
+  assert.equal(calls[2].force, true);
+  assert.equal(calls[2].forceStage, true);
+  assert.equal(calls[3].action, "apply");
+  assert.equal(calls[3].forceStage, true);
+  updates.close();
+});
+
+test("node access panel supports nd1 auto-update and manual update-now / update-cancel actions", async () => {
+  const db = new DatabaseSync(":memory:");
+  const calls = [];
+  const route = {
+    id: "nd1",
+    trustedNative: true,
+    engines: ["codex", "agy"],
+    link: {
+      version: 104,
+      async call(method, args) {
+        calls.push(args);
+        route.link = { version: args.target };
+        return "switching";
+      },
+    },
+  };
+  const routes = new Map([["nd1", route]]);
+  const updates = createNodeUpdates(routes, () => setImmediate(), { log: null });
+  const access = createNodeAccess({
+    db,
+    routes,
+    adminService: { isAdmin: () => true, getAllowList: () => ["1001"], nodeContacts: () => [] },
+    baseOwner: "1001",
+    updates,
+  });
+  updates.configure({
+    getHubRelease: async () => ({ version: 106, bytes: Buffer.from("bundle-v106") }),
+    getUpdateMode: () => "normal",
+    isNodeAutoUpdateEnabled: (id) => access.autoUpdateEnabled(id),
+  });
+  const pool = createTurnPool(session => !updates.blocked(session.nodeId));
+  updates.bind(pool);
+
+  // nd1 auto-update toggle must be allowed (no longer blocked with 400)
+  const offRes = access.panel("1001", { action: "auto-update", id: "nd1", enabled: false });
+  assert.equal(offRes.node.autoUpdate, false);
+  assert.equal(access.autoUpdateEnabled("nd1"), false);
+
+  // Invalid mode rejected with 400
+  assert.throws(() => access.panel("1001", { action: "update-now", id: "nd1", mode: "bogus" }), (e) => e.status === 400);
+
+  // Manual update-now works even with autoUpdate=false, starts in normal (waiting) while busy
+  const rel = pool.claim({ key: "active-turn", nodeId: "nd1" });
+  const startRes = access.panel("1001", { action: "update-now", id: "nd1", mode: "normal" });
+  assert.equal(startRes.node.updateStatus.phase, "checking");
+  for (let i = 0; i < 20 && updates.status("nd1").phase !== "waiting"; i++) await setImmediate();
+  assert.equal(updates.status("nd1").phase, "waiting");
+  assert.equal(updates.blocked("nd1"), false);
+
+  // Escalate to fast (draining) via update-now
+  access.panel("1001", { action: "update-now", id: "nd1", mode: "fast" });
+  for (let i = 0; i < 20 && updates.status("nd1").phase !== "draining"; i++) await setImmediate();
+  assert.equal(updates.status("nd1").phase, "draining");
+  assert.equal(updates.blocked("nd1"), true);
+
+  // Cancel via update-cancel unblocks immediately
+  const cancelRes = access.panel("1001", { action: "update-cancel", id: "nd1" });
+  assert.equal(cancelRes.node.updateStatus.phase, "idle");
+  assert.equal(updates.blocked("nd1"), false);
+
+  // Manual update-now in hard mode completes immediately
+  const aborted = [];
+  updates.configure({ abortNodeRuns: (id) => aborted.push(id) });
+  access.panel("1001", { action: "update-now", id: "nd1", mode: "hard" });
+  for (let i = 0; i < 20 && updates.status("nd1").phase !== "updated"; i++) await setImmediate();
+  assert.deepEqual(aborted, ["nd1"]);
+  assert.equal(updates.status("nd1").phase, "updated");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].force, true);
+  assert.equal(calls[0].forceStage, true);
+
+  rel();
+  updates.close();
+  db.close();
+});

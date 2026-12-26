@@ -71,8 +71,10 @@ export function createNodeRegistry({ codexEngine, agyEngine, claudeEngine = null
         const available = (route.onHello ? KNOWN_ENGINES : route.engines).filter(e => args.engines.includes(e));
         if (!available.length || args.id !== route.id) return socket.destroy();
         route.onHello?.(available);
+        const nodeVersion = Number.isSafeInteger(args.version) && args.version >= 0 ? args.version : null;
         route.link = { ...link, available, grants, onTitle, models: new Map(),
-          version: route.onHello && Number.isSafeInteger(args.version) && args.version >= 0 ? args.version : null,
+          version: nodeVersion,
+          supportsStage: nodeVersion !== null,
           shared: args.shared === true, legacy: args.shared === undefined,
           trustedNative: Boolean(route.trustedNative),
           sharedStorage: Boolean(route.trustedNative && args.sharedStorage === true),

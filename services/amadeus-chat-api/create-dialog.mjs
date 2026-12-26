@@ -59,7 +59,20 @@ export async function createDialog({
   const project = projectId ? projectsStore.getForOwner(projectId, owner) : null;
   if (caller && projectId && !project) throw new Error("Проект не найден");
   const baseDefs = project ? project.defaults : projectsStore.getUngroupedDefaults(owner);
-  const nodeId = body.nodeId || caller?.nodeId || baseDefs?.nodeId || "nd1";
+  const explicitNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
+  let nodeId = explicitNodeId || caller?.nodeId || baseDefs?.nodeId || "nd1";
+  let fellBackNode = false;
+  if (!explicitNodeId && nodes?.inspect) {
+    const candidateInfo = nodes.inspect(owner, nodeId);
+    if (!candidateInfo || !candidateInfo.online || !candidateInfo.engines?.length) {
+      const accessible = nodes.list?.(owner) || [];
+      const fallback = accessible.find((n) => n.online) || accessible[0];
+      if (fallback?.id && fallback.id !== nodeId) {
+        nodeId = fallback.id;
+        fellBackNode = true;
+      }
+    }
+  }
   const node = nodes?.lookup(owner, nodeId);
   const codexAllowed = node ? node.engines.includes("codex") : (adminService.hasCodexAccess?.(owner) ?? true);
   const agyAllowed = node ? node.engines.includes("agy") : adminService.hasAgyAccess(owner);
@@ -77,7 +90,7 @@ export async function createDialog({
   if (requested === "openclaw") requested = "codex";
   if (!requested) {
     requested = allowedOrder[0] || "codex";
-  } else if (!explicitEngineRaw && !caller?.engine && !allowedOrder.includes(requested) && allowedOrder.length) {
+  } else if (!explicitEngineRaw && (!caller?.engine || fellBackNode) && !allowedOrder.includes(requested) && allowedOrder.length) {
     requested = allowedOrder[0];
   }
   const engine = requested === "agy" ? "agy" : requested === "claude" ? "claude" : "codex";

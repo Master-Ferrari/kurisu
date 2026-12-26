@@ -167,8 +167,34 @@ export async function handleSessionRoutes({
     return { mode: "none" };
   }
 
+  function inspectSessionNode(rawNodeId) {
+    const targetNodeId = String(rawNodeId || "nd1");
+    if (!nodes?.inspect) {
+      return {
+        nodeId: targetNodeId,
+        nodeInfo: null,
+        isUpdating: false,
+        nodeUnavailable: false,
+        nodeMissing: false,
+      };
+    }
+    const nodeInfo = nodes.inspect(owner, targetNodeId);
+    const isUpdating =
+      Boolean(nodes?.updates?.blocked?.(targetNodeId)) &&
+      nodes?.updates?.status?.(targetNodeId)?.phase !== "offline";
+    const nodeUnavailable = !nodeInfo || (!nodeInfo.online && !isUpdating);
+    return {
+      nodeId: targetNodeId,
+      nodeInfo,
+      isUpdating,
+      nodeUnavailable,
+      nodeMissing: !nodeInfo,
+    };
+  }
+
   async function enrichSessionWithModels(sess, subagentSummaries = null, snapshotCounts = null, waitCounts = null, branchesMap = null) {
     // Offline and revoked routes still have readable history.
+    const nodeState = inspectSessionNode(sess.nodeId);
     const models = await nodes.models(sess).catch(() => []);
     const matched = models.find(
       (m) => m.id === sess.model || m.shortId === sess.model
@@ -198,6 +224,12 @@ export async function handleSessionRoutes({
         : 0;
     return {
       ...sess,
+      ...(nodeState.nodeUnavailable
+        ? {
+            nodeUnavailable: true,
+            nodeMissing: nodeState.nodeMissing,
+          }
+        : {}),
       workspace: sanitizeWs(sess.workspace),
       parentKey,
       muted,
@@ -421,9 +453,16 @@ export async function handleSessionRoutes({
       total: subagentItems.length,
       items: subagentItems,
     };
+    const histNodeState = inspectSessionNode(sess.nodeId);
 
     sendJson(res, 200, {
       messages,
+      ...(histNodeState.nodeUnavailable
+        ? {
+            nodeUnavailable: true,
+            nodeMissing: histNodeState.nodeMissing,
+          }
+        : {}),
       queued: chatOrchestrator.queuedTurns.list(sess.key, owner).filter((q) => !q.isWaitWakeup),
       waits: chatOrchestrator.chatWaits.list(sess.key, owner),
       ...(() => {
@@ -506,6 +545,19 @@ export async function handleSessionRoutes({
     if (isLegacySessionKey(key)) {
       sendJson(res, 400, { error: "Это архивный диалог из старой версии Amadeus (только чтение)" });
       return true;
+    }
+
+    if (!isSelfChatKeyForOwner(key, owner)) {
+      const targetSess = db.getSession(key, owner);
+      if (!targetSess) {
+        sendJson(res, 404, { error: "Сессия не найдена" });
+        return true;
+      }
+      const nodeState = inspectSessionNode(targetSess.nodeId);
+      if (nodeState.nodeUnavailable) {
+        sendJson(res, 503, { error: "нода диалога недоступна (доступен только просмотр)" });
+        return true;
+      }
     }
 
     const attachments = (Array.isArray(body.attachments) ? body.attachments : []).map(a => {
@@ -724,7 +776,7 @@ export async function handleSessionRoutes({
     if (typeof body.model === "string" && body.model.trim()) {
       const nextModel = body.model.trim();
       if (userLimits) {
-        const engModels = await nodes.models(prev);
+        const engModels = await nodes.models(prev).catch(() => []);
         const meta = engModels.find((m) => m.id === nextModel || m.shortId === nextModel) || null;
         userLimits.assertModelAndThinking(owner, { engine: prev.engine, model: nextModel, modelMeta: meta });
       }

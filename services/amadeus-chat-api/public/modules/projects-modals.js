@@ -146,9 +146,9 @@ function buildDialogDefaultsSection({
   const fitButton = (text, width = fieldWidth) => `[${fitText(text.slice(1, -1), width - 2, true)}]`;
 
   const nodes = state.nodes || [];
-  const node = nodes.find((n) => n.id === m.nodeId) || nodes[0];
+  const node = nodes.find((n) => n.id === m.nodeId) || nodes.find((n) => n.online) || nodes[0];
   const nodeId = node?.id || m.nodeId || 'nd1';
-  const models = nodeId === 'nd1' ? state.models : state.nodeModels?.[nodeId] || [];
+  const models = state.nodeModels?.[nodeId] || (nodeId === 'nd1' ? state.models : null) || state.models || [];
   const canCodex = node?.engines ? node.engines.includes('codex') : state.me?.codexEnabled !== false;
   const canAgy = node?.engines ? node.engines.includes('agy') : Boolean(state.me?.agyEnabled);
   const canClaude = node?.engines ? node.engines.includes('claude') : Boolean(state.me?.claudeEnabled);
@@ -203,9 +203,12 @@ function buildDialogDefaultsSection({
     ? introText
     : fitButton(`[вступление: ${introState}]`);
 
+  const hasModelsForNode = Boolean(
+    state.nodeModels?.[nodeId] || (nodeId === 'nd1' && state.models?.length)
+  );
   const hint = node && !node.online
     ? 'нода недоступна'
-    : node && nodeId !== 'nd1' && !state.nodeModels?.[nodeId]
+    : node && !hasModelsForNode
       ? 'загрузка моделей…'
       : engine === 'agy'
         ? 'agy не поддерживает откат сообщений'
@@ -361,6 +364,17 @@ function buildDialogDefaultsSection({
   };
 }
 
+function resolveDefaultModalNodeId(nodes, preferred = '') {
+  const pref = typeof preferred === 'string' ? preferred.trim() : '';
+  const list = Array.isArray(nodes) ? nodes.filter(Boolean) : [];
+  if (!list.length) return pref || 'nd1';
+  if (pref && list.some((n) => n.id === pref && n.online)) return pref;
+  const firstOnline = list.find((n) => n.online);
+  if (firstOnline?.id) return firstOnline.id;
+  if (pref && list.some((n) => n.id === pref)) return pref;
+  return list[0]?.id || pref || 'nd1';
+}
+
 export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null) {
   const {
     state,
@@ -372,6 +386,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
     saveProjectSettings,
     saveUngroupedDefaults,
     refreshNodes,
+    defaultNodeId,
     deleteCustomProject,
     markProjectRead,
     isSessionWorking,
@@ -381,6 +396,10 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
     openConversationLink,
     copyCode,
   } = ctx;
+  const pickDefaultNodeId = (preferred = '') =>
+    typeof defaultNodeId === 'function'
+      ? defaultNodeId(preferred)
+      : resolveDefaultModalNodeId(state.nodes, preferred);
 
   // 0a. Ungrouped ("БЕЗ ПРОЕКТА") menu modal — ONLY (настроить стандартный чат)
   if (m.kind === 'ungrouped-menu') {
@@ -425,7 +444,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
               kind: 'project-defaults',
               isUngrouped: true,
               projectId: '',
-              nodeId: defs.nodeId || 'nd1',
+              nodeId: pickDefaultNodeId(defs.nodeId),
               workspace: defs.workspace ? { ...defs.workspace } : { mode: 'none' },
               mcps: cloneMcpList(defs.mcps),
               engine: defs.engine === 'agy' || (!defs.engine && defs.model?.startsWith('agy/')) ? 'agy' : defs.engine === 'claude' || (!defs.engine && /^(?:claude|anthropic)\//.test(defs.model || '')) ? 'claude' : 'codex',
@@ -532,7 +551,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
             state.modal = {
               kind: 'project-defaults',
               projectId: proj.id,
-              nodeId: proj.defaults?.nodeId || 'nd1',
+              nodeId: pickDefaultNodeId(proj.defaults?.nodeId),
               workspace: proj.defaults?.workspace ? { ...proj.defaults.workspace } : { mode: 'none' },
               mcps: cloneMcpList(proj.defaults?.mcps),
               engine: proj.defaults?.engine === 'agy' || (!proj.defaults?.engine && proj.defaults?.model?.startsWith('agy/')) ? 'agy' : proj.defaults?.engine === 'claude' || (!proj.defaults?.engine && /^(?:claude|anthropic)\//.test(proj.defaults?.model || '')) ? 'claude' : 'codex',
@@ -1307,7 +1326,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
     const init = m.initialDefaults;
     const initPerm = permissionModeOf(init);
     const isChanged = !(
-      (init.nodeId || 'nd1') === nodeId &&
+      (init.nodeId || nodeId) === nodeId &&
       sameWorkspace(init.workspace, ws) &&
       sameMcpSelection(init.mcps, mcps, state.me?.devices) &&
       (init.engine === 'agy' ? 'agy' : init.engine === 'claude' ? 'claude' : 'codex') === engine &&
@@ -1557,7 +1576,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
             state.modal = {
               kind: 'project-create',
               name: '',
-              nodeId: 'nd1',
+              nodeId: pickDefaultNodeId(state.ungroupedDefaults?.nodeId),
               workspace: { mode: 'none' },
               mcps: [],
               engine: 'codex',

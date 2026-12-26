@@ -132,7 +132,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
       }
     }
   }
-  function panel(actor, { action, id, target, engine, enabled, name, personal, shared, total }) {
+  function panel(actor, { action, id, target, engine, enabled, name, personal, shared, total, mode }) {
     if (!active(actor)) fail(403, "нет доступа");
     if (action === "list") {
       return { nodes: [...routes.keys()].filter(key => canManage(actor, key)).map(key => describe(actor, key)) };
@@ -171,13 +171,21 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
       if (enabled) db.prepare("INSERT OR IGNORE INTO node_default_grants VALUES (?,?)").run(id, engine);
       else db.prepare("DELETE FROM node_default_grants WHERE node=? AND engine=?").run(id, engine);
     } else if (action === "auto-update") {
-      if (id === "nd1") fail(400, "автообновление настраивается для удалённых нод");
       if (typeof enabled !== "boolean") fail(400, "неверное значение");
       db.prepare("INSERT OR REPLACE INTO node_update_settings (node, auto_update) VALUES (?, ?)").run(id, enabled ? 1 : 0);
       if (updates) {
         if (!enabled) updates.cancel(id);
         void updates.syncFromHub();
       }
+    } else if (action === "update-now") {
+      if (!updates) fail(503, "обновление нод недоступно");
+      if (mode !== undefined && mode !== null && !["normal", "fast", "hard"].includes(mode)) {
+        fail(400, "неверный режим обновления");
+      }
+      updates.request(id, mode ?? undefined, { manual: true });
+    } else if (action === "update-cancel") {
+      if (!updates) fail(503, "обновление нод недоступно");
+      updates.cancel(id);
     } else if (action === "grant") {
       if (typeof target !== "string" || !active(target) || target === owner ||
           typeof enabled !== "boolean" || !ALL_ENGINES.includes(engine)) fail(400, "неверный доступ");

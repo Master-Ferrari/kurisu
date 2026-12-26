@@ -64,7 +64,7 @@ export async function loadNodeLimits({ state, api, draw }, force = false) {
   const isGroq = !restricted && modal.nodeId === GROQ_NODE_ID;
   const node = isGroq
     ? GROQ_LIMITS_NODE
-    : (modal.nodes.find(n => n.id === modal.nodeId) || modal.nodes[0]);
+    : (modal.nodes.find(n => n.id === modal.nodeId) || modal.nodes.find(n => n.online) || modal.nodes[0]);
   modal.nodeId = node?.id;
   const active = ['personal'];
   if (!restricted) {
@@ -210,7 +210,10 @@ export function buildLimitsModal({ state, draw, loadLimits, nodeMenu, modalClose
     : (isGroqNode ? withGroqLimitsNode([], restricted) : []);
   const node = isGroqNode
     ? modalNodes.find(n => n.id === GROQ_NODE_ID)
-    : (modalNodes.find(n => n.id === m.nodeId && n.id !== GROQ_NODE_ID) || modalNodes.find(n => n.id !== GROQ_NODE_ID) || modalNodes[0]);
+    : (modalNodes.find(n => n.id === m.nodeId && n.id !== GROQ_NODE_ID) ||
+        modalNodes.find(n => n.id !== GROQ_NODE_ID && n.online) ||
+        modalNodes.find(n => n.id !== GROQ_NODE_ID) ||
+        modalNodes[0]);
   const activeNodeId = isGroqNode ? GROQ_NODE_ID : node?.id;
 
   const topItems = [];

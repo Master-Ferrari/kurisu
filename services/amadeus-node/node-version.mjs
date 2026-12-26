@@ -1,2 +1,2 @@
 // Monotonic integer version for in-container Amadeus Node code releases via Hub.
-export const NODE_VERSION = 106;
+export const NODE_VERSION = 107;

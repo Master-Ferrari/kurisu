@@ -5,6 +5,7 @@ import { gzipSync } from "node:zlib";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createHub, checkIndex, readImage } from "./hub.mjs";
 import { WEB_VERSION } from "./public/sdk/version.js";
 import { decode as decodeNodeBundle } from "../amadeus-node/docker/release.mjs";
@@ -188,6 +189,7 @@ test("unified Hub publishRelease packs core+node+web+client into beta and promot
   const nodeDir = path.join(servicesRoot, "amadeus-node");
   const distDir = path.join(baseDir, "dist");
   const installerPath = path.join(baseDir, "install.sh");
+  const nodeInstallerPath = path.join(baseDir, "node-install.sh");
 
   fs.mkdirSync(path.join(apiDir, "public/sdk"), { recursive: true });
   fs.mkdirSync(path.join(apiDir, "public/modules"), { recursive: true });
@@ -209,13 +211,14 @@ test("unified Hub publishRelease packs core+node+web+client into beta and promot
   fs.writeFileSync(path.join(nodeDir, "docker/engine.mjs"), "export const e = 1;\n");
   fs.writeFileSync(path.join(nodeDir, "docker/Dockerfile.dockerignore"), "**\n!amadeus-node/worker.mjs\n!amadeus-node/node-version.mjs\n!amadeus-node/docker/link.mjs\n!amadeus-node/docker/engine.mjs\n");
   fs.writeFileSync(installerPath, "#!/usr/bin/env bash\necho beta-installer\n");
+  fs.writeFileSync(nodeInstallerPath, "#!/usr/bin/env bash\necho beta-node-installer\n");
   for (const name of ["KurisuConnect.exe", "Amadeus-macOS-arm64.dmg", "Amadeus-macOS-x86_64.dmg", "Amadeus-Android.apk", "Amadeus-iOS.ipa"]) {
     fs.writeFileSync(path.join(distDir, name), "bin-" + name);
   }
 
   // Publish unified beta bundle (core + node + web + native)
   const betaRes = publishRelease({
-    keyPath, root: releasesRoot, api: apiDir, relay: relayDir, node: nodeDir, dist: distDir, installer: installerPath,
+    keyPath, root: releasesRoot, api: apiDir, relay: relayDir, node: nodeDir, dist: distDir, installer: installerPath, nodeInstaller: nodeInstallerPath,
     channel: "beta", commit: "2".repeat(40), build: 51,
   });
   assert.equal(betaRes.channel, "beta");
@@ -223,6 +226,8 @@ test("unified Hub publishRelease packs core+node+web+client into beta and promot
   assert.equal(betaRes.nodeVersion, 101);
   assert.equal(betaRes.version, 600);
   assert.equal(betaRes.native, 5);
+  assert.match(fs.readFileSync(path.join(releasesRoot, "core/beta/install.sh"), "utf8"), /beta-installer/);
+  assert.match(fs.readFileSync(path.join(releasesRoot, "node/beta/install.sh"), "utf8"), /beta-node-installer/);
 
   // Verify the node blob inside beta decodes & verifies with the Hub Ed25519 public key!
   const betaIndex = JSON.parse(fs.readFileSync(path.join(releasesRoot, "v1/beta/index.json"), "utf8"));
@@ -238,6 +243,7 @@ test("unified Hub publishRelease packs core+node+web+client into beta and promot
   assert.equal(promo.nodeVersion, 101);
   assert.equal(promo.version, 600);
   assert.match(fs.readFileSync(path.join(releasesRoot, "core/install.sh"), "utf8"), /beta-installer/);
+  assert.match(fs.readFileSync(path.join(releasesRoot, "node/install.sh"), "utf8"), /beta-node-installer/);
 });
 
 test("syncBetaFromCi verifies cli checksum, publishes unified beta once, and skips when up-to-date", async t => {
@@ -271,6 +277,7 @@ test("syncBetaFromCi verifies cli checksum, publishes unified beta once, and ski
   fs.writeFileSync(path.join(repoTree, "services/amadeus-node/docker/Dockerfile.dockerignore"), "**\n!amadeus-node/worker.mjs\n!amadeus-node/node-version.mjs\n!amadeus-node/docker/link.mjs\n!amadeus-node/docker/engine.mjs\n");
   fs.writeFileSync(path.join(repoTree, "services/amadeus-core/amadeus"), "#!/usr/bin/env bash\necho cli\n");
   fs.writeFileSync(path.join(repoTree, "services/amadeus-core/install.sh"), "#!/usr/bin/env bash\necho inst\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-node/docker/install.sh"), "#!/usr/bin/env bash\necho node-inst\n");
 
   const cliSha = createHash("sha256").update(fs.readFileSync(path.join(repoTree, "services/amadeus-core/amadeus"))).digest("hex");
   const tarPath = path.join(baseDir, "archive.tar.gz");
@@ -304,6 +311,8 @@ test("syncBetaFromCi verifies cli checksum, publishes unified beta once, and ski
   assert.equal(res1.coreVersion, 12);
   assert.equal(res1.nodeVersion, 102);
   assert.equal(res1.version, 610);
+  assert.match(fs.readFileSync(path.join(releasesRoot, "core/beta/install.sh"), "utf8"), /echo inst/);
+  assert.match(fs.readFileSync(path.join(releasesRoot, "node/beta/install.sh"), "utf8"), /echo node-inst/);
 
   let fetchedArchive = false;
   const res2 = await syncBetaFromCi({
@@ -409,6 +418,49 @@ test("syncBetaFromCi verifies cli checksum, publishes unified beta once, and ski
   });
   assert.equal(res4.skipped, true);
   assert.equal(downloadedBin, false);
+});
+
+test("hub server allows /node/install.sh and /node/beta/install.sh and publish CLI accepts --node-installer", async t => {
+  const { execFileSync } = await import("node:child_process");
+  const serverSrc = fs.readFileSync(new URL("../amadeus-hub/server.mjs", import.meta.url), "utf8");
+  assert.match(serverSrc, /"\/node\/install\.sh"/);
+  assert.match(serverSrc, /"\/node\/beta\/install\.sh"/);
+
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-node-inst-cli-"));
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const keyPath = path.join(baseDir, "release.pem");
+  fs.writeFileSync(keyPath, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  const releasesRoot = path.join(baseDir, "releases");
+  const servicesRoot = path.join(baseDir, "services");
+  const apiDir = path.join(servicesRoot, "amadeus-chat-api");
+  const relayDir = path.join(servicesRoot, "kurisu-relay");
+  const nodeInstallerPath = path.join(baseDir, "node-install.sh");
+
+  fs.mkdirSync(path.join(apiDir, "public/sdk"), { recursive: true });
+  fs.mkdirSync(path.join(apiDir, "public/modules"), { recursive: true });
+  fs.mkdirSync(relayDir, { recursive: true });
+  fs.writeFileSync(path.join(apiDir, "server.mjs"), "console.log('api');\n");
+  fs.writeFileSync(path.join(apiDir, "core-version.mjs"), "export const CORE_VERSION = 1;\n");
+  fs.writeFileSync(path.join(apiDir, "CLIENT_CHANGELOG.md"), "# changelog\n");
+  fs.writeFileSync(path.join(apiDir, "public/index.html"), "<html></html>");
+  fs.writeFileSync(path.join(apiDir, "public/sdk/version.js"), "export const WEB_VERSION = 1;\n");
+  fs.writeFileSync(path.join(apiDir, "public/modules/desktop-release.js"), 'export const DESKTOP_LATEST_VERSION = "1.0.0";\n');
+  fs.writeFileSync(path.join(relayDir, "relay.mjs"), "console.log('relay');\n");
+  fs.writeFileSync(nodeInstallerPath, "#!/usr/bin/env bash\necho cli-node-installer\n");
+
+  const publishScript = fileURLToPath(new URL("../amadeus-hub/publish.mjs", import.meta.url));
+  execFileSync(process.execPath, [
+    publishScript, "--key", keyPath, "--root", releasesRoot, "--api", apiDir, "--relay", relayDir,
+    "--node-installer", nodeInstallerPath, "--channel", "beta",
+  ]);
+  assert.match(fs.readFileSync(path.join(releasesRoot, "node/beta/install.sh"), "utf8"), /cli-node-installer/);
+
+  execFileSync(process.execPath, [
+    publishScript, "--promote", "--key", keyPath, "--root", releasesRoot, "--from", "beta", "--to", "stable",
+  ]);
+  assert.match(fs.readFileSync(path.join(releasesRoot, "node/install.sh"), "utf8"), /cli-node-installer/);
 });
 
 test("hub desktop() and artifact() stay authoritative even when local desktop-release.js is ahead", async t => {

@@ -239,6 +239,7 @@ export async function syncBetaFromCi({
     const nodeDir = path.join(extractDir, "services/amadeus-node");
     const catalogPath = path.join(extractDir, "services/amadeus-hub/catalog.json");
     const installerPath = path.join(extractDir, "services/amadeus-core/install.sh");
+    const nodeInstallerPath = path.join(extractDir, "services/amadeus-node/docker/install.sh");
 
     const result = publishRelease({
       keyPath,
@@ -252,6 +253,7 @@ export async function syncBetaFromCi({
       clientsDigest: clients?.digest || null,
       catalog: fs.existsSync(catalogPath) ? catalogPath : null,
       installer: fs.existsSync(installerPath) ? installerPath : null,
+      nodeInstaller: fs.existsSync(nodeInstallerPath) ? nodeInstallerPath : null,
       channel: "beta",
       commit: release.commit,
       build: release.build,

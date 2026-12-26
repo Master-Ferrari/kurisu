@@ -446,7 +446,69 @@ async function issueTokenForAdmin(id) {
   }
 }
 
+const ACTIVE_NODE_UPDATE_PHASES = new Set(['checking', 'waiting', 'draining', 'switching']);
+let nodeUpdatePollTimer = null;
+let nodeUpdatePollInFlight = false;
+
+function stopNodeUpdatePoll() {
+  if (nodeUpdatePollTimer) {
+    clearInterval(nodeUpdatePollTimer);
+    nodeUpdatePollTimer = null;
+  }
+}
+
+function shouldPollNodeUpdate() {
+  if (!state.authed || !state.tab || !state.panel || state.panel.id !== state.tab) return false;
+  const phase = state.panel.node?.updateStatus?.phase;
+  return ACTIVE_NODE_UPDATE_PHASES.has(phase);
+}
+
+async function pollNodeUpdateOnce() {
+  if (nodeUpdatePollInFlight) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  if (!shouldPollNodeUpdate()) {
+    stopNodeUpdatePoll();
+    return;
+  }
+  const id = state.tab;
+  const panel = state.panel;
+  nodeUpdatePollInFlight = true;
+  try {
+    const data = await accessApi({ action: 'get', id });
+    if (state.tab === id && state.panel === panel && data?.node) {
+      panel.node = data.node;
+      if (data.users) panel.users = data.users;
+      state.panels[id] = panel;
+      const cached = state.managed.find(n => n.id === id);
+      if (cached) {
+        cached.online = data.node.online;
+        cached.autoUpdate = data.node.autoUpdate;
+        cached.updateStatus = data.node.updateStatus;
+      }
+      draw();
+    }
+  } catch {
+    // Ignore transient errors while node or core restarts.
+  } finally {
+    nodeUpdatePollInFlight = false;
+    syncNodeUpdatePoll();
+  }
+}
+
+function syncNodeUpdatePoll() {
+  if (!shouldPollNodeUpdate()) {
+    stopNodeUpdatePoll();
+    return;
+  }
+  if (!nodeUpdatePollTimer && typeof setInterval === 'function') {
+    nodeUpdatePollTimer = setInterval(() => {
+      void pollNodeUpdateOnce();
+    }, 2500);
+  }
+}
+
 async function logout() {
+  stopNodeUpdatePoll();
   await api('/admin/auth/logout', { method: 'POST' }).catch(() => {});
   state.authed = false;
   state.authChecking = false;
@@ -1045,6 +1107,7 @@ function openNodeStatsModal(node, panel) {
 }
 
 async function selectTab(id, { refresh = false } = {}) {
+  stopNodeUpdatePoll();
   state.tab = id;
   state.modal = null;
   lastChartScrollKey = '';
@@ -1261,6 +1324,9 @@ async function changeAccess(m, change) {
       cached.delegated = result.node.delegated;
       cached.defaultEngines = result.node.defaultEngines;
       cached.limits = result.node.limits;
+      cached.online = result.node.online;
+      cached.autoUpdate = result.node.autoUpdate;
+      cached.updateStatus = result.node.updateStatus;
     }
     if (change.action === 'rename' && state.authed) {
       if (result.node.id === 'nd1') state.me.baseName = result.node.name;
@@ -4138,6 +4204,242 @@ function measureNodeRightValues(node, { spacedLimits, engGap, shortEng, shortInf
   return { agW, defW };
 }
 
+function describeNodeUpdate(node) {
+  const us = node?.updateStatus || null;
+  const phase = us?.phase || (node?.online ? 'idle' : 'offline');
+  const supported = Boolean(us && phase !== 'unsupported');
+  const curVer = Number.isSafeInteger(us?.version) ? us.version : null;
+  const hubVer = Number.isSafeInteger(us?.hubVersion) && us.hubVersion > 0 ? us.hubVersion : null;
+  const jobTarget = Number.isSafeInteger(us?.target) && us.target > 0 ? us.target : null;
+  const activePhase = ACTIVE_NODE_UPDATE_PHASES.has(phase);
+  const targetVer = (activePhase || phase === 'failed' || phase === 'rolled-back')
+    ? (jobTarget ?? hubVer)
+    : (hubVer ?? jobTarget);
+  const hasNewer = Boolean(curVer != null && targetVer != null && targetVer > curVer);
+  const upToDate = Boolean(curVer != null && hubVer != null && curVer >= hubVer && !activePhase);
+
+  let versionText = '';
+  if (curVer != null && targetVer != null && targetVer > curVer) {
+    versionText = `v${curVer} -> v${targetVer}`;
+  } else if (phase === 'updated' && Number.isSafeInteger(us?.fromVersion) && curVer != null && curVer > us.fromVersion) {
+    versionText = `v${us.fromVersion} -> v${curVer}`;
+  } else if (curVer != null) {
+    versionText = `v${curVer}`;
+  }
+
+  const phaseLabels = {
+    checking: 'проверка…',
+    waiting: 'ожидание',
+    draining: 'дрейн',
+    switching: 'переключение…',
+    updated: 'обновлена',
+    current: 'актуальна',
+    'rolled-back': 'откат',
+    failed: 'ошибка',
+    offline: 'не в сети',
+    unsupported: 'нужен новый образ',
+  };
+  let phaseText = phaseLabels[phase] || '';
+  if (phase === 'idle') {
+    if (hasNewer) phaseText = 'доступно';
+    else if (upToDate) phaseText = 'актуальна';
+  }
+
+  const activeCnt = Number(us?.active) || 0;
+  const queuedCnt = Number(us?.queued) || 0;
+  let countsText = '';
+  let countsShort = '';
+  if (phase === 'waiting' || phase === 'draining') {
+    const parts = [];
+    const shortParts = [];
+    if (activeCnt > 0 || queuedCnt === 0) {
+      parts.push(`акт ${activeCnt}`);
+      shortParts.push(`а:${activeCnt}`);
+    }
+    if (queuedCnt > 0) {
+      parts.push(`очер ${queuedCnt}`);
+      shortParts.push(`о:${queuedCnt}`);
+    }
+    countsText = parts.join(' · ');
+    countsShort = shortParts.join(' ');
+  }
+
+  const controls = [];
+  if (supported) {
+    if (phase === 'waiting') {
+      controls.push(
+        { id: 'node-upd-drain', text: '[дрейн]', color: PALETTE.muted, label: 'ускорить обновление: дрейн', change: { action: 'update-now', mode: 'fast' } },
+        { id: 'node-upd-cancel', text: '[отмена]', color: PALETTE.muted, label: 'отменить обновление ноды', change: { action: 'update-cancel' } },
+      );
+    } else if (phase === 'draining') {
+      controls.push(
+        { id: 'node-upd-abort', text: '[прервать]', color: PALETTE.muted, label: 'прервать ходы и обновить сейчас', change: { action: 'update-now', mode: 'hard' } },
+        { id: 'node-upd-cancel', text: '[отмена]', color: PALETTE.muted, label: 'отменить обновление ноды', change: { action: 'update-cancel' } },
+      );
+    } else if (phase === 'checking') {
+      controls.push(
+        { id: 'node-upd-cancel', text: '[отмена]', color: PALETTE.muted, label: 'отменить обновление ноды', change: { action: 'update-cancel' } },
+      );
+    } else if (phase !== 'switching' && node?.online && (hasNewer || phase === 'failed' || phase === 'rolled-back')) {
+      controls.push(
+        { id: 'node-upd-now', text: '[обновить]', color: PALETTE.positive, label: 'обновить ноду сейчас', change: { action: 'update-now' } },
+      );
+    }
+  }
+
+  const statusParts = [versionText, phaseText, countsText].filter(Boolean);
+  const shortParts = [versionText, phaseText, countsShort].filter(Boolean);
+  const statusColor = (phase === 'failed' || phase === 'rolled-back')
+    ? PALETTE.amber
+    : (phase === 'updated' || phase === 'current' || (phase === 'idle' && upToDate))
+      ? PALETTE.positive
+      : activePhase
+        ? PALETTE.foreground
+        : PALETTE.muted;
+
+  return {
+    us,
+    phase,
+    supported,
+    activePhase,
+    hasNewer,
+    upToDate,
+    versionText,
+    phaseText,
+    countsText,
+    countsShort,
+    statusText: statusParts.join(' · '),
+    statusShort: shortParts.join(' · '),
+    statusColor,
+    controls,
+  };
+}
+
+function planNodeUpdateLayout(w, node) {
+  if (!node) return { rows: 0, info: null, singleLine: true, useShortLbl: false };
+  const inner = Math.max(8, w - 4);
+  const info = describeNodeUpdate(node);
+  if (!info.supported) {
+    return { rows: 1, info, singleLine: true, useShortLbl: w < 44 };
+  }
+  const autoOn = node.autoUpdate !== false;
+  const btnW = textWidth(autoOn ? '[вкл]' : '[выкл]');
+  const fullPrefixW = textWidth('автообновление') + 1 + btnW;
+  const shortPrefixW = textWidth('обновл.') + 1 + btnW;
+  const controlsW = info.controls.length
+    ? info.controls.reduce((sum, c, idx) => sum + textWidth(c.text) + (idx ? 1 : 0), 0)
+    : 0;
+  const statusW = info.statusText ? textWidth(' · ' + info.statusText) : 0;
+  const ctrlGap = controlsW > 0 ? 2 : 0;
+
+  if (fullPrefixW + statusW + ctrlGap + controlsW <= inner) {
+    return { rows: 1, info, singleLine: true, useShortLbl: false };
+  }
+  if (shortPrefixW + statusW + ctrlGap + controlsW <= inner) {
+    return { rows: 1, info, singleLine: true, useShortLbl: true };
+  }
+  const useShortLbl = w < 46 || (fullPrefixW + Math.min(statusW, 24) > inner);
+  const needSecondRow = info.controls.length > 0 || (statusW > 0 && shortPrefixW + 6 > inner);
+  return { rows: needSecondRow ? 2 : 1, info, singleLine: false, useShortLbl };
+}
+
+function renderNodeUpdateRow(items, m, node, layout, ix, inner, rightEdge, hintY) {
+  const updLayout = layout.updLayout;
+  if (!updLayout || updLayout.rows <= 0 || !updLayout.info) return;
+  const info = updLayout.info;
+  const updY = hintY - updLayout.rows;
+  if (!info.supported) {
+    const lbl = updLayout.useShortLbl ? 'обновл.' : 'обновление';
+    const note = info.phaseText || '—';
+    items.push(caption('cfg-node-upd-unsup', ix, updY, inner, fitText(`${lbl} · ${note}`, inner, true), PALETTE.muted));
+    return;
+  }
+  const autoOn = node.autoUpdate !== false;
+  const updLbl = updLayout.useShortLbl ? 'обновл.' : 'автообновление';
+  const updLblW = textWidth(updLbl);
+  const btnText = autoOn ? '[вкл]' : '[выкл]';
+  const btnW = textWidth(btnText);
+  items.push(
+    caption('cfg-node-upd-lbl', ix, updY, updLblW, updLbl, PALETTE.muted),
+    action('node-auto-update', ix + updLblW + 1, updY, btnText,
+      () => changeAccess(m, { action: 'auto-update', enabled: !autoOn }), {
+        color: autoOn ? PALETTE.positive : PALETTE.muted,
+        disabled: m.busy,
+        label: `автообновление ноды · ${autoOn ? 'вкл' : 'выкл'}`,
+      })
+  );
+
+  let cursorX = ix + updLblW + 1 + btnW;
+  const controlsW = info.controls.length
+    ? info.controls.reduce((sum, c, idx) => sum + textWidth(c.text) + (idx ? 1 : 0), 0)
+    : 0;
+
+  if (updLayout.singleLine) {
+    const statusMaxW = rightEdge - cursorX - (controlsW ? controlsW + 2 : 0);
+    if (info.statusText && statusMaxW >= 4) {
+      const shown = fitText(` · ${info.statusText}`, statusMaxW, true);
+      const shownW = textWidth(shown);
+      items.push(caption('cfg-node-upd-st', cursorX, updY, shownW, shown, info.statusColor));
+      cursorX += shownW;
+    }
+    if (info.controls.length) {
+      let cx = Math.min(rightEdge - controlsW, cursorX + 2);
+      if (cx < cursorX + 1) cx = cursorX + 1;
+      for (const ctrl of info.controls) {
+        const cw = textWidth(ctrl.text);
+        if (cx + cw > rightEdge) break;
+        items.push(action(ctrl.id, cx, updY, ctrl.text,
+          () => changeAccess(m, ctrl.change), {
+            color: ctrl.color,
+            disabled: m.busy,
+            label: ctrl.label,
+          }));
+        cx += cw + 1;
+      }
+    }
+    return;
+  }
+
+  const row1Avail = rightEdge - cursorX;
+  let countsShownOnRow1 = false;
+  if (info.statusText && row1Avail >= 6) {
+    const fullStr = ` · ${info.statusText}`;
+    const shortStr = ` · ${info.statusShort}`;
+    const picked = textWidth(fullStr) <= row1Avail
+      ? fullStr
+      : (textWidth(shortStr) <= row1Avail ? shortStr : fitText(shortStr, row1Avail, true));
+    countsShownOnRow1 = Boolean(info.countsText && (picked === fullStr || picked === shortStr));
+    items.push(caption('cfg-node-upd-st', cursorX, updY, row1Avail, picked, info.statusColor));
+  }
+  if (updLayout.rows >= 2) {
+    const updY2 = updY + 1;
+    if (info.controls.length) {
+      let cx = ix;
+      for (const ctrl of info.controls) {
+        const cw = textWidth(ctrl.text);
+        if (cx + cw > rightEdge) break;
+        items.push(action(ctrl.id, cx, updY2, ctrl.text,
+          () => changeAccess(m, ctrl.change), {
+            color: ctrl.color,
+            disabled: m.busy,
+            label: ctrl.label,
+          }));
+        cx += cw + 1;
+      }
+      if (!countsShownOnRow1 && info.countsText && cx + 4 < rightEdge) {
+        const restW = rightEdge - cx;
+        const extra = textWidth(`· ${info.countsText}`) <= restW
+          ? `· ${info.countsText}`
+          : fitText(`· ${info.countsShort}`, restW, true);
+        items.push(caption('cfg-node-upd-cnt', cx, updY2, restW, extra, PALETTE.muted));
+      }
+    } else if (info.statusText) {
+      items.push(caption('cfg-node-upd-st2', ix, updY2, inner,
+        fitText(info.statusText, inner, true), info.statusColor));
+    }
+  }
+}
+
 function planNodeSettingsLayout(w, node) {
   const inner = Math.max(8, w - 4);
   const mine = Boolean(node?.mine);
@@ -4154,7 +4456,8 @@ function planNodeSettingsLayout(w, node) {
     { shortDel: true, defLabel: 'умолч.', spacedLimits: false, engGap: 1, shortEng: true, shortInf: true },
   ];
 
-  const hasAutoUpdateRow = Boolean(node && node.id !== 'nd1');
+  const updLayout = planNodeUpdateLayout(w, node);
+  const updRows = updLayout.rows;
   for (const t of tiers) {
     const leftMinW = mine ? (t.shortDel ? shortDelW : fullDelW) : ownerMinW;
     const rightValOffset = textWidth(t.defLabel) + 1;
@@ -4166,7 +4469,8 @@ function planNodeSettingsLayout(w, node) {
       const col2Rel = Math.max(minCol2Rel, Math.min(maxCol2Rel, Math.floor(inner / 2)));
       return {
         twoCols: true,
-        rows: 2 + (hasAutoUpdateRow ? 1 : 0),
+        rows: 2 + updRows,
+        updLayout,
         ...t,
         leftMinW,
         leftAvail: col2Rel - 2,
@@ -4179,7 +4483,8 @@ function planNodeSettingsLayout(w, node) {
   const tight = w < 46;
   return {
     twoCols: false,
-    rows: (mine ? 4 : 3) + (hasAutoUpdateRow ? 1 : 0),
+    rows: (mine ? 4 : 3) + updRows,
+    updLayout,
     shortDel: inner < fullDelW,
     defLabel: tight ? 'умолч.' : (inner < 36 ? 'по умолч.' : 'по умолчанию'),
     spacedLimits: !tight,
@@ -4426,45 +4731,11 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
     }
   }
 
-  if (node.id !== 'nd1') {
-    const updY = hintY - 1;
-    const autoOn = node.autoUpdate !== false;
-    const updLbl = w < 40 ? 'обновл.' : 'автообновление';
-    const updLblW = textWidth(updLbl);
-    const btnText = autoOn ? '[вкл]' : '[выкл]';
-    const btnW = textWidth(btnText);
-    items.push(
-      caption('cfg-node-upd-lbl', ix, updY, updLblW, updLbl, PALETTE.muted),
-      action('node-auto-update', ix + updLblW + 1, updY, btnText,
-        () => changeAccess(m, { action: 'auto-update', enabled: !autoOn }), {
-          color: autoOn ? PALETTE.positive : PALETTE.muted,
-          disabled: m.busy,
-          label: `автообновление ноды · ${autoOn ? 'вкл' : 'выкл'}`,
-        })
-    );
-    const us = node.updateStatus;
-    const infoX = ix + updLblW + 1 + btnW + 1;
-    if (us && infoX < rightEdge - 4) {
-      const phaseMap = {
-        waiting: `ожидание (${us.mode || 'normal'})`,
-        draining: `дрейн (${us.mode || 'fast'})`,
-        switching: 'переключение…',
-        updated: us.version ? `v${us.version}` : 'обновлена',
-        'rolled-back': 'откат',
-      };
-      const tag = phaseMap[us.phase] || (us.version ? `v${us.version}` : '');
-      if (tag) {
-        const noteStr = `· ${tag}`;
-        items.push(caption('cfg-node-upd-st', infoX, updY, rightEdge - infoX,
-          fitText(noteStr, rightEdge - infoX, true),
-          us.phase === 'rolled-back' ? PALETTE.amber : PALETTE.muted));
-      }
-    }
-  }
+  renderNodeUpdateRow(items, m, node, layout, ix, inner, rightEdge, hintY);
 
   const hint = getNodeHint(m, node);
   if (hint) {
-    items.push(caption('cfg-hint', ix, hintY, inner, hint.text, hint.color));
+    items.push(caption('cfg-hint', ix, hintY, inner, fitText(hint.text, inner, true), hint.color));
   }
 }
 
@@ -4722,6 +4993,7 @@ function draw() {
       : buildLoginItems();
   styleActions(items);
   frame.render(items);
+  syncNodeUpdatePoll();
   if (desiredChartScrollKey && desiredChartScrollKey !== lastChartScrollKey) {
     lastChartScrollKey = desiredChartScrollKey;
     frame.scrollToEndX?.('scroll-node-chart');
@@ -4730,6 +5002,14 @@ function draw() {
     lastStatsChartScrollKey = desiredStatsChartScrollKey;
     frame.scrollToEndX?.('scroll-stats-chart');
   }
+}
+
+window.addEventListener('pagehide', stopNodeUpdatePoll);
+window.addEventListener('beforeunload', stopNodeUpdatePoll);
+if (typeof document !== 'undefined') {
+  document.addEventListener?.('visibilitychange', () => {
+    if (!document.hidden && shouldPollNodeUpdate()) void pollNodeUpdateOnce();
+  });
 }
 
 window.addEventListener('keydown', (e) => {

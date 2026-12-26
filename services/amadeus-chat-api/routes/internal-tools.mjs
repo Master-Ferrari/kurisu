@@ -415,7 +415,20 @@ export async function handleInternalToolsRoutes({
     };
   }
 
-  function buildChatStateSummary(sess, { isLegacy = false } = {}) {
+  function inspectTargetNode(targetOwner, rawNodeId) {
+    const targetNodeId = String(rawNodeId || "nd1");
+    if (!nodes?.inspect || !targetOwner) {
+      return { nodeId: targetNodeId, nodeInfo: null, isUpdating: false, nodeUnavailable: false };
+    }
+    const nodeInfo = nodes.inspect(String(targetOwner), targetNodeId);
+    const isUpdating =
+      Boolean(nodes?.updates?.blocked?.(targetNodeId)) &&
+      nodes?.updates?.status?.(targetNodeId)?.phase !== "offline";
+    const nodeUnavailable = !nodeInfo || (!nodeInfo.online && !isUpdating);
+    return { nodeId: targetNodeId, nodeInfo, isUpdating, nodeUnavailable };
+  }
+
+  function buildChatStateSummary(sess, { isLegacy = false, owner = "" } = {}) {
     if (!sess) return null;
     const archived = isLegacy || sess.legacy;
     const defaultModel = archived ? "archived" : (sess.engine === "agy" ? "gemini-4-neon" : sess.engine === "claude" ? "claude/claude-opus-5-6" : "openai/gpt-6.3-astra");
@@ -430,6 +443,7 @@ export async function handleInternalToolsRoutes({
         state: "archived_readonly",
       };
     }
+    const { nodeId, nodeUnavailable } = inspectTargetNode(owner || sess.owner, sess.nodeId);
     const liveRun = chatOrchestrator.getActiveRun(sess.key);
     const state = liveRun
       ? liveRun.pendingQuestion
@@ -439,6 +453,8 @@ export async function handleInternalToolsRoutes({
     return {
       ref: sess.chatRef,
       title: sess.title,
+      nodeId,
+      ...(nodeUnavailable ? { nodeUnavailable: true } : {}),
       activeModel,
       thinkingLevel: sess.thinkingLevel || "medium",
       readOnly: Boolean(sess.readOnly),
@@ -1580,22 +1596,38 @@ export async function handleInternalToolsRoutes({
     }
 
     let created = null;
-    if (["create_chat", "get_chat_info", "list_models", "set_timer", "cancel_wait"].includes(action) && !callerSession) {
+    if (["create_chat", "list_models", "set_timer", "cancel_wait"].includes(action) && !callerSession) {
+      sendJson(res, 403, { ok: false, error: "Вызывающий диалог не найден" });
+      return true;
+    }
+    if (action === "get_chat_info" && !callerSession && !rawRef) {
       sendJson(res, 403, { ok: false, error: "Вызывающий диалог не найден" });
       return true;
     }
     if (action === "get_chat_info") {
-      const project = callerSession.projectId && projectsStore.getForOwner(callerSession.projectId, scope.owner);
-      const summary = buildChatStateSummary(callerSession);
-      sendJson(res, 200, { ok: true, chat: {
-        ref: summary.ref, title: summary.title, model: summary.activeModel,
-        projectId: project?.id || null, projectName: project?.name || null,
-        thinkingLevel: summary.thinkingLevel, state: summary.state, workspaceMode: summary.workspaceMode,
-        readOnly: summary.readOnly, autoApprove: callerSession.autoApprove, pinned: callerSession.pinned,
-        mirrorTelegram: callerSession.tgMirrorEnabled,
-        contextUsed: callerSession.contextUsed, contextLimit: callerSession.contextLimit,
-        waits: chatOrchestrator.chatWaits.list(callerSession.key, scope.owner),
-      } });
+      const targetSess = rawRef ? db.resolveSessionByAgentRef(scope.owner, parseAgentChatRef(rawRef).baseRef) : callerSession;
+      if (!targetSess) {
+        sendJson(res, 200, { ok: false, error: `Диалог "${rawRef}" не найден или принадлежит другому пользователю.` });
+        return true;
+      }
+      const project = targetSess.projectId && projectsStore.getForOwner(targetSess.projectId, scope.owner);
+      const summary = buildChatStateSummary(targetSess, { owner: scope.owner });
+      sendJson(res, 200, {
+        ok: true,
+        nodeId: summary.nodeId,
+        ...(summary.nodeUnavailable ? { nodeUnavailable: true } : {}),
+        chat: {
+          ref: summary.ref, title: summary.title, nodeId: summary.nodeId,
+          ...(summary.nodeUnavailable ? { nodeUnavailable: true } : {}),
+          model: summary.activeModel,
+          projectId: project?.id || null, projectName: project?.name || null,
+          thinkingLevel: summary.thinkingLevel, state: summary.state, workspaceMode: summary.workspaceMode,
+          readOnly: summary.readOnly, autoApprove: targetSess.autoApprove, pinned: targetSess.pinned,
+          mirrorTelegram: targetSess.tgMirrorEnabled,
+          contextUsed: targetSess.contextUsed, contextLimit: targetSess.contextLimit,
+          waits: chatOrchestrator.chatWaits.list(targetSess.key, scope.owner),
+        },
+      });
       return true;
     }
     if (action === "set_timer") {
@@ -1735,6 +1767,18 @@ export async function handleInternalToolsRoutes({
         sendJson(res, 200, {
           ok: false,
           error: "Нельзя отправить сообщение в собственный диалог.",
+        });
+        return true;
+      }
+
+      const targetNodeState = inspectTargetNode(scope.owner, targetSession.nodeId);
+      if (targetNodeState.nodeUnavailable) {
+        sendJson(res, 503, {
+          ok: false,
+          nodeId: targetNodeState.nodeId,
+          nodeUnavailable: true,
+          chat: buildChatStateSummary(targetSession, { owner: scope.owner }),
+          error: "Нода целевого диалога недоступна — диалог открыт только для просмотра (используй read_chat).",
         });
         return true;
       }
@@ -2363,15 +2407,20 @@ export async function handleInternalToolsRoutes({
     }
 
     const v3Messages = db.getAgentMessagesForSession(v3Sess.key);
+    const v3Summary = buildChatStateSummary(v3Sess, { owner: scope.owner });
     const out = evaluateStatefulChatRead({
       owner: scope.owner,
       callerKey,
-      chatSummary: buildChatStateSummary(v3Sess),
+      chatSummary: v3Summary,
       allMessages: v3Messages,
       body,
       targetMessageNum: parsedRef.messageNum,
     });
-    sendJson(res, 200, out);
+    sendJson(res, 200, {
+      ...out,
+      nodeId: v3Summary.nodeId,
+      ...(v3Summary.nodeUnavailable ? { nodeUnavailable: true } : {}),
+    });
     return true;
   }
 
@@ -2467,7 +2516,7 @@ export async function handleInternalToolsRoutes({
     const linked = tid > 0 ? db.findSessionByTgThread(owner, tid) : null;
 
     if (linked && linked.tgMirrorEnabled) {
-      const rawModels = await nodes.models(linked);
+      const rawModels = await nodes.models(linked).catch(() => []);
       const models = userLimits ? userLimits.filterModels(owner, linked.engine, rawModels) : rawModels;
       const defaultModel = preferredModelId(linked.engine, models);
       const current = linked.model || defaultModel;
@@ -2627,6 +2676,19 @@ export async function handleInternalToolsRoutes({
     const effectiveText = replyToBody
       ? `[В ответ на сообщение: ${replyToBody.slice(0, 600)}]\n\n${rawText}`
       : rawText;
+
+    const linkedNodeState = inspectTargetNode(owner, linked.nodeId);
+    if (linkedNodeState.nodeUnavailable) {
+      const errMsg = "нода диалога недоступна (доступен только просмотр)";
+      await replyTg(`⚠️ ${errMsg}`);
+      sendJson(res, 200, {
+        ok: true,
+        claimed: true,
+        engine: linked.engine,
+        error: errMsg,
+      });
+      return true;
+    }
 
     try {
       const started = chatOrchestrator.startTurn({

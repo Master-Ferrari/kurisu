@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const MODE_RANK = { normal: 1, fast: 2, hard: 3 };
 const BLOCKING_PHASES = new Set(["draining", "switching", "offline"]);
+const TERMINAL_PHASES = new Set(["updated", "rolled-back", "failed", "current"]);
 
 function normalizeMode(raw) {
   if (raw === true) return "hard";
@@ -11,15 +12,21 @@ function normalizeMode(raw) {
   return "normal";
 }
 
-export function createNodeUpdates(routes, sleep = delay) {
+export function createNodeUpdates(routes, sleep = delay, opts = {}) {
   const jobs = new Map();
   let pool = null;
   let onChange = null;
   let getHubRelease = null;
+  let getHubNodeVersion = null;
   let getUpdateMode = () => "normal";
   let isNodeAutoUpdateEnabled = () => true;
   let abortNodeRuns = null;
   let pendingQueuedForNode = () => 0;
+  let switchTimeoutMs = Number.isFinite(opts.switchTimeoutMs) && opts.switchTimeoutMs > 0
+    ? opts.switchTimeoutMs
+    : 150_000;
+  let logger = opts.log !== undefined ? opts.log : (msg) => console.log(msg);
+  let lastHubVersion = null;
   let closed = false;
   let syncing = false;
 
@@ -30,10 +37,25 @@ export function createNodeUpdates(routes, sleep = delay) {
     catch { return 0; }
   };
 
-  function setPhase(id, job, phase) {
+  function logPhase(id, job, phase, detail = "") {
+    if (typeof logger !== "function") return;
+    const fromVer = job?.fromVersion ?? routes.get(id)?.link?.version ?? null;
+    const target = job?.target ?? null;
+    const info = detail || (phase === "failed" ? job?.error || "" : "");
+    const suffix = info ? ` (${info})` : "";
+    try {
+      logger(`[node-update] ${id} v${fromVer ?? "?"} -> v${target ?? "?"}: ${phase}${suffix}`);
+    } catch {}
+  }
+
+  function setPhase(id, job, phase, detail = "") {
     if (job.phase === phase) return;
     const wasBlocked = BLOCKING_PHASES.has(job.phase);
     job.phase = phase;
+    if (TERMINAL_PHASES.has(phase)) {
+      job.updatedAt = Date.now();
+    }
+    logPhase(id, job, phase, detail);
     const isNowBlocked = BLOCKING_PHASES.has(phase);
     if (!closed) {
       try { onChange?.(id, phase); } catch {}
@@ -46,15 +68,23 @@ export function createNodeUpdates(routes, sleep = delay) {
   function status(id) {
     const link = routes.get(id)?.link;
     const job = jobs.get(id);
+    const hubVersion = typeof getHubNodeVersion === "function"
+      ? (getHubNodeVersion() ?? lastHubVersion)
+      : lastHubVersion;
+    const rawPhase = job?.phase || (!link ? "offline" : link.version == null ? "unsupported" : "idle");
+    const phase = !link && (rawPhase === "idle" || rawPhase === "current") ? "offline" : rawPhase;
     return {
       id,
       version: link?.version ?? null,
+      fromVersion: job?.fromVersion ?? null,
+      hubVersion,
       active: busy(id),
       queued: queued(id),
       mode: job?.mode || null,
-      phase: job?.phase || (!link ? "offline" : link.version == null ? "unsupported" : "idle"),
+      phase,
       target: job?.target,
       error: job?.error,
+      updatedAt: job?.updatedAt ?? null,
     };
   }
 
@@ -63,7 +93,7 @@ export function createNodeUpdates(routes, sleep = delay) {
     if (!job || !job.running) return status(id);
     if (job.phase === "switching") return status(id);
     job.cancelled = true;
-    setPhase(id, job, "idle");
+    setPhase(id, job, "idle", "cancelled");
     job.running = false;
     jobs.delete(id);
     if (!closed) pool?.dispatch?.();
@@ -74,6 +104,7 @@ export function createNodeUpdates(routes, sleep = delay) {
     const current = () => !closed && !job.cancelled && routes.get(id)?.link === link;
     try {
       const release = typeof getHubRelease === "function" ? await getHubRelease() : null;
+      lastHubVersion = Number.isSafeInteger(release?.version) && release.version > 0 ? release.version : null;
       const target = release?.version;
       const bytes = release?.bytes;
       if (!Number.isSafeInteger(target) || target < 1 || !bytes?.length) {
@@ -81,24 +112,53 @@ export function createNodeUpdates(routes, sleep = delay) {
         return;
       }
       if (target <= link.version) {
+        job.target = target;
         setPhase(id, job, "current");
         return;
       }
       job.target = target;
       const bundleB64 = Buffer.isBuffer(bytes) ? bytes.toString("base64") : Buffer.from(bytes).toString("base64");
+      let preStaged = false;
+      if (link.supportsStage) {
+        try {
+          const staged = await link.call("update", {
+            action: "stage",
+            target,
+            bundle: bundleB64,
+            ...(job.forceStage ? { force: true, forceStage: true } : {}),
+          });
+          if (staged === target) {
+            preStaged = true;
+          } else if (staged === 0) {
+            throw Error("stage rejected");
+          }
+        } catch (err) {
+          if (err?.message === "stage rejected") throw err;
+          // Older node or unsupported stage action: fall back to sending bundle on apply.
+        }
+      }
+
+      const applyPayload = (force) => ({
+        action: "apply",
+        target,
+        ...(preStaged ? {} : { bundle: bundleB64 }),
+        force,
+        ...(job.forceStage ? { forceStage: true } : {}),
+      });
+
       let switched = false;
 
       while (current()) {
         if (!job.manual && !isNodeAutoUpdateEnabled(id)) {
           job.cancelled = true;
-          setPhase(id, job, "idle");
+          setPhase(id, job, "idle", "auto-update disabled");
           return;
         }
         const mode = job.mode;
         if (mode === "hard") {
           setPhase(id, job, "switching");
           try { abortNodeRuns?.(id); } catch {}
-          const result = await link.call("update", { action: "apply", target, bundle: bundleB64, force: true });
+          const result = await link.call("update", applyPayload(true));
           if (result === "switching") {
             switched = true;
             break;
@@ -112,7 +172,7 @@ export function createNodeUpdates(routes, sleep = delay) {
             if (busy(id) > 0) {
               setPhase(id, job, "draining");
             } else {
-              const result = await link.call("update", { action: "apply", target, bundle: bundleB64, force: false });
+              const result = await link.call("update", applyPayload(false));
               if (result === "switching") {
                 switched = true;
                 break;
@@ -129,7 +189,7 @@ export function createNodeUpdates(routes, sleep = delay) {
             if (busy(id) > 0 || queued(id) > 0) {
               setPhase(id, job, "waiting");
             } else {
-              const result = await link.call("update", { action: "apply", target, bundle: bundleB64, force: false });
+              const result = await link.call("update", applyPayload(false));
               if (result === "switching") {
                 switched = true;
                 break;
@@ -142,25 +202,33 @@ export function createNodeUpdates(routes, sleep = delay) {
         await sleep(250);
       }
 
-      if (!switched || closed || job.cancelled) return;
+      if (!switched || closed || job.cancelled) {
+        if (!switched && !closed && !job.cancelled) {
+          setPhase(id, job, "idle");
+        }
+        return;
+      }
       setPhase(id, job, "switching");
-      const deadline = Date.now() + 150_000;
+      const deadline = Date.now() + switchTimeoutMs;
       while (!closed && routes.has(id)) {
         const next = routes.get(id).link;
         if (next && next !== link) {
-          setPhase(id, job, next.version === target ? "updated" : "rolled-back");
+          if (next.version === target) {
+            setPhase(id, job, "updated");
+          } else {
+            setPhase(id, job, "rolled-back", `вернулась v${next.version ?? "?"}`);
+          }
           return;
         }
         if (Date.now() > deadline) {
-          if (next) throw Error("node did not restart");
-          setPhase(id, job, "offline");
+          throw Error(next ? "нода не перезапустилась" : "нода не вернулась после перезапуска");
         }
         await sleep(500);
       }
     } catch (err) {
       if (!job.cancelled) {
         job.error = String(err?.message || err).slice(0, 200);
-        setPhase(id, job, "failed");
+        setPhase(id, job, "failed", job.error);
       }
     } finally {
       job.running = false;
@@ -176,13 +244,25 @@ export function createNodeUpdates(routes, sleep = delay) {
       if (MODE_RANK[mode] > MODE_RANK[job.mode]) {
         job.mode = mode;
       }
-      if (manual) job.manual = true;
+      if (manual) {
+        job.manual = true;
+        job.forceStage = true;
+      }
     } else if (link?.version != null) {
-      const next = { running: true, phase: "checking", mode, manual: Boolean(manual), cancelled: false };
+      const next = {
+        running: true,
+        phase: "checking",
+        mode,
+        manual: Boolean(manual),
+        forceStage: Boolean(manual),
+        fromVersion: link.version,
+        cancelled: false,
+        updatedAt: null,
+      };
       jobs.set(id, next);
       void run(id, link, next);
     } else {
-      throw Object.assign(Error(link ? "node needs a new base image" : "node offline"), { status: 409 });
+      throw Object.assign(Error(link ? "ноде нужен новый базовый образ" : "нода не в сети"), { status: 409 });
     }
     return status(id);
   }
@@ -192,6 +272,7 @@ export function createNodeUpdates(routes, sleep = delay) {
     syncing = true;
     try {
       const release = typeof getHubRelease === "function" ? await getHubRelease() : null;
+      lastHubVersion = Number.isSafeInteger(release?.version) && release.version > 0 ? release.version : null;
       if (!release?.version || !release?.bytes?.length) {
         for (const [id, job] of [...jobs.entries()]) {
           if (job.running && !job.manual && (job.phase === "waiting" || job.phase === "draining")) {
@@ -217,8 +298,16 @@ export function createNodeUpdates(routes, sleep = delay) {
             if (MODE_RANK[mode] > MODE_RANK[existing.mode]) {
               existing.mode = mode;
             }
+          } else if (existing?.target === release.version && existing.phase === "rolled-back") {
+            continue;
           } else {
             request(id, mode, { manual: false });
+          }
+        } else {
+          const existing = jobs.get(id);
+          if (existing && !existing.running && (existing.phase === "failed" || existing.phase === "rolled-back") && (existing.target || 0) <= link.version) {
+            existing.error = undefined;
+            setPhase(id, existing, "updated");
           }
         }
       }
@@ -237,10 +326,15 @@ export function createNodeUpdates(routes, sleep = delay) {
     syncFromHub,
     configure(opts = {}) {
       if (opts.getHubRelease !== undefined) getHubRelease = opts.getHubRelease;
+      if (opts.getHubNodeVersion !== undefined) getHubNodeVersion = opts.getHubNodeVersion;
       if (opts.getUpdateMode !== undefined) getUpdateMode = opts.getUpdateMode;
       if (opts.isNodeAutoUpdateEnabled !== undefined) isNodeAutoUpdateEnabled = opts.isNodeAutoUpdateEnabled;
       if (opts.abortNodeRuns !== undefined) abortNodeRuns = opts.abortNodeRuns;
       if (opts.pendingQueuedForNode !== undefined) pendingQueuedForNode = opts.pendingQueuedForNode;
+      if (opts.switchTimeoutMs !== undefined && Number.isFinite(opts.switchTimeoutMs) && opts.switchTimeoutMs > 0) {
+        switchTimeoutMs = opts.switchTimeoutMs;
+      }
+      if (opts.log !== undefined) logger = opts.log;
     },
     bind(p, onPhaseChange = null) {
       pool = p;

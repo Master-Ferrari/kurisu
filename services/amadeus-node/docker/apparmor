@@ -30,5 +30,8 @@ profile amadeus-node flags=(attach_disconnected,mediate_deleted) {
   signal (receive) peer=runc,
   signal (receive) peer=crun,
   signal (send,receive) peer=amadeus-node,
+  signal (send,receive) peer=amadeus-node//&*,
+  signal (receive) peer=*//&amadeus-node,
   ptrace (trace,tracedby,read,readby) peer=amadeus-node,
+  ptrace (trace,tracedby,read,readby) peer=amadeus-node//&*,
 }

@@ -336,6 +336,21 @@ export function buildUnifiedDevicesList(d, b) {
   return { folder, activeDevices, pairedDevices, devices };
 }
 
+function resolveDefaultDeviceNodeId(nodes, owner, rawNodeId) {
+  const explicit = typeof rawNodeId === "string" ? rawNodeId.trim() : "";
+  if (explicit) return { nodeId: explicit, explicit: true };
+  const nd1 = nodes?.inspect?.(owner, "nd1");
+  if (nd1 && nd1.online && nd1.engines?.length) {
+    return { nodeId: "nd1", explicit: false };
+  }
+  const list = nodes?.list?.(owner) || [];
+  const picked = list.find((n) => n.online) || list[0];
+  if (picked?.id) {
+    return { nodeId: picked.id, explicit: false };
+  }
+  return { nodeId: "nd1", explicit: false };
+}
+
 export async function handleDeviceAndMetaRoutes({
   req,
   res,
@@ -552,9 +567,17 @@ export async function handleDeviceAndMetaRoutes({
   if (req.method === "GET" && pathname === "/app/api/limits") {
     const refresh = urlObj.searchParams.get("refresh") === "1";
     const source = String(urlObj.searchParams.get("source") || "").trim().toLowerCase();
-    const nodeId = urlObj.searchParams.get("nodeId") ?? "nd1";
-    const node = nodes.lookup(owner, nodeId);
+    const { nodeId, explicit: explicitNode } = resolveDefaultDeviceNodeId(
+      nodes,
+      owner,
+      urlObj.searchParams.get("nodeId")
+    );
     const restricted = Boolean(userLimits?.isRestricted(owner));
+    const nonNodeSource =
+      restricted || source === "whisper" || source === "groq" || source === "personal";
+    const node = !explicitNode && nonNodeSource
+      ? (nodes.inspect?.(owner, nodeId) || { id: nodeId, online: false, engines: [] })
+      : nodes.lookup(owner, nodeId);
 
     const fetchCodex = async () => {
       if (!node.engines.includes("codex")) {
@@ -750,7 +773,11 @@ export async function handleDeviceAndMetaRoutes({
 
   // GET /app/api/models
   if (req.method === "GET" && pathname === "/app/api/models") {
-    const nodeId = urlObj.searchParams.get("nodeId") ?? "nd1";
+    const { nodeId } = resolveDefaultDeviceNodeId(
+      nodes,
+      owner,
+      urlObj.searchParams.get("nodeId")
+    );
     const node = nodes.lookup(owner, nodeId);
     const rawCodexModels = node.engines.includes("codex")
       ? await nodes.models({ owner, nodeId, engine: "codex" }) : [];

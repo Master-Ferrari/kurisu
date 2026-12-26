@@ -16,7 +16,7 @@ export function viewTitle(pane) {
 
 const shortName = id => id.split('/').pop().replace(/^agy:/i, '');
 
-export function paneComposer(pane, session, self, legacy, editing, levels) {
+export function paneComposer(pane, session, self, legacy, editing, levels, nodeUnavailable = Boolean(session?.nodeUnavailable)) {
   const view = pane.rightView;
   if (view !== 'chat') {
     return { kind: viewTitles.has(view) ? 'static' : 'plugin', title: viewTitle(pane),
@@ -25,6 +25,9 @@ export function paneComposer(pane, session, self, legacy, editing, levels) {
   if (self || legacy || !session || editing) {
     return { kind: 'static', title: self ? 'самочат' : legacy ? 'архив' : 'чат',
       placeholder: editing || !pane.activeKey ? 'ввод недоступен' : self ? 'написать' : 'ответить Kurisu' };
+  }
+  if (nodeUnavailable) {
+    return { kind: 'static', title: 'нода недоступна', placeholder: 'только просмотр' };
   }
   const model = sessionModelId(session, pane);
   const effort = selectedEffort(levels, pane.thinking);

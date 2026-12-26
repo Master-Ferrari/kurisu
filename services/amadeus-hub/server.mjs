@@ -9,6 +9,8 @@ const ALLOWED_FILES = new Set([
   "/v1/public.pem",
   "/core/install.sh",
   "/core/beta/install.sh",
+  "/node/install.sh",
+  "/node/beta/install.sh",
 ]);
 http.createServer(async (req, res) => {
   const immutable = /^\/v1\/[a-f0-9]{64}$/.test(req.url);
