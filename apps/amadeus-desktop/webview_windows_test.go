@@ -168,3 +168,50 @@ func TestWindowsViewIntegrationConnectionError(t *testing.T) {
 		t.Fatal("no error for closed local port")
 	}
 }
+
+func TestWinViewHostedCleanupAndFinishIdempotent(t *testing.T) {
+	v := &winView{
+		key:      "hosted-test-key",
+		hosted:   true,
+		ready:    make(chan error, 1),
+		done:     make(chan struct{}),
+		cancel:   make(chan struct{}),
+		commands: make(chan viewRequest, 4),
+	}
+	pluginViews.Lock()
+	pluginViews.live[v.key] = v.send
+	pluginViews.Unlock()
+
+	boom := fmt.Errorf("init failed")
+	v.finish(boom)
+	// Repeated finish/cleanup calls must never block or panic.
+	v.finish(fmt.Errorf("second error"))
+	v.cleanupHosted(false)
+	v.cleanupHosted(true)
+
+	select {
+	case err := <-v.ready:
+		if err != boom {
+			t.Fatalf("expected initial error %v, got %v", boom, err)
+		}
+	default:
+		t.Fatalf("expected initial error on ready channel")
+	}
+	select {
+	case <-v.done:
+	default:
+		t.Fatalf("expected done channel to be closed after hosted cleanup")
+	}
+	pluginViews.Lock()
+	_, stillRegistered := pluginViews.live[v.key]
+	pluginViews.Unlock()
+	if stillRegistered {
+		t.Fatalf("expected hosted cleanup to forget view key")
+	}
+	if err := v.send(viewCommand{op: "reload"}); err != errViewClosed {
+		t.Fatalf("expected errViewClosed after hosted cleanup, got %v", err)
+	}
+	if err := v.send(viewCommand{op: "destroy"}); err != nil {
+		t.Fatalf("expected destroy after hosted cleanup to return nil, got %v", err)
+	}
+}

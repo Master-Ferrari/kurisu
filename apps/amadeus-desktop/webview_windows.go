@@ -42,12 +42,15 @@ var (
 		}
 		return nil
 	})
-	viewInstance, _, _ = syscall.NewLazyDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
-	viewPost           = user32DLL.NewProc("PostMessageW")
-	viewDefault        = user32DLL.NewProc("DefWindowProcW")
-	viewClient         = user32DLL.NewProc("GetClientRect")
-	viewShow           = user32DLL.NewProc("ShowWindow")
-	viewEnable         = user32DLL.NewProc("EnableWindow")
+	viewInstance, _, _  = syscall.NewLazyDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
+	ole32DLL            = syscall.NewLazyDLL("ole32.dll")
+	procOleInitialize   = ole32DLL.NewProc("OleInitialize")
+	procOleUninitialize = ole32DLL.NewProc("OleUninitialize")
+	viewPost            = user32DLL.NewProc("PostMessageW")
+	viewDefault         = user32DLL.NewProc("DefWindowProcW")
+	viewClient          = user32DLL.NewProc("GetClientRect")
+	viewShow            = user32DLL.NewProc("ShowWindow")
+	viewEnable          = user32DLL.NewProc("EnableWindow")
 )
 
 type cdpResult struct {
@@ -61,12 +64,19 @@ type viewRequest struct {
 	cdpDone chan cdpResult
 }
 type winView struct {
+	key                string
+	folder             string
+	hosted             bool
+	cleaned            bool
 	closing            bool
 	hwnd, parent       uintptr
+	invoker            winUIInvoker
 	address            string
 	commands           chan viewRequest
 	ready              chan error
+	readyOnce          sync.Once
 	done, cancel       chan struct{}
+	doneOnce           sync.Once
 	controller, core   *viewCOM
 	onFailure          func(int32)
 	onCDPEvent         func(string, string)
@@ -84,6 +94,9 @@ func viewWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		switch msg {
 		case 0x10, 2: // WM_CLOSE, WM_DESTROY
 			v.closing = true
+			if v.hosted {
+				v.cleanupHosted(msg == 2)
+			}
 			return 0
 		case 5: // WM_SIZE
 			if v.parent == 0 {
@@ -123,7 +136,14 @@ func viewWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 }
 
 func (a *App) openPluginView(key, id, mode, address string) (viewDriver, error) {
-	v := &winView{address: address, ready: make(chan error, 1), done: make(chan struct{}), cancel: make(chan struct{}), commands: make(chan viewRequest, 32)}
+	v := &winView{
+		key:      key,
+		address:  address,
+		ready:    make(chan error, 1),
+		done:     make(chan struct{}),
+		cancel:   make(chan struct{}),
+		commands: make(chan viewRequest, 32),
+	}
 	if a.ctx != nil {
 		v.onFailure = func(status int32) {
 			wails.EventsEmit(a.ctx, "amadeus:webview-error", id, status)
@@ -137,14 +157,39 @@ func (a *App) openPluginView(key, id, mode, address string) (viewDriver, error) 
 	main := a.winCtrl.findHWND()
 	a.winCtrl.mu.Unlock()
 	mainHidden := a.winCtrl.isMinimizedHidden()
+	var invoker winUIInvoker
 	if mode == "embedded" {
 		v.parent = main
 		if v.parent == 0 {
 			return nil, errors.New("главное окно не найдено")
 		}
 		v.parentHidden.Store(mainHidden)
+		// Host embedded WS_CHILD WebViews on the Wails main UI thread so the
+		// child HWND and its parent share a single message pump and input queue.
+		// Cross-thread WS_CHILD windows implicitly attach thread input queues
+		// and trigger fatal COM focus errors when modal file pickers close.
+		invoker = a.winCtrl.uiInvoker()
+		if invoker == nil && a.ctx != nil {
+			_, invoker, _ = extractWailsWindowsHost(a.ctx)
+		}
 	}
-	go v.loop(key, id)
+	if invoker != nil {
+		if err := viewRegister(); err != nil {
+			return nil, err
+		}
+		folder, err := os.MkdirTemp("", "Amadeus-WebView-")
+		if err != nil {
+			return nil, err
+		}
+		v.hosted = true
+		v.invoker = invoker
+		v.folder = folder
+		invoker.Invoke(func() {
+			v.startHosted(id)
+		})
+	} else {
+		go v.loop(key, id)
+	}
 	select {
 	case err := <-v.ready:
 		if err != nil {
@@ -155,6 +200,12 @@ func (a *App) openPluginView(key, id, mode, address string) (viewDriver, error) 
 		return nil, errViewClosed
 	case <-time.After(30 * time.Second):
 		close(v.cancel)
+		if v.hosted && v.invoker != nil {
+			v.invoker.Invoke(func() {
+				v.closing = true
+				v.cleanupHosted(false)
+			})
+		}
 		return nil, errors.New("не удалось запустить WebView2 за 30 секунд")
 	}
 }
@@ -176,6 +227,14 @@ func (v *winView) send(cmd viewCommand) error {
 		return errors.New("окно занято")
 	}
 	if r, _, err := viewPost.Call(v.hwnd, viewMessage, 0, 0); r == 0 {
+		select {
+		case <-v.done:
+			if cmd.op == "destroy" {
+				return nil
+			}
+			return errViewClosed
+		default:
+		}
 		return err
 	}
 	select {
@@ -213,18 +272,111 @@ func (v *winView) send(cmd viewCommand) error {
 	}
 }
 
+func removeWebViewTempFolder(folder string) {
+	if folder == "" {
+		return
+	}
+	// Release all COM objects before attempting to delete the temporary
+	// profile. WebView2's browser process can hold files briefly after Close.
+	for i := 0; i < 20; i++ {
+		if os.RemoveAll(folder) == nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func (v *winView) closeDone() {
+	v.doneOnce.Do(func() {
+		close(v.done)
+	})
+}
+
+func (v *winView) releaseCOM() {
+	for _, sub := range v.cdpSubs {
+		if sub.receiver != nil {
+			_ = sub.receiver.call(4, uintptr(sub.token))
+			_ = sub.receiver.call(2)
+		}
+	}
+	v.cdpSubs = nil
+	if v.controller != nil {
+		v.controller.call(24) // Close
+		if v.core != nil {
+			v.core.call(2)
+			v.core = nil
+		}
+		v.controller.call(2)
+		v.controller = nil
+	}
+}
+
+// startHosted initializes an embedded WS_CHILD WebView2 on the parent window's
+// own STA UI thread (Wails main message loop).
+func (v *winView) startHosted(id string) {
+	if v.closing {
+		v.cleanupHosted(false)
+		return
+	}
+	select {
+	case <-v.cancel:
+		v.cleanupHosted(false)
+		return
+	default:
+	}
+	style, x, y, w, h := uintptr(0x46000000), uintptr(0), uintptr(0), uintptr(1), uintptr(1)
+	title := syscall.StringToUTF16Ptr("Amadeus · " + id)
+	hwnd, _, err := user32DLL.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(viewClassName)), uintptr(unsafe.Pointer(title)), style, x, y, w, h, v.parent, 0, viewInstance, 0)
+	if hwnd == 0 {
+		v.finish(err)
+		return
+	}
+	v.hwnd = hwnd
+	viewHosts.Store(hwnd, v)
+	if err := webviewloader.CreateCoreWebView2EnvironmentWithOptions(v, webviewloader.WithUserDataFolder(v.folder)); err != nil {
+		v.finish(err)
+	}
+}
+
+func (v *winView) cleanupHosted(fromDestroy bool) {
+	if v.cleaned {
+		return
+	}
+	v.cleaned = true
+	v.closing = true
+	if v.key != "" {
+		forgetView(v.key)
+	}
+	if v.hwnd != 0 {
+		viewHosts.Delete(v.hwnd)
+	}
+	v.releaseCOM()
+	if v.hwnd != 0 && !fromDestroy {
+		user32DLL.NewProc("DestroyWindow").Call(v.hwnd)
+	}
+	v.closeDone()
+	if v.folder != "" {
+		folder := v.folder
+		v.folder = ""
+		go removeWebViewTempFolder(folder)
+	}
+}
+
 // WebView2 controllers and callbacks stay on the same STA and message pump.
 func (v *winView) loop(key, id string) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	defer close(v.done)
+	defer v.closeDone()
 	defer forgetView(key)
-	fail := func(err error) { v.ready <- err }
-	if err := windows.CoInitializeEx(0, 2); err != nil {
+	fail := func(err error) { v.finish(err) }
+	if hr, _, _ := procOleInitialize.Call(0); int32(hr) >= 0 {
+		defer procOleUninitialize.Call()
+	} else if err := windows.CoInitializeEx(0, 2); err != nil {
 		fail(err)
 		return
+	} else {
+		defer windows.CoUninitialize()
 	}
-	defer windows.CoUninitialize()
 	if err := viewRegister(); err != nil {
 		fail(err)
 		return
@@ -234,16 +386,7 @@ func (v *winView) loop(key, id string) {
 		fail(err)
 		return
 	}
-	// Release all COM objects before attempting to delete the temporary
-	// profile. WebView2's browser process can hold files briefly after Close.
-	defer func() {
-		for i := 0; i < 20; i++ {
-			if os.RemoveAll(folder) == nil {
-				return
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-	}()
+	defer removeWebViewTempFolder(folder)
 	style, x, y, w, h := uintptr(0x02cf0000), uintptr(0x80000000), uintptr(0), uintptr(1024), uintptr(720)
 	if v.parent != 0 {
 		style, x, w, h = 0x46000000, 0, 1, 1
@@ -266,20 +409,7 @@ func (v *winView) loop(key, id string) {
 	defer func() {
 		forgetView(key)
 		viewHosts.Delete(hwnd)
-		for _, sub := range v.cdpSubs {
-			if sub.receiver != nil {
-				_ = sub.receiver.call(4, uintptr(sub.token))
-				_ = sub.receiver.call(2)
-			}
-		}
-		v.cdpSubs = nil
-		if v.controller != nil {
-			v.controller.call(24) // Close
-			if v.core != nil {
-				v.core.call(2)
-			}
-			v.controller.call(2)
-		}
+		v.releaseCOM()
 		user32DLL.NewProc("DestroyWindow").Call(hwnd)
 		runtime.KeepAlive(v)
 	}()
@@ -313,6 +443,9 @@ func (v *winView) resize() error {
 func (v *winView) run(cmd viewCommand, cdpDone chan cdpResult) error {
 	if cmd.op == "destroy" {
 		v.closing = true
+		if v.hosted {
+			v.cleanupHosted(false)
+		}
 		return nil
 	}
 	if v.core == nil {
@@ -529,6 +662,9 @@ func init() {
 }
 
 func (v *winView) EnvironmentCompleted(code webviewloader.HRESULT, env *webviewloader.ICoreWebView2Environment) webviewloader.HRESULT {
+	if v.closing {
+		return 0
+	}
 	if code < 0 || env == nil {
 		v.finish(errors.New("не удалось создать среду WebView2"))
 		return 0
@@ -546,10 +682,21 @@ func (v *winView) finish(err error) {
 	if err != nil {
 		v.closing = true
 	}
-	v.ready <- err
+	v.readyOnce.Do(func() {
+		v.ready <- err
+	})
+	if err != nil && v.hosted {
+		v.cleanupHosted(false)
+	}
 }
 
 func (v *winView) created(code uintptr, c *viewCOM) {
+	if v.closing {
+		if c != nil {
+			_ = c.call(24) // Close
+		}
+		return
+	}
 	if int32(code) < 0 || c == nil {
 		v.finish(errors.New("не удалось создать WebView2"))
 		return

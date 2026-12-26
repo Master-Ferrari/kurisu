@@ -408,3 +408,102 @@ func TestResizeAndMaximizeDoNotDeadlockWithSubclassMessages(t *testing.T) {
 		t.Fatalf("expected windowHidden=false after maximize from minimized")
 	}
 }
+
+func TestDeferredSetFocusSafetyAndCoalescing(t *testing.T) {
+	token := 1
+	ch := &fakeChromiumController{controller: &token}
+	const mainHWND uintptr = 0x1001
+	const childHWND uintptr = 0x2002
+
+	var posted []uintptr
+	focusedHWND := mainHWND
+	iconic := false
+	visible := true
+	focusCalls := 0
+	var focusErr error
+
+	ctrl := &winWindowCtrl{
+		hwnd:     mainHWND,
+		chromium: ch,
+		ops: &win32WindowOps{
+			isIconic:        func(uintptr) bool { return iconic },
+			isWindowVisible: func(uintptr) bool { return visible },
+			postMessage: func(hwnd, msg, _, _ uintptr) bool {
+				if hwnd == mainHWND {
+					posted = append(posted, msg)
+				}
+				return true
+			},
+			getFocus: func() uintptr { return focusedHWND },
+		},
+		focusWebView: func(webviewVisibilityController) error {
+			focusCalls++
+			return focusErr
+		},
+	}
+
+	// Multiple WM_SETFOCUS bursts coalesce into a single deferred focus post.
+	if !ctrl.handleSetFocus(mainHWND) {
+		t.Fatalf("expected handleSetFocus to intercept WM_SETFOCUS when chromium is attached")
+	}
+	if !ctrl.handleSetFocus(mainHWND) {
+		t.Fatalf("expected second handleSetFocus to intercept WM_SETFOCUS")
+	}
+	if len(posted) != 1 || posted[0] != wmDeferredFocus {
+		t.Fatalf("expected single wmDeferredFocus post, got %v", posted)
+	}
+	if focusCalls != 0 {
+		t.Fatalf("expected MoveFocus not to run synchronously inside WM_SETFOCUS")
+	}
+
+	// When focus has already moved to an embedded plugin WebView2 child HWND
+	// (e.g. after a file picker closes), do not steal focus back to host WebView2.
+	focusedHWND = childHWND
+	ctrl.runDeferredFocus(mainHWND)
+	if focusCalls != 0 {
+		t.Fatalf("expected deferred focus to skip when child HWND owns focus, got %d calls", focusCalls)
+	}
+
+	// When focus rests on mainHWND, deferred focus transfers to WebView2 and
+	// swallows transient COM errors instead of crashing.
+	focusedHWND = mainHWND
+	focusErr = errors.New("RPC_E_CANTCALLOUT_ININPUTSYNCCALL")
+	if !ctrl.handleSetFocus(mainHWND) {
+		t.Fatalf("expected handleSetFocus to re-arm after runDeferredFocus")
+	}
+	if len(posted) != 2 {
+		t.Fatalf("expected second wmDeferredFocus post after reset, got %d", len(posted))
+	}
+	ctrl.runDeferredFocus(mainHWND)
+	if focusCalls != 1 {
+		t.Fatalf("expected deferred focus to invoke MoveFocus once, got %d", focusCalls)
+	}
+
+	// Hidden/minimized or shutting down must skip MoveFocus.
+	iconic = true
+	ctrl.runDeferredFocus(mainHWND)
+	if focusCalls != 1 {
+		t.Fatalf("expected iconic window to skip MoveFocus, got %d", focusCalls)
+	}
+	iconic = false
+	ctrl.cleanup()
+	if ctrl.handleSetFocus(mainHWND) {
+		t.Fatalf("expected handleSetFocus to stop intercepting after cleanup()")
+	}
+	ctrl.runDeferredFocus(mainHWND)
+	if focusCalls != 1 {
+		t.Fatalf("expected cleanup() to prevent further MoveFocus calls, got %d", focusCalls)
+	}
+}
+
+func TestWindowCtrlUIInvokerLifecycle(t *testing.T) {
+	mw := &fakeMainWindow{hwnd: 0x4242}
+	ctrl := &winWindowCtrl{invoker: mw}
+	if ctrl.uiInvoker() != mw {
+		t.Fatalf("expected uiInvoker to return attached invoker")
+	}
+	ctrl.cleanup()
+	if ctrl.uiInvoker() != nil {
+		t.Fatalf("expected uiInvoker to be nil after cleanup()")
+	}
+}

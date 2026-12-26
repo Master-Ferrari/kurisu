@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"unsafe"
+
+	"github.com/wailsapp/go-webview2/pkg/edge"
 )
 
 type winRect struct {
@@ -38,9 +40,11 @@ const (
 	swRestore               = 9
 	wmSize                  = 0x0005
 	wmActivate              = 0x0006
+	wmSetFocus              = 0x0007
 	wmShowWindow            = 0x0018
 	wmNcDestroy             = 0x0082
 	wmSysCommand            = 0x0112
+	wmDeferredFocus         = 0x8000 + 73
 	scRestore               = 0xF120
 	sizeRestored            = 0
 	sizeMinimized           = 1
@@ -60,6 +64,8 @@ var (
 	procGetClientRect        = user32DLL.NewProc("GetClientRect")
 	procSetWindowPos         = user32DLL.NewProc("SetWindowPos")
 	procPostMessageW         = user32DLL.NewProc("PostMessageW")
+	procDefWindowProcW       = user32DLL.NewProc("DefWindowProcW")
+	procGetFocus             = user32DLL.NewProc("GetFocus")
 	procGetCursorPos         = user32DLL.NewProc("GetCursorPos")
 	procMonitorFromWindow    = user32DLL.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW      = user32DLL.NewProc("GetMonitorInfoW")
@@ -94,6 +100,8 @@ type win32WindowOps struct {
 	getClientRect   func(hwnd uintptr) winRect
 	setWindowPos    func(hwnd uintptr, r winRect, flags uintptr)
 	postSize        func(hwnd uintptr, sizeType uintptr, w, h int32)
+	postMessage     func(hwnd, msg, wParam, lParam uintptr) bool
+	getFocus        func() uintptr
 	monitorWorkArea func(hwnd uintptr) (winRect, bool)
 	dpiScale        func(hwnd uintptr) float64
 }
@@ -147,6 +155,14 @@ var defaultWin32WindowOps = win32WindowOps{
 	postSize: func(hwnd uintptr, sizeType uintptr, w, h int32) {
 		procPostMessageW.Call(hwnd, wmSize, sizeType, makeSizeLParam(w, h))
 	},
+	postMessage: func(hwnd, msg, wParam, lParam uintptr) bool {
+		r, _, _ := procPostMessageW.Call(hwnd, msg, wParam, lParam)
+		return r != 0
+	},
+	getFocus: func() uintptr {
+		h, _, _ := procGetFocus.Call()
+		return h
+	},
 	monitorWorkArea: func(hwnd uintptr) (winRect, bool) {
 		mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
 		if mon == 0 {
@@ -188,10 +204,13 @@ type winWindowCtrl struct {
 	// across synchronous Win32 calls (SetWindowPos, ShowWindow, SendMessageW).
 	visMu              sync.Mutex
 	chromium           webviewVisibilityController
+	invoker            winUIInvoker
 	subclassInstalled  bool
 	visShuttingDown    bool
 	windowHidden       atomic.Bool
+	focusPending       atomic.Bool
 	onVisibilityChange func(hwnd uintptr, hidden bool)
+	focusWebView       func(webviewVisibilityController) error
 }
 
 func (w *winWindowCtrl) winOps() win32WindowOps {
@@ -213,6 +232,52 @@ func (w *winWindowCtrl) isWindowVisible(hwnd uintptr) bool {
 		return w.ops.isWindowVisible(hwnd)
 	}
 	return defaultWin32WindowOps.isWindowVisible(hwnd)
+}
+
+func (w *winWindowCtrl) postWindowMessage(hwnd, msg, wParam, lParam uintptr) bool {
+	if w.ops != nil && w.ops.postMessage != nil {
+		return w.ops.postMessage(hwnd, msg, wParam, lParam)
+	}
+	return defaultWin32WindowOps.postMessage(hwnd, msg, wParam, lParam)
+}
+
+func (w *winWindowCtrl) getFocus() uintptr {
+	if w.ops != nil && w.ops.getFocus != nil {
+		return w.ops.getFocus()
+	}
+	return defaultWin32WindowOps.getFocus()
+}
+
+func (w *winWindowCtrl) uiInvoker() winUIInvoker {
+	w.visMu.Lock()
+	defer w.visMu.Unlock()
+	if w.visShuttingDown {
+		return nil
+	}
+	return w.invoker
+}
+
+type chromiumControllerGetter interface {
+	GetController() *edge.ICoreWebView2Controller
+}
+
+// moveChromiumFocusSafely calls MoveFocus directly on ICoreWebView2Controller
+// instead of go-webview2's Chromium.Focus(), which terminates the entire
+// process with os.Exit(1) on any transient COM error (such as
+// RPC_E_CANTCALLOUT_ININPUTSYNCCALL when a modal file picker closes).
+func moveChromiumFocusSafely(ctrl webviewVisibilityController) error {
+	if !isChromiumControllerReady(ctrl) {
+		return nil
+	}
+	getter, ok := ctrl.(chromiumControllerGetter)
+	if !ok {
+		return nil
+	}
+	inner := getter.GetController()
+	if inner == nil {
+		return nil
+	}
+	return inner.MoveFocus(edge.COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
 }
 
 func readUnexportedField(v reflect.Value, name string) (any, bool) {
@@ -296,6 +361,25 @@ func isChromiumControllerReady(ctrl webviewVisibilityController) bool {
 }
 
 func mainWindowSubclassProc(hwnd, msg, wParam, lParam, uIdSubclass, _ uintptr) uintptr {
+	// Intercept WM_SETFOCUS before Wails' winc generalWndProc can run
+	// Chromium.Focus() synchronously inside an input-synchronous SendMessage
+	// (e.g. when a WebView2 modal file picker closes and returns focus to the
+	// main window). Calling MoveFocus synchronously during an input-sync call
+	// fails with RPC_E_CANTCALLOUT_ININPUTSYNCCALL and go-webview2 calls os.Exit(1).
+	if msg == wmSetFocus {
+		if val, ok := mainWindowSubclasses.Load(hwnd); ok {
+			if val.(*winWindowCtrl).handleSetFocus(hwnd) {
+				ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+				return ret
+			}
+		}
+	}
+	if msg == wmDeferredFocus {
+		if val, ok := mainWindowSubclasses.Load(hwnd); ok {
+			val.(*winWindowCtrl).runDeferredFocus(hwnd)
+		}
+		return 0
+	}
 	ret, _, _ := procDefSubclassProc.Call(hwnd, msg, wParam, lParam)
 	val, ok := mainWindowSubclasses.Load(hwnd)
 	if msg == wmNcDestroy {
@@ -306,6 +390,7 @@ func mainWindowSubclassProc(hwnd, msg, wParam, lParam, uIdSubclass, _ uintptr) u
 			ctrl.visMu.Lock()
 			ctrl.visShuttingDown = true
 			ctrl.subclassInstalled = false
+			ctrl.invoker = nil
 			ctrl.visMu.Unlock()
 		}
 		return ret
@@ -314,6 +399,53 @@ func mainWindowSubclassProc(hwnd, msg, wParam, lParam, uIdSubclass, _ uintptr) u
 		val.(*winWindowCtrl).handleWindowMessage(hwnd, msg, wParam, lParam)
 	}
 	return ret
+}
+
+func (w *winWindowCtrl) handleSetFocus(hwnd uintptr) bool {
+	w.visMu.Lock()
+	active := !w.visShuttingDown && w.chromium != nil
+	w.visMu.Unlock()
+	if !active {
+		return false
+	}
+	if w.focusPending.CompareAndSwap(false, true) {
+		if !w.postWindowMessage(hwnd, wmDeferredFocus, 0, 0) {
+			w.focusPending.Store(false)
+		}
+	}
+	return true
+}
+
+func (w *winWindowCtrl) runDeferredFocus(hwnd uintptr) {
+	w.focusPending.Store(false)
+	if hwnd == 0 || w.windowHidden.Load() {
+		return
+	}
+	w.visMu.Lock()
+	if w.visShuttingDown || w.chromium == nil {
+		w.visMu.Unlock()
+		return
+	}
+	chromium := w.chromium
+	focusFn := w.focusWebView
+	w.visMu.Unlock()
+
+	if w.isIconic(hwnd) || !w.isWindowVisible(hwnd) {
+		return
+	}
+	// Only transfer focus into the main WebView2 if focus still rests on the
+	// top-level frame itself; never steal focus back from an embedded plugin
+	// WebView2 or a modal dialog.
+	if w.getFocus() != hwnd {
+		return
+	}
+	if !isChromiumControllerReady(chromium) {
+		return
+	}
+	if focusFn == nil {
+		focusFn = moveChromiumFocusSafely
+	}
+	_ = focusFn(chromium)
 }
 
 func (w *winWindowCtrl) attachVisibilityHook(ctx context.Context) {
@@ -338,6 +470,7 @@ func (w *winWindowCtrl) attachVisibilityHook(ctx context.Context) {
 		return
 	}
 	w.chromium = chromium
+	w.invoker = invoker
 	if w.onVisibilityChange == nil {
 		w.onVisibilityChange = setEmbeddedViewsHostHidden
 	}
@@ -650,6 +783,7 @@ func (w *winWindowCtrl) scaleWindow(fromScale, toScale float64) {
 func (w *winWindowCtrl) cleanup() {
 	w.visMu.Lock()
 	w.visShuttingDown = true
+	w.invoker = nil
 	w.visMu.Unlock()
 
 	w.mu.Lock()
