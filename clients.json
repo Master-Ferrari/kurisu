@@ -14,25 +14,25 @@
     }
   },
   "desktop": {
-    "version": "3.13.8",
-    "commit": "a55ccef7b1acf985d5c9f18e0c6fbf7ae1747997",
-    "build": 67,
-    "tag": "amadeus-desktop-67",
+    "version": "3.13.9",
+    "commit": "9b2a904d7ef80e0358b3027f72b1765c9673998c",
+    "build": 68,
+    "tag": "amadeus-desktop-68",
     "files": {
       "KurisuConnect.exe": {
-        "sha256": "9d18f0c12043480298bf1cf069bf2c240bb1c038a873b65452b09ae9dd6c03a5",
-        "size": 14028288,
-        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-desktop-67/KurisuConnect.exe"
+        "sha256": "a9143bd4d5990476bcd6169cd3aea5c932ffd376d42e9f781312fcd56e4f0cdc",
+        "size": 14041088,
+        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-desktop-68/KurisuConnect.exe"
       },
       "Amadeus-macOS-arm64.dmg": {
-        "sha256": "89f128a202717d94d01b39e4d3acf1df2292129a813fba51d1dc50dd3f28bbfa",
-        "size": 4991569,
-        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-desktop-67/Amadeus-macOS-arm64.dmg"
+        "sha256": "f58c0e21c93cd83ffae72d2513d0634d5bc185c10ff6751ec93c639afa50a314",
+        "size": 4991572,
+        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-desktop-68/Amadeus-macOS-arm64.dmg"
       },
       "Amadeus-macOS-x86_64.dmg": {
-        "sha256": "f70a6616df1c878a9ab25388fb2be3ed8b29bcae7fb03b80715b206ad9d94303",
-        "size": 5529135,
-        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-desktop-67/Amadeus-macOS-x86_64.dmg"
+        "sha256": "bf65a5f6a0efb9b2db4d69dda423ed8ba34b98e10d0e54c141445f2972d30969",
+        "size": 5529126,
+        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-desktop-68/Amadeus-macOS-x86_64.dmg"
       }
     }
   }
