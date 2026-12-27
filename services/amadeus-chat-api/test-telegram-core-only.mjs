@@ -82,7 +82,7 @@ test("AMADEUS_CORE_ONLY + Telegram poller: DM, /model, /think, /limits, /new, in
       ...serverCert,
       host: "127.0.0.1",
       port: 0,
-      nodes: [{ id: "nd1", engines: ["codex", "agy"], fingerprint: nd1Fp, trustedNative: true }],
+      nodes: [{ id: "nd1", engines: ["codex", "agy"], owners: [baseOwner, regular, noCodex], fingerprint: nd1Fp }],
     },
   });
   app.server.listen(0, "127.0.0.1");
@@ -139,8 +139,6 @@ test("AMADEUS_CORE_ONLY + Telegram poller: DM, /model, /think, /limits, /new, in
   const link = await serveNode(socket, {
     id: "nd1",
     shared: true,
-    trustedNative: true,
-    sharedStorage: true,
     titles: new Map(),
     userBase: sharedUserBase,
     engines: { codex: makeEngine("codex"), agy: makeEngine("agy") },

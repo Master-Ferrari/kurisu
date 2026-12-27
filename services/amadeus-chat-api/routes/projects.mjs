@@ -1,6 +1,5 @@
 import { isLegacySessionKey } from "../legacy-reader.mjs";
 import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec, normalizeWsRelPath } from "../sandbox.mjs";
-import { resolveVmPath } from "../vm-browser.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
 export async function handleProjectRoutes({
@@ -15,16 +14,12 @@ export async function handleProjectRoutes({
   chatOrchestrator,
   projectsStore,
   workspaces = null,
-  adminService = null,
-  vmOpts,
   eventBus,
 }) {
-  const isAdmin = Boolean(adminService?.isAdmin?.(owner));
-  const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
   const sanitizeProject = (p) =>
-    p && p.defaults ? { ...p, defaults: { ...p.defaults, workspace: filterAllowedWorkspace(p.defaults.workspace, { isAdmin, allowVm }) } } : p;
+    p && p.defaults ? { ...p, defaults: { ...p.defaults, workspace: filterAllowedWorkspace(p.defaults.workspace) } } : p;
   const sanitizeDefaults = (d) =>
-    d && typeof d === "object" ? { ...d, workspace: filterAllowedWorkspace(d.workspace, { isAdmin, allowVm }) } : d;
+    d && typeof d === "object" ? { ...d, workspace: filterAllowedWorkspace(d.workspace) } : d;
   // GET /app/api/search/dialogs?q=...
   if (req.method === "GET" && pathname === "/app/api/search/dialogs") {
     const q = String(urlObj?.searchParams?.get("q") || "").trim();
@@ -81,7 +76,7 @@ export async function handleProjectRoutes({
   // POST /app/api/projects/ungrouped-defaults
   if (req.method === "POST" && pathname === "/app/api/projects/ungrouped-defaults") {
     const body = await readJsonBody(req);
-    const defaults = await normalizeIncomingDefaults(body.defaults || body, owner, vmOpts, isAdmin, allowVm, workspaces);
+    const defaults = await normalizeIncomingDefaults(body.defaults || body, owner, workspaces);
     const saved = projectsStore.setUngroupedDefaults(owner, defaults);
     eventBus.broadcast(owner, "sessions", { action: "projects_changed" });
     sendJson(res, 200, { ok: true, ungroupedDefaults: saved });
@@ -91,7 +86,7 @@ export async function handleProjectRoutes({
   // POST /app/api/projects
   if (req.method === "POST" && pathname === "/app/api/projects") {
     const body = await readJsonBody(req);
-    const defaults = await normalizeIncomingDefaults(body.defaults, owner, vmOpts, isAdmin, allowVm, workspaces);
+    const defaults = await normalizeIncomingDefaults(body.defaults, owner, workspaces);
     const project = projectsStore.create(owner, {
       name: body.name || "",
       defaults,
@@ -111,7 +106,7 @@ export async function handleProjectRoutes({
     const id = String(body.id || "").trim();
     const defaults =
       body.defaults !== undefined
-        ? await normalizeIncomingDefaults(body.defaults, owner, vmOpts, isAdmin, allowVm, workspaces)
+        ? await normalizeIncomingDefaults(body.defaults, owner, workspaces)
         : undefined;
     const project = projectsStore.patch(id, owner, {
       introWords: body.introWords,
@@ -210,7 +205,7 @@ export async function handleProjectRoutes({
   return false;
 }
 
-async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false, allowVm = false, workspaces = null) {
+async function normalizeIncomingDefaults(raw, owner, workspaces = null) {
   if (!raw || typeof raw !== "object") return {};
   const out = {};
   if (typeof raw.nodeId === "string") out.nodeId = raw.nodeId.trim().slice(0, 60);
@@ -233,37 +228,14 @@ async function normalizeIncomingDefaults(raw, owner, vmOpts, isAdmin = false, al
       const resolvedItems = [];
       for (const item of raw.workspace.items) {
         if (!item || typeof item !== "object" || item.mode === "multi" || item.mode === "none") continue;
-        const sub = await normalizeIncomingDefaults({ workspace: item }, owner, vmOpts, isAdmin, allowVm, workspaces);
+        const sub = await normalizeIncomingDefaults({ workspace: item }, owner, workspaces);
         if (sub.workspace && sub.workspace.mode !== "none") resolvedItems.push(sub.workspace);
       }
       out.workspace = normalizeWorkspaceSpec({ mode: "multi", items: resolvedItems });
       return out;
     }
-    if (raw.workspace.mode === "host") {
-      if (!isAdmin) {
-        throw Object.assign(new Error("среда vm Amadeus доступна только администраторам"), { status: 403 });
-      }
-      out.workspace = { mode: "host", name: "vm Amadeus" };
-    } else if (raw.workspace.mode === "vm") {
-      if (!allowVm) {
-        throw Object.assign(new Error("среда сервер Amadeus доступна только пользователям с правом exec вм"), { status: 403 });
-      }
-      const resolved = await resolveVmPath(
-        owner,
-        String(raw.workspace.rootId || "personal"),
-        String(raw.workspace.relPath || "."),
-        vmOpts
-      );
-      out.workspace = {
-        mode: "vm",
-        rootId: resolved.root.id,
-        relPath: resolved.relPath,
-        absPath: resolved.absPath,
-        name:
-          resolved.relPath === "."
-            ? resolved.root.label
-            : resolved.relPath.split("/").pop(),
-      };
+    if (raw.workspace.mode === "host" || raw.workspace.mode === "vm") {
+      out.workspace = { mode: "none" };
     } else if (raw.workspace.mode === "pc") {
       out.workspace = {
         mode: "pc",

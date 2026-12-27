@@ -23,7 +23,7 @@ export function createEnrollment({ db, routes, attach, adminService, access }) {
   const allowed = owner => adminService.getAllowList().includes(owner);
   function register(row) {
     const id = "nd" + row.num;
-    if (row.num === 1 || routes.has(id)) throw new Error("duplicate node " + id);
+    if (!Number.isInteger(row.num) || row.num < 1 || routes.has(id)) throw new Error("duplicate node " + id);
     const route = { id, holder: row.owner, engines: row.engines?.split(",") || ["agy", "codex", "claude"],
       onHello(engines) {
         db.prepare("UPDATE node_enrollments SET engines=? WHERE num=?").run(engines.join(","), row.num);
@@ -33,7 +33,7 @@ export function createEnrollment({ db, routes, attach, adminService, access }) {
     return route;
   }
   for (const row of db.prepare("SELECT * FROM node_enrollments WHERE revoked IS NULL").all()) {
-    if (row.num === 1 || routes.has("nd" + row.num)) throw new Error("reserved node id nd" + row.num);
+    if (!Number.isInteger(row.num) || row.num < 1 || routes.has("nd" + row.num)) throw new Error("reserved node id nd" + row.num);
     if (row.credential) register(row);
   }
 
@@ -157,7 +157,7 @@ export function createEnrollment({ db, routes, attach, adminService, access }) {
         targetOrigin = pubUrl.origin;
       }
       const token = "node_" + random();
-      let num = db.prepare("SELECT coalesce(max(num),1)+1 AS next FROM node_enrollments").get().next;
+      let num = db.prepare("SELECT coalesce(max(num),0)+1 AS next FROM node_enrollments").get().next;
       while (routes.has("nd" + num)) num++;
       if (num > 999999) fail(409, "исчерпаны номера нод");
       db.prepare("INSERT INTO node_enrollments (num,owner,invite,expires) VALUES (?,?,?,?)")

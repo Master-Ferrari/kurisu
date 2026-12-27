@@ -1,37 +1,7 @@
-import fs from "node:fs";
 import http from "node:http";
-import path from "node:path";
-import { coreFiles } from "./core-files.mjs";
 import { randomUUID } from "node:crypto";
 import { callbacks } from "./node-wire.mjs";
 import { packFiles, unpackFiles } from "./node-files.mjs";
-
-function safeRelWithin(rootDir, targetPath) {
-  if (!rootDir || !targetPath || !path.isAbsolute(targetPath)) return null;
-  try {
-    const rootReal = fs.realpathSync(rootDir);
-    const targetReal = fs.realpathSync(targetPath);
-    const rel = path.relative(rootReal, targetReal);
-    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
-      return rel.split(path.sep).join("/");
-    }
-  } catch {}
-  return null;
-}
-
-function resolveSharedRel(rootDir, relPath) {
-  if (!rootDir || typeof relPath !== "string" || !relPath || relPath.includes("\0")) return null;
-  const clean = relPath.replace(/\\/g, "/");
-  if (path.isAbsolute(clean) || clean === "." || clean === "..") return null;
-  try {
-    const rootReal = fs.realpathSync(rootDir);
-    const candidate = path.resolve(rootReal, clean);
-    const real = fs.realpathSync(candidate);
-    const rel = path.relative(rootReal, real);
-    if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) return real;
-  } catch {}
-  return null;
-}
 
 const MAX_MCP_STREAMS = 128;
 const MAX_MCP_CHUNK_BYTES = 512 * 1024;
@@ -42,17 +12,6 @@ const MAX_MCP_DATA_CHARS = 8 * 1024 * 1024;
 export async function forwardTool(grants, { handle, body }) {
   const grant = grants.get(handle);
   if (!grant || grant.upgrade || typeof body !== "string") throw new Error("нет доступа к инструменту");
-  if (grant.folder) {
-    const request = JSON.parse(body);
-    if (request.action === "core_files") {
-      try {
-        const data = await coreFiles(grant.folder, request);
-        return { status: 200, body: JSON.stringify({ ok: true, ...data }) };
-      } catch (err) {
-        return { status: 200, body: JSON.stringify({ ok: false, error: err.code || err.message }) };
-      }
-    }
-  }
   const response = await fetch(grant.url, {
     method: "POST", redirect: "error", signal: grant.signal,
     headers: { authorization: "Bearer " + grant.token, "content-type": "application/json" },
@@ -185,7 +144,7 @@ export function forwardMcpClose(streams, { streamId } = {}) {
   return { ok: true };
 }
 
-function exposeMcp(link, spec, active, signal, folder) {
+function exposeMcp(link, spec, active, signal) {
   if (!spec) return null;
   const env = { ...spec.envMap };
   const token = Object.keys(env).find(k => k.endsWith("_TOKEN"));
@@ -194,9 +153,8 @@ function exposeMcp(link, spec, active, signal, folder) {
   const parsedUrl = new URL(env[url]);
   if (parsedUrl.hostname !== "127.0.0.1") throw new Error("некорректный мсп");
   const handle = randomUUID();
-  if (folder) env.AMADEUS_CORE_FILES = "1";
   const upgrade = parsedUrl.pathname === "/internal/pc-mcp";
-  link.grants.set(handle, { folder, token: env[token], url: env[url], signal, upgrade });
+  link.grants.set(handle, { token: env[token], url: env[url], signal, upgrade });
   active.push(handle);
   env[token] = handle;
   env[url] = "";
@@ -211,63 +169,30 @@ export function remoteEngine(link, engine, account) {
     if (account && current.owner !== account) throw new Error("invalid route");
     const grants = [];
     const controller = new AbortController();
-    const trustedNative = Boolean(link.trustedNative);
-    const sharedStorage = Boolean(trustedNative && link.sharedStorage);
-    const expose = spec => exposeMcp(link, spec, grants, controller.signal,
-      !trustedNative && spec === ws.mcpAmadeus && ws.vmRoot
-        ? { vmRoot: ws.vmRoot, ownerRoot: ws.ownerRoot, readOnly: current.readOnly } : null);
+    const expose = spec => exposeMcp(link, spec, grants, controller.signal);
     try {
-      const rawAttachments = attachments || [];
-      const sharedAttachments = [];
-      const toPack = [];
-      for (const att of rawAttachments) {
-        if (sharedStorage && att?.absPath) {
-          const rel = safeRelWithin(ws.ownerRoot, att.absPath);
-          if (rel !== null) {
-            sharedAttachments.push({ sharedRelPath: rel, name: att.name, mime: att.mime });
-            continue;
-          }
-        }
-        toPack.push(att);
-      }
-      const trustedWorkspace = trustedNative
-        ? {
-            allowVm: Boolean(ws.vmRoot),
-            allowHost: Boolean(ws.unsandboxed),
-            vmRelPath: ws.vmRoot ? safeRelWithin(ws.ownerRoot, ws.vmRoot) : null,
-          }
-        : undefined;
-      const args = { ...rest, session: current, attachments: await packFiles(toPack),
-        ...(sharedAttachments.length ? { sharedAttachments } : {}),
-        workspace: { workspaceHint: ws.workspaceHint, senderPc: ws.senderPc, mcpCatalog: ws.mcpCatalog,
-          mcpPc: expose(ws.mcpPc), mcpAmadeus: expose(ws.mcpAmadeus), mcpUser: ws.mcpUser.map(expose),
-          ...(trustedWorkspace ? { trusted: trustedWorkspace } : {}) } };
+      const args = {
+        ...rest,
+        session: current,
+        attachments: await packFiles(attachments || []),
+        workspace: {
+          workspaceHint: ws.workspaceHint,
+          senderPc: ws.senderPc,
+          mcpCatalog: ws.mcpCatalog,
+          mcpPc: expose(ws.mcpPc),
+          mcpAmadeus: expose(ws.mcpAmadeus),
+          mcpUser: (ws.mcpUser || []).map(expose),
+        },
+      };
       const value = await call(op, args, (event, values) => {
         if (event === "onTitle") return link.onTitle?.(current, values[0]);
         if (callbacks.includes(event)) options[event]?.(...values);
       }, op === "runTurn" ? 24 * 3600_000 : 60_000);
       if (op !== "runTurn") return value;
-      const { result, files, sharedRefs } = value;
-      const unpackRoot = sharedStorage && files?.length
-        ? (() => {
-            const genDir = path.join(ws.ownerRoot, "generated");
-            fs.mkdirSync(genDir, { recursive: true, mode: 0o700 });
-            return genDir;
-          })()
-        : ws.ownerRoot;
-      const saved = await unpackFiles(unpackRoot, files);
+      const { result, files } = value;
+      const saved = await unpackFiles(ws.ownerRoot, files);
       const received = new Map(saved.map(f => [f.ref, f.absPath]));
       const generatedPaths = saved.map(f => f.ref);
-      if (sharedStorage && Array.isArray(sharedRefs)) {
-        for (const item of sharedRefs) {
-          if (!item || typeof item.ref !== "string" || typeof item.relPath !== "string") continue;
-          const absPath = resolveSharedRel(ws.ownerRoot, item.relPath);
-          if (absPath && !received.has(item.ref)) {
-            received.set(item.ref, absPath);
-            generatedPaths.push(item.ref);
-          }
-        }
-      }
       return { ...result, generatedPaths, received };
     } finally {
       controller.abort();

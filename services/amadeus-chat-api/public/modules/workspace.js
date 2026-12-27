@@ -108,6 +108,15 @@ const normLocalPath = (p) => {
   return /^[a-zA-Z]:/.test(s) ? s.toLowerCase() : s;
 };
 
+export function isSelectableWorkspaceMode(mode) {
+  return mode === 'pc' || mode === 'ws';
+}
+
+export function stripLegacyWorkspaceModes(ws, devices = []) {
+  const items = workspaceItems(ws).filter(x => isSelectableWorkspaceMode(x?.mode));
+  return packWorkspace(items, devices);
+}
+
 export function workspaceItems(ws) {
   if (!ws || typeof ws !== 'object' || ws.mode === 'none') return [];
   if (ws.mode === 'multi' && Array.isArray(ws.items)) {

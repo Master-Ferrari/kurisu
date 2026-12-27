@@ -1052,8 +1052,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   let triggerSafeRestartExit = () => {};
   let handleSafeRestartCancel = () => {};
   const { server, shutdown, nodes, workspaces, safeRestart, chatOrchestrator } = createChatApiServer({
-    baseOwner: process.env.AMADEUS_BASE_NODE_OWNER || null,
-    nodeConfig: process.env.AMADEUS_NODES ? JSON.parse(fs.readFileSync(process.env.AMADEUS_NODES, "utf8")) : null,
+    baseOwner: coreOnly ? null : (process.env.AMADEUS_BASE_NODE_OWNER || null),
+    nodeConfig: process.env.AMADEUS_NODES && fs.existsSync(process.env.AMADEUS_NODES)
+      ? JSON.parse(fs.readFileSync(process.env.AMADEUS_NODES, "utf8"))
+      : null,
     amadeusConfig,
     initialAcl,
     dbPath: path.join(dataDir, "amadeus.db"),

@@ -331,7 +331,7 @@ test("node access panel supports nd1 auto-update and manual update-now / update-
   const calls = [];
   const route = {
     id: "nd1",
-    trustedNative: true,
+    holder: "1001",
     engines: ["codex", "agy"],
     link: {
       version: 104,

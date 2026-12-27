@@ -5,9 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { resolveDefaultUserBase } from "./sandbox.mjs";
+import { resolveDefaultUserBase, resolveSandboxHostPath } from "./sandbox.mjs";
 import { createMediaStore, resolveDefaultStateDir } from "./media-store.mjs";
-import { getVmRootsForOwner, createVmDirectory, listVmDirectories } from "./vm-browser.mjs";
 import { createDraftAttachmentHelper } from "./draft-attachments.mjs";
 import { createProjectsStore } from "./projects.mjs";
 import { createLegacyArchiveReader } from "./legacy-reader.mjs";
@@ -38,7 +37,7 @@ test("resolveDefaultUserBase and resolveDefaultStateDir honor Amadeus env and Co
   assert.equal(resolveDefaultStateDir({ AMADEUS_CORE_ONLY: "1" }), "/data/media");
 });
 
-test("vm-browser and draft-attachments honor AMADEUS_VM_USER_BASE without explicit userBase", async (t) => {
+test("resolveSandboxHostPath and draft-attachments honor AMADEUS_VM_USER_BASE without explicit userBase", async (t) => {
   const tmp = makeTmp();
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const usersDir = path.join(tmp, "users");
@@ -49,17 +48,13 @@ test("vm-browser and draft-attachments honor AMADEUS_VM_USER_BASE without explic
     else process.env.AMADEUS_VM_USER_BASE = prev;
   });
 
-  const roots = getVmRootsForOwner(OWNER);
-  assert.equal(roots[0].rootPath, path.join(usersDir, OWNER));
-  assert.equal(roots[0].label, `users/${OWNER}`);
-
-  const created = await createVmDirectory(OWNER, "personal", ".", "demo-proj");
-  assert.equal(created.absPath, fs.realpathSync(path.join(usersDir, OWNER, "demo-proj")));
-  const listed = await listVmDirectories(OWNER);
-  assert.ok(listed.dirs.some((d) => d.name === "demo-proj"));
-
+  fs.mkdirSync(path.join(usersDir, OWNER, "demo-proj"), { recursive: true });
   const notePath = path.join(usersDir, OWNER, "demo-proj", "note.txt");
   fs.writeFileSync(notePath, "hello");
+  assert.equal(
+    resolveSandboxHostPath({ owner: OWNER, rawPath: "/repo/demo-proj/note.txt", userBase: usersDir }),
+    fs.realpathSync(notePath)
+  );
   const mediaStore = createMediaStore({ stateDir: path.join(tmp, "media"), userBase: usersDir });
   const helper = createDraftAttachmentHelper({
     owner: OWNER,
@@ -142,11 +137,9 @@ test("server propagates AMADEUS_VM_USER_BASE and normalizes legacy 'openclaw' en
     "content-type": "application/json",
   };
 
-  // 1. VM browser uses AMADEUS_VM_USER_BASE (/users/<owner>), not ~/.openclaw/user-repos
+  // 1. Removed /app/api/vm/dirs route returns 404 while userBase cloud files remain intact
   const dirRes = await fetch(`${baseUrl}/app/api/vm/dirs`, { headers });
-  assert.equal(dirRes.status, 200);
-  const dirJson = await dirRes.json();
-  assert.equal(dirJson.currentAbs, fs.realpathSync(path.join(usersDir, OWNER)));
+  assert.equal(dirRes.status, 404);
 
   // 2. Self-chat attachment resolves relative path against AMADEUS_VM_USER_BASE
   const selfRes = await fetch(`${baseUrl}/app/api/sessions/send`, {

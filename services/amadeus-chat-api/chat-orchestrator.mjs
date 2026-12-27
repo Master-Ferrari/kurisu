@@ -990,12 +990,10 @@ export function createChatOrchestrator(opts) {
         ]);
         workspaceEnv = resolveExecutionWorkspace({
           session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl,
-          isAdmin: adminService.isAdmin(ownerStr), allowVm: hasVmAccess(ownerStr),
           sessionMcps, numberedDevices,
           availableWorkspaces: opts.workspaces?.list?.(ownerStr) || null,
           clientDeviceId,
           tokenLease: { leaseId: currentLeaseId, requireActiveTurn: true },
-          sandboxedRemote: Boolean(opts.nodes?.isTrustedNative?.(session.nodeId)),
         });
         // Engines may cache tools/list across turns. Keep the compact catalog in sync.
         if (!compact && workspaceEnv.mcpAmadeus && opts.mcpAccess) {

@@ -339,14 +339,19 @@ export function buildUnifiedDevicesList(d, b) {
 function resolveDefaultDeviceNodeId(nodes, owner, rawNodeId) {
   const explicit = typeof rawNodeId === "string" ? rawNodeId.trim() : "";
   if (explicit) return { nodeId: explicit, explicit: true };
-  const nd1 = nodes?.inspect?.(owner, "nd1");
-  if (nd1 && nd1.online && nd1.engines?.length) {
-    return { nodeId: "nd1", explicit: false };
-  }
   const list = nodes?.list?.(owner) || [];
-  const picked = list.find((n) => n.online) || list[0];
+  const online = list.filter((n) => n.online && n.engines?.length);
+  const picked =
+    online.find((n) => n.mine) ||
+    online[0] ||
+    list.find((n) => n.mine) ||
+    list[0];
   if (picked?.id) {
     return { nodeId: picked.id, explicit: false };
+  }
+  const nd1 = nodes?.inspect?.(owner, "nd1");
+  if (nd1?.id) {
+    return { nodeId: nd1.id, explicit: false };
   }
   return { nodeId: "nd1", explicit: false };
 }
@@ -449,15 +454,16 @@ export async function handleDeviceAndMetaRoutes({
     const accessible = nodes.list(owner);
     const codexEnabled = accessible.some(n => n.engines.includes("codex"));
     const execEnabled = Boolean(adminService.getRights(owner).exec);
+    const ownerWorkspaces = workspaces ? workspaces.list(owner) : [];
     sendJson(res, 200, {
       owner,
       username,
       agentId,
       role: adminService.isAdmin(owner) ? "admin" : "user",
       isAdmin: adminService.isAdmin(owner),
-      consoleEnabled: execEnabled,
+      consoleEnabled: Boolean(execEnabled || pairedDevices.length || activeDevices.length || ownerWorkspaces.length),
       webArtifactsEnabled: true,
-      vmEnabled: execEnabled,
+      vmEnabled: false,
       codexEnabled,
       agyEnabled: accessible.some(n => n.engines.includes("agy")),
       agyInstalled: agyEngine.isAvailable(),
@@ -472,7 +478,7 @@ export async function handleDeviceAndMetaRoutes({
       activeDevices,
       pairedDevices,
       devices,
-      workspaces: workspaces ? workspaces.list(owner) : [],
+      workspaces: ownerWorkspaces,
       thinkingDefault: "medium",
     });
     return true;

@@ -64,7 +64,7 @@ export async function loadNodeLimits({ state, api, draw }, force = false) {
   const isGroq = !restricted && modal.nodeId === GROQ_NODE_ID;
   const node = isGroq
     ? GROQ_LIMITS_NODE
-    : (modal.nodes.find(n => n.id === modal.nodeId) || modal.nodes.find(n => n.online) || modal.nodes[0]);
+    : (modal.nodes.find(n => n.id === modal.nodeId) || modal.nodes.find(n => n.online && n.mine) || modal.nodes.find(n => n.online) || modal.nodes.find(n => n.mine) || modal.nodes[0]);
   modal.nodeId = node?.id;
   const active = ['personal'];
   if (!restricted) {

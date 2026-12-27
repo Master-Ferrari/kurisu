@@ -4,7 +4,6 @@ import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { findOnlinePc } from "../pc-workspace-proxy.mjs";
 import { createDialog, VALID_THINKING } from "../create-dialog.mjs";
 import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec, normalizeWsRelPath, resolveDefaultUserBase } from "../sandbox.mjs";
-import { resolveVmPath } from "../vm-browser.mjs";
 import { createDraftAttachmentHelper } from "../draft-attachments.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
 
@@ -96,43 +95,8 @@ export async function handleSessionRoutes({
       }
       return normalizeWorkspaceSpec({ mode: "multi", items: resolvedItems });
     }
-    if (rawWs.mode === "host") {
-      if (!isAdmin) {
-        if (strictVm) {
-          throw Object.assign(new Error("среда vm Amadeus доступна только администраторам"), { status: 403 });
-        }
-        return { mode: "none" };
-      }
-      return { mode: "host", name: "vm Amadeus" };
-    }
-    if (rawWs.mode === "vm") {
-      if (!allowVm) {
-        if (strictVm) {
-          throw Object.assign(new Error("среда сервер Amadeus доступна только пользователям с правом exec вм"), { status: 403 });
-        }
-        return { mode: "none" };
-      }
-      try {
-        const resolved = await resolveVmPath(
-          owner,
-          String(rawWs.rootId || "personal"),
-          String(rawWs.relPath || "."),
-          vmOpts
-        );
-        return {
-          mode: "vm",
-          rootId: resolved.root.id,
-          relPath: resolved.relPath,
-          absPath: resolved.absPath,
-          name:
-            resolved.relPath === "."
-              ? resolved.root.label
-              : resolved.relPath.split("/").pop(),
-        };
-      } catch (err) {
-        if (strictVm) throw err;
-        return { mode: "none" };
-      }
+    if (rawWs.mode === "host" || rawWs.mode === "vm") {
+      return { mode: "none" };
     }
     if (rawWs.mode === "pc") {
       const snap = await pilotCache.get(owner, { force: strictVm });

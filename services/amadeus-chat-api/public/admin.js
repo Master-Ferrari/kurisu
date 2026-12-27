@@ -1530,7 +1530,7 @@ async function changeAccess(m, change) {
       cached.updateStatus = result.node.updateStatus;
     }
     if (change.action === 'rename' && state.authed) {
-      if (result.node.id === 'nd1') state.me.baseName = result.node.name;
+      if (result.node.id === 'nd1' && state.me?.baseOwner) state.me.baseName = result.node.name;
       m.draftName = undefined;
       m.nameError = '';
       m.nameSaved = true;
@@ -1615,7 +1615,7 @@ function coreDefaultsModal(m) {
       color: enabled ? PALETTE.positive : PALETTE.muted,
     }),
   );
-  toggle('cd-exec', 4, 'команды на ВМ · exec', m.exec, () => { m.exec = !m.exec; draw(); });
+  toggle('cd-exec', 4, 'запуск команд · exec', m.exec, () => { m.exec = !m.exec; draw(); });
   items.push(
     caption('cd-quota-lbl', 3, 6, inner - 9, 'квота диска · МБ', PALETTE.foreground),
     {
@@ -1706,7 +1706,7 @@ function coreDefaultsModal(m) {
 function ownerNodeCount(user) {
   if (Number.isInteger(user?.nodesCount)) return user.nodesCount;
   const ids = new Set(state.managed.filter(n => n.owner === user.id).map(n => n.id));
-  if (user.id === state.me?.baseOwner) ids.add('nd1');
+  if (state.me?.baseOwner && user.id === state.me.baseOwner) ids.add('nd1');
   return ids.size;
 }
 
@@ -1772,7 +1772,7 @@ async function nodeAction(m, action, { id, origin, user = m.user } = {}) {
       method: 'POST', body: JSON.stringify(payload),
     });
     if (state.modal !== m) return;
-    if (user.id === state.me.baseOwner) result.nodes.push({ id: 'nd1', name: state.me.baseName, online: true, base: true });
+    if (state.me?.baseOwner && user.id === state.me.baseOwner && !result.nodes.some(n => n.id === 'nd1')) result.nodes.push({ id: 'nd1', name: state.me.baseName, online: true, base: true });
     const target = state.users.find(u => u.id === user.id);
     if (target) target.nodesCount = result.nodes.length;
     state.modal = {
@@ -2382,7 +2382,7 @@ function buildModalOverlay() {
           type: 'button',
           x: 3,
           y: 11,
-          text: m.exec ? '[● команды на ВМ]' : '[○ команды на ВМ]',
+          text: m.exec ? '[● запуск команд]' : '[○ запуск команд]',
           onActivate: () => { m.exec = !m.exec; draw(); },
         },
         ...modalFooterPair(
@@ -2868,7 +2868,7 @@ function rightActions(items, right, y, actions) {
 const rights = {
   allow: { key: 'allowed', title: 'доступ', label: 'доступ к Amadeus' },
   adm: { key: 'admin', title: 'админ', label: 'права администратора' },
-  exec: { key: 'exec', title: 'exec', label: 'команды на ВМ' },
+  exec: { key: 'exec', title: 'exec', label: 'запуск команд' },
 };
 
 function rightButton(u, name, x, y, full = false) {

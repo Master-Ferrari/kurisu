@@ -255,12 +255,12 @@ test("chatOrchestrator stages Codex generated_images, resolves /repo markdown li
   }
 });
 
-test("resolveExecutionWorkspace emits noproject hint for personal root VM and PC footnote only when PC is not attached", () => {
+test("resolveExecutionWorkspace strips legacy VM workspace and emits PC footnote only when PC is not attached", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-ws-hint-"));
   const owner = "332387588";
   const ownerRoot = ensureOwnerWorkspaceDir(owner, tmp);
   try {
-    const tgEnv = resolveExecutionWorkspace({
+    const legacyVmEnv = resolveExecutionWorkspace({
       session: {
         key: "v3:codex:tg1",
         owner,
@@ -269,9 +269,8 @@ test("resolveExecutionWorkspace emits noproject hint for personal root VM and PC
       },
       userBase: tmp,
     });
-    assert.ok(fs.existsSync(path.join(ownerRoot, "noproject")), "noproject dir must be created");
-    assert.match(tgEnv.workspaceHint, /noproject/);
-    assert.match(tgEnv.workspaceHint, /В приложении Amadeus на пк я могу дать тебе доступ к моему пк\./);
+    assert.equal(legacyVmEnv.workspaceHint, "");
+    assert.equal(legacyVmEnv.unsandboxed, false);
 
     const noneEnv = resolveExecutionWorkspace({
       session: { key: "v3:codex:web1", owner, workspace: { mode: "none" }, readOnly: false },
@@ -730,11 +729,11 @@ test("resolveSandboxHostPath and /app/api/artifact-text resolve /repo and /files
     }
     assert.equal(resolveSandboxHostPath({ owner, rawPath: "/tmp/other.md", userBase }), "/tmp/other.md");
 
-    // Admin external VM mount: /repo -> extDir, /files -> ownerRoot, fallback /repo/HUD.md -> ownerRoot
+    // Legacy VM external mount is ignored; owner personal cloud files (/repo/... and /files/...) still resolve
     const extWs = { mode: "vm", absPath: adminExtDir, relPath: "." };
     assert.equal(
       resolveSandboxHostPath({ owner, rawPath: "/repo/ext.md", sessionWorkspace: extWs, userBase, isAdmin: true }),
-      fs.realpathSync(extPath)
+      null
     );
     assert.equal(
       resolveSandboxHostPath({ owner, rawPath: "/files/HUD.md", sessionWorkspace: extWs, userBase, isAdmin: true }),
@@ -744,16 +743,11 @@ test("resolveSandboxHostPath and /app/api/artifact-text resolve /repo and /files
       resolveSandboxHostPath({ owner, rawPath: "/repo/HUD.md", sessionWorkspace: extWs, userBase, isAdmin: true }),
       fs.realpathSync(hudPath)
     );
-    // Non-admin must NOT resolve external VM mount even if workspace spec mentions it
-    assert.equal(
-      resolveSandboxHostPath({ owner, rawPath: "/repo/ext.md", sessionWorkspace: extWs, userBase, isAdmin: false }),
-      null
-    );
 
     // Route-level test for GET /app/api/artifact-text
     const mediaStore = createMediaStore({ openclawDir, userBase });
     const fakeDb = {
-      getSession: (key) => (key === "sess_ext" ? { workspace: extWs } : { workspace: { mode: "pc" } }),
+      getSession: () => ({ workspace: { mode: "pc" } }),
     };
     const callArtifactText = async (query, { asAdmin = false } = {}) => {
       let status = 0;
@@ -799,11 +793,7 @@ test("resolveSandboxHostPath and /app/api/artifact-text resolve /repo and /files
     assert.equal(rTrav.status, 404);
 
     const rExtAdmin = await callArtifactText("path=%2Frepo%2Fext.md&key=sess_ext", { asAdmin: true });
-    assert.equal(rExtAdmin.status, 200);
-    assert.match(rExtAdmin.data.content, /External Admin Doc/);
-
-    const rExtUser = await callArtifactText("path=%2Frepo%2Fext.md&key=sess_ext", { asAdmin: false });
-    assert.equal(rExtUser.status, 404);
+    assert.equal(rExtAdmin.status, 404);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

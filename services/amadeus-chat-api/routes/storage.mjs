@@ -6,7 +6,6 @@ import path from "node:path";
 import { guessMediaKind, guessMime } from "../media-store.mjs";
 import { normalizeWsRelPath, resolveSandboxHostPath, workspaceItems } from "../sandbox.mjs";
 import { sanitizeFilename } from "../storage-artifacts.mjs";
-import { createVmDirectory, listVmDirectories } from "../vm-browser.mjs";
 import { readJsonBody, readRawBody, sendJson } from "./helpers.mjs";
 
 import { hub } from "../hub.mjs";
@@ -86,31 +85,6 @@ export async function handleStorageAndMediaRoutes({
     const stream = fs.createReadStream(absPath);
     stream.on("error", () => { try { res.destroy(); } catch {} });
     stream.pipe(res);
-    return true;
-  }
-
-  // GET /app/api/vm/dirs?root=...&path=...
-  if (req.method === "GET" && pathname === "/app/api/vm/dirs") {
-    if (adminService && !adminService.getRights(owner).exec) {
-      sendJson(res, 403, { error: "среда сервер Amadeus доступна только пользователям с правом exec вм" });
-      return true;
-    }
-    const rootId = urlObj.searchParams.get("root") || "";
-    const relPath = urlObj.searchParams.get("path") || ".";
-    const data = await listVmDirectories(owner, rootId, relPath, vmOpts);
-    sendJson(res, 200, data);
-    return true;
-  }
-
-  // POST /app/api/vm/mkdir
-  if (req.method === "POST" && pathname === "/app/api/vm/mkdir") {
-    if (adminService && !adminService.getRights(owner).exec) {
-      sendJson(res, 403, { error: "среда сервер Amadeus доступна только пользователям с правом exec вм" });
-      return true;
-    }
-    const body = await readJsonBody(req);
-    const created = await createVmDirectory(owner, body.rootId || "", body.parentRel || ".", body.name, vmOpts);
-    sendJson(res, 200, { ok: true, created });
     return true;
   }
 

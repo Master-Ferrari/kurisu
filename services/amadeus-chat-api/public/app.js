@@ -128,9 +128,8 @@ import {
   findWorkspaceDevice,
   formatWorkspaceSummary,
   numberDevices,
-  packWorkspace,
   pcDisplayName,
-  upsertWorkspaceItem,
+  stripLegacyWorkspaceModes,
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
@@ -406,7 +405,6 @@ const sharedState = {
   },
   lastSseSeq: 0,
   liveStatusBySession: {},
-  vmBrowse: { rootId: '', relPath: '.', roots: [], dirs: [], newDirName: '', loading: false, error: '' },
   workspaces: [],
   wsBrowse: {},
   es: null,
@@ -1950,8 +1948,12 @@ function defaultNodeId(preferred = '') {
   const list = Array.isArray(state.nodes) ? state.nodes.filter(Boolean) : [];
   if (!list.length) return pref || 'nd1';
   if (pref && list.some((n) => n.id === pref && n.online)) return pref;
+  const ownOnline = list.find((n) => n.online && n.mine);
+  if (ownOnline?.id) return ownOnline.id;
   const firstOnline = list.find((n) => n.online);
   if (firstOnline?.id) return firstOnline.id;
+  const ownAny = list.find((n) => n.mine);
+  if (ownAny?.id) return ownAny.id;
   if (pref && list.some((n) => n.id === pref)) return pref;
   return list[0]?.id || pref || 'nd1';
 }
@@ -3652,7 +3654,6 @@ function getUiCtx(pane = state) {
     jumpToSelfChatOrigin,
     loadAuthenticatedData,
     loadLimits,
-    loadVmDirs,
     loadWsDirs,
     bindWorkspace,
     respondToPcApproval,
@@ -7242,21 +7243,14 @@ function cloneWorkspaceDraft(ws) {
 }
 
 async function openProjectWorkspacePicker(projectDefaultsModal) {
-  const vmEnabled = Boolean(state.me?.vmEnabled ?? state.me?.consoleEnabled);
-  const isAdmin = Boolean(state.me?.isAdmin || state.me?.role === 'admin');
   const ws = cloneWorkspaceDraft(projectDefaultsModal?.workspace);
-  const allowedItems = workspaceItems(ws).filter(
-    (i) => (isAdmin || i.mode !== 'host') && (vmEnabled || i.mode !== 'vm')
-  );
-  const draftWs = packWorkspace(allowedItems, state.me?.devices || []);
-  const vmItem = vmEnabled ? allowedItems.find((i) => i.mode === 'vm') || null : null;
+  const draftWs = stripLegacyWorkspaceModes(ws, state.me?.devices || []);
+  const allowedItems = workspaceItems(draftWs);
   const first = allowedItems[0] || null;
-  const initialTab = first?.mode === 'ws' && first.wsId ? 'ws:' + first.wsId : first?.mode === 'vm' && vmEnabled ? 'vm' : first?.mode === 'host' && isAdmin ? 'host' : '';
+  const initialTab = first?.mode === 'ws' && first.wsId ? 'ws:' + first.wsId : '';
   state.modal = {
-    kind: 'workspace',
-    tab: initialTab,
-    initialWs: cloneWorkspaceDraft(ws),
-    draftWs: cloneWorkspaceDraft(draftWs),
+    kind: 'workspace', tab: initialTab,
+    initialWs: cloneWorkspaceDraft(ws), draftWs: cloneWorkspaceDraft(draftWs),
     forProjectModal: projectDefaultsModal,
   };
   draw();
@@ -7264,9 +7258,6 @@ async function openProjectWorkspacePicker(projectDefaultsModal) {
   const wsItem = allowedItems.find((i) => i.mode === 'ws' && i.wsId) || null;
   if (wsItem && (state.workspaces || []).some((w) => w?.id === wsItem.wsId && w.online)) {
     loadWsDirs(wsItem.wsId, '.').catch(() => {});
-  }
-  if (vmItem) {
-    await loadVmDirs(vmItem.rootId || state.vmBrowse.rootId, vmItem.relPath || '.');
   }
 }
 
@@ -8332,67 +8323,20 @@ function stopVoiceRecording(cancel = false, vr = state.voiceRec) {
 
 async function openWorkspaceModal(s) {
   if (!s || s.legacy || isLegacySessionKey(s.key)) return;
-  const vmEnabled = Boolean(state.me?.vmEnabled ?? state.me?.consoleEnabled);
-  const isAdmin = Boolean(state.me?.isAdmin || state.me?.role === 'admin');
   const ws = cloneWorkspaceDraft(s.workspace);
-  const allowedItems = workspaceItems(ws).filter(
-    (i) => (isAdmin || i.mode !== 'host') && (vmEnabled || i.mode !== 'vm')
-  );
-  const draftWs = packWorkspace(allowedItems, state.me?.devices || []);
-  const vmItem = vmEnabled ? allowedItems.find((i) => i.mode === 'vm') || null : null;
+  const draftWs = stripLegacyWorkspaceModes(ws, state.me?.devices || []);
+  const allowedItems = workspaceItems(draftWs);
   const first = allowedItems[0] || null;
-  const initialTab = first?.mode === 'ws' && first.wsId ? 'ws:' + first.wsId : first?.mode === 'vm' && vmEnabled ? 'vm' : first?.mode === 'host' && isAdmin ? 'host' : '';
+  const initialTab = first?.mode === 'ws' && first.wsId ? 'ws:' + first.wsId : '';
   state.modal = {
-    kind: 'workspace',
-    sessionKey: s.key,
-    tab: initialTab,
-    initialWs: cloneWorkspaceDraft(ws),
-    draftWs: cloneWorkspaceDraft(draftWs),
+    kind: 'workspace', sessionKey: s.key, tab: initialTab,
+    initialWs: cloneWorkspaceDraft(ws), draftWs: cloneWorkspaceDraft(draftWs),
   };
   draw();
   refreshMe(true);
   const wsItem = allowedItems.find((i) => i.mode === 'ws' && i.wsId) || null;
   if (wsItem && (state.workspaces || []).some((w) => w?.id === wsItem.wsId && w.online)) {
     loadWsDirs(wsItem.wsId, '.').catch(() => {});
-  }
-  if (vmItem) {
-    await loadVmDirs(vmItem.rootId || state.vmBrowse.rootId, vmItem.relPath || '.');
-  }
-}
-
-async function loadVmDirs(rootId, relPath) {
-  if (state.me && !(state.me.vmEnabled ?? state.me.consoleEnabled)) return;
-  state.vmBrowse.loading = true;
-  state.vmBrowse.error = '';
-  draw();
-  try {
-    const qs = new URLSearchParams();
-    if (rootId) qs.set('root', rootId);
-    if (relPath) qs.set('path', relPath);
-    const data = await api(`/app/api/vm/dirs?${qs.toString()}`);
-    state.vmBrowse.roots = data.roots || [];
-    state.vmBrowse.rootId = data.activeRoot || data.root?.id || rootId || 'personal';
-    state.vmBrowse.relPath = data.currentRel || data.relPath || '.';
-    state.vmBrowse.absPath = data.currentAbs || '';
-    state.vmBrowse.dirs = data.dirs || [];
-    if (state.modal?.kind === 'workspace' && (state.modal.tab === 'vm' || workspaceItems(state.modal.draftWs).some((i) => i.mode === 'vm'))) {
-      const rp = state.vmBrowse.relPath || '.';
-      const nextVm = {
-        mode: 'vm',
-        rootId: state.vmBrowse.rootId,
-        relPath: rp,
-        absPath: state.vmBrowse.absPath || '',
-        name: rp === '.' ? 'сервер Amadeus' : rp.split('/').pop(),
-      };
-      if (!state.modal.draftsByTab) state.modal.draftsByTab = {};
-      state.modal.draftsByTab.vm = { ...nextVm };
-      state.modal.draftWs = upsertWorkspaceItem(state.modal.draftWs, nextVm, state.me?.devices || []);
-    }
-  } catch (err) {
-    state.vmBrowse.error = err.message;
-  } finally {
-    state.vmBrowse.loading = false;
-    draw();
   }
 }
 

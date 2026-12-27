@@ -5,13 +5,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
-import { X509Certificate } from "node:crypto";
+import { X509Certificate, randomBytes } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createChatApiServer } from "./server.mjs";
-import { coreFiles } from "./core-files.mjs";
+import { createRelay } from "../kurisu-relay/relay.mjs";
+import { normalizeWorkspaceSpec, resolveSandboxHostPath } from "./sandbox.mjs";
 import {
   credentials,
   channel,
@@ -23,23 +24,46 @@ import {
 } from "./node-wire.mjs";
 import { serveNode } from "../amadeus-node/worker.mjs";
 
+test("legacy vm/host workspaces normalize softly while resolveSandboxHostPath resolves /repo and /files in userBase", async t => {
+  const userBase = fs.mkdtempSync(path.join(os.tmpdir(), "core-legacy-ws-"));
+  t.after(() => fs.rmSync(userBase, { recursive: true, force: true }));
+  const owner = "123456";
+  const other = "999999";
+  const ownerRoot = path.join(userBase, owner);
+  fs.mkdirSync(path.join(ownerRoot, "sub"), { recursive: true });
+  fs.mkdirSync(path.join(userBase, other), { recursive: true });
+  const noteFile = path.join(ownerRoot, "note.txt");
+  const nestedFile = path.join(ownerRoot, "sub", "doc.md");
+  const secretFile = path.join(userBase, other, "secret.txt");
+  fs.writeFileSync(noteFile, "cloud-note");
+  fs.writeFileSync(nestedFile, "# Doc");
+  fs.writeFileSync(secretFile, "secret");
+  try {
+    fs.symlinkSync(secretFile, path.join(ownerRoot, "escape.txt"));
+  } catch {}
 
-test("personal Core folder denies escapes, stale revisions and read-only changes", async t => {
-  const ownerRoot = fs.mkdtempSync(path.join(os.tmpdir(), "core-"));
-  t.after(() => fs.rmSync(ownerRoot, { recursive: true, force: true }));
-  const vmRoot = path.join(ownerRoot, "project");
-  fs.mkdirSync(vmRoot);
-  fs.symlinkSync(ownerRoot, path.join(vmRoot, "parent"));
-  const scope = { ownerRoot, vmRoot };
-  const write = { operation: "write", file: "note", text: "hello" };
-  const { revision } = await coreFiles(scope, write);
-  assert.equal((await coreFiles(scope, { operation: "read", file: "note" })).text, "hello");
-  await assert.rejects(coreFiles(scope, { ...write, file: "parent/other" }));
-  await assert.rejects(coreFiles(scope, { ...write, file: "../other" }));
-  await assert.rejects(coreFiles(scope, write));
-  await assert.rejects(coreFiles({ ...scope, readOnly: true }, { ...write, revision }));
-  await coreFiles(scope, { ...write, text: "new", revision });
-  await assert.rejects(coreFiles(scope, { ...write, revision }), /changed/);
+  const pcLeaf = { mode: "pc", bindingId: "b1", deviceLabel: "MyPC", name: "proj" };
+  const wsLeaf = { mode: "ws", wsId: "ws1", relPath: "app", name: "app", label: "dev" };
+  const legacyVm = { mode: "vm", rootId: "personal", relPath: "sub", absPath: path.join(ownerRoot, "sub"), name: "sub" };
+  const legacyHost = { mode: "host", name: "vm Amadeus" };
+
+  assert.deepEqual(normalizeWorkspaceSpec(legacyVm), { mode: "none" });
+  assert.deepEqual(normalizeWorkspaceSpec(legacyHost), { mode: "none" });
+  assert.deepEqual(normalizeWorkspaceSpec({ mode: "multi", items: [legacyVm, legacyHost] }), { mode: "none" });
+  assert.deepEqual(normalizeWorkspaceSpec({ mode: "multi", items: [legacyVm, pcLeaf] }), pcLeaf);
+  assert.deepEqual(normalizeWorkspaceSpec({ mode: "multi", items: [legacyHost, wsLeaf] }), wsLeaf);
+  assert.deepEqual(
+    normalizeWorkspaceSpec({ mode: "multi", items: [legacyVm, pcLeaf, legacyHost, wsLeaf] }),
+    { mode: "multi", items: [pcLeaf, wsLeaf] }
+  );
+
+  assert.equal(resolveSandboxHostPath({ owner, rawPath: "/repo/note.txt", userBase }), fs.realpathSync(noteFile));
+  assert.equal(resolveSandboxHostPath({ owner, rawPath: "/repo/sub/doc.md", userBase }), fs.realpathSync(nestedFile));
+  assert.equal(resolveSandboxHostPath({ owner, rawPath: "/files/note.txt", userBase }), fs.realpathSync(noteFile));
+  assert.equal(resolveSandboxHostPath({ owner, rawPath: `/repo/../${other}/secret.txt`, userBase }), null);
+  if (fs.existsSync(path.join(ownerRoot, "escape.txt"))) {
+    assert.equal(resolveSandboxHostPath({ owner, rawPath: "/repo/escape.txt", userBase }), null);
+  }
 });
 
 test("node menu precedes engine, narrows models and blocks offline creation", async t => {
@@ -284,14 +308,11 @@ test("Core + mTLS Node: immutable routing, MCP, files, history and disconnect", 
     async runTurn({ session, onThreadReady, onDelta, workspaceEnv, attachments }) {
       if (session.engineThreadId) { second.resolve(session.engineThreadId); return stop.promise; }
       const env = workspaceEnv.mcpAmadeus.envMap;
+      assert.equal(env.AMADEUS_CORE_FILES, undefined);
       const mcp = await fetch(env.AMADEUS_LEGACY_API_URL, { method: "POST",
         headers: { authorization: "Bearer " + env.AMADEUS_LEGACY_TOKEN },
         body: JSON.stringify({ action: "list_models" }) });
       observed = { text: fs.readFileSync(attachments[0].absPath, "utf8"), mcp: await mcp.json(), key: session.key };
-      const file = await fetch(env.AMADEUS_LEGACY_API_URL, { method: "POST",
-        headers: { authorization: "Bearer " + env.AMADEUS_LEGACY_TOKEN },
-        body: JSON.stringify({ action: "core_files", operation: "read", file: "a.txt" }) });
-      observed.core = await file.json();
       fs.writeFileSync(path.join(workspaceEnv.ownerRoot, "out.txt"), "output");
       onThreadReady({ engineThreadId: "test-thread", engineCwd: "/repo" });
       onDelta("partial");
@@ -307,6 +328,7 @@ test("Core + mTLS Node: immutable routing, MCP, files, history and disconnect", 
   const { session } = await api("sessions", { ...route, workspace: { mode: "vm", rootId: "personal", relPath: "." } });
   assert.equal(session.nodeId, "nd2");
   assert.equal(session.model, "agy/remote");
+  assert.deepEqual(session.workspace, { mode: "none" });
   const sessionKey = session.key;
   await api("sessions/patch", { sessionKey, nodeId: "nd1" }, 409);
   assert.throws(() => app.db.rawDb.exec("UPDATE sessions SET node_id = 'nd1'"), /immutable/);
@@ -316,7 +338,6 @@ test("Core + mTLS Node: immutable routing, MCP, files, history and disconnect", 
   const messages = (await history()).messages;
   assert.equal(observed?.text, "input", JSON.stringify(messages));
   assert.equal(observed.mcp.models[0].id, "agy/remote");
-  assert.equal(observed.core.text, "input", JSON.stringify(observed.core));
   assert.equal(messages.at(-1).text.trim(), "done");
   assert.equal(messages.at(-1).files.length, 1);
   assert.equal(app.db.getSession(sessionKey, owner).engineThreadId, "test-thread");
@@ -537,8 +558,8 @@ test("Remote node proxies Upgrade plugin MCP streams and Core fallback guides", 
   assert.equal(observed.plugins.content.filter(b => b.type === "image" && b.mimeType === "image/webp").length, 2);
 });
 
-test("AMADEUS_CORE_ONLY + trusted native nd1: mTLS, access, shared storage, vm/host workspaces and spoofing rejection", { timeout: 25000 }, async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nd1-trusted-"));
+test("AMADEUS_CORE_ONLY issues nd1 to first enrolled node with node_grants, rejects trustedNative, and prioritizes user's mine node (nd5 over guest nd2)", { timeout: 25000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nd-core-only-mine-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const openssl = (...args) => execFileSync("openssl", args, { cwd: root, stdio: "pipe" });
   const issue = name => {
@@ -551,170 +572,181 @@ test("AMADEUS_CORE_ONLY + trusted native nd1: mTLS, access, shared storage, vm/h
   openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
     "-nodes", "-keyout", "ca.key", "-subj", "/CN=test", "-out", "ca.crt");
   const serverCert = issue("localhost");
-  const nd1Cert = issue("nd1");
-  const nd2Cert = issue("nd2");
-  const nd1Fp = new X509Certificate(fs.readFileSync(nd1Cert.cert)).fingerprint256;
-  const nd2Fp = new X509Certificate(fs.readFileSync(nd2Cert.cert)).fingerprint256;
+  const ndCert = issue("nd1");
+  const ndFp = new X509Certificate(fs.readFileSync(ndCert.cert)).fingerprint256;
 
-  const admin = "332387588", baseOwner = "364441410", regular = "702443695", noCodex = "7924698326";
+  const admin = "332387588", alice = "364441410", bob = "702443695";
   const internalKey = "z".repeat(48);
-  const sharedUserBase = path.join(root, "users");
+  const userBase = path.join(root, "users");
   const adminMetaPath = path.join(root, "admin-users.json");
-  fs.mkdirSync(path.join(sharedUserBase, regular, "sub"), { recursive: true });
-  fs.mkdirSync(path.join(sharedUserBase, admin), { recursive: true });
-  fs.mkdirSync(path.join(sharedUserBase, baseOwner), { recursive: true });
-  fs.writeFileSync(path.join(sharedUserBase, regular, "input.txt"), "shared-input");
+  fs.mkdirSync(path.join(userBase, alice), { recursive: true });
+  fs.mkdirSync(path.join(userBase, bob), { recursive: true });
   fs.writeFileSync(adminMetaPath, JSON.stringify({
     _aclVersion: 1,
-    [admin]: { allowed: true, admin: true, exec: true, codex: true, agy: true },
-    [baseOwner]: { allowed: true, admin: true, exec: true, codex: true, agy: true },
-    [regular]: { allowed: true, admin: false, exec: true, codex: true, agy: true },
-    [noCodex]: { allowed: true, admin: false, exec: true, codex: false, agy: true },
+    [admin]: { allowed: true, admin: true, codex: true, agy: true, claude: true },
+    [alice]: { allowed: true, admin: false, codex: true, agy: true, claude: true },
+    [bob]: { allowed: true, admin: false, codex: true, agy: true, claude: true },
   }));
 
   const prevCoreOnly = process.env.AMADEUS_CORE_ONLY;
+  const prevLanNodes = process.env.AMADEUS_LAN_NODES;
+  const prevPublicUrl = process.env.AMADEUS_PUBLIC_URL;
   process.env.AMADEUS_CORE_ONLY = "1";
+  process.env.AMADEUS_LAN_NODES = "1";
+  process.env.AMADEUS_PUBLIC_URL = "http://127.0.0.1:24781";
   t.after(() => {
     if (prevCoreOnly === undefined) delete process.env.AMADEUS_CORE_ONLY;
     else process.env.AMADEUS_CORE_ONLY = prevCoreOnly;
+    if (prevLanNodes === undefined) delete process.env.AMADEUS_LAN_NODES;
+    else process.env.AMADEUS_LAN_NODES = prevLanNodes;
+    if (prevPublicUrl === undefined) delete process.env.AMADEUS_PUBLIC_URL;
+    else process.env.AMADEUS_PUBLIC_URL = prevPublicUrl;
   });
 
-  // 1. Reject nd1 without trustedNative: true, reject trustedNative on non-nd1, reject non-loopback host for trustedNative.
-  for (const badConfig of [
-    { ...serverCert, port: 0, nodes: [{ id: "nd1", engines: ["codex"], owners: [admin], fingerprint: nd1Fp }] },
-    { ...serverCert, port: 0, nodes: [{ id: "nd2", engines: ["codex"], owners: [admin], fingerprint: nd2Fp, trustedNative: true }] },
-    { ...serverCert, host: "0.0.0.0", port: 0, nodes: [{ id: "nd1", engines: ["codex"], fingerprint: nd1Fp, trustedNative: true }] },
-  ]) {
-    assert.throws(() => createChatApiServer({
-      internalKey, stateDir: root, dbPath: path.join(root, "bad-" + Math.random() + ".db"),
-      enableTelegramPoller: false, adminMetaPath, vmOpts: { userBase: sharedUserBase }, baseOwner,
-      nodeConfig: badConfig,
-    }), /invalid Amadeus node config/);
-  }
+  // 1. Any trustedNative nodeConfig entry is unconditionally rejected.
+  assert.throws(() => createChatApiServer({
+    internalKey, stateDir: root, dbPath: path.join(root, "bad.db"),
+    enableTelegramPoller: false, adminMetaPath, vmOpts: { userBase }, baseOwner: admin,
+    nodeConfig: { ...serverCert, port: 0, nodes: [{ id: "nd1", engines: ["codex"], owners: [admin], fingerprint: ndFp, trustedNative: true }] },
+  }), /invalid Amadeus node config/);
 
-  // 2. Boot Core-only with trustedNative nd1 + regular untrusted nd2 over loopback mTLS.
+  // 2. Boot Core-only without local nd1; first enrolled node receives nd1 and uses node_grants.
   const app = createChatApiServer({
     internalKey, stateDir: root, dbPath: path.join(root, "core.db"),
-    enableTelegramPoller: false, adminMetaPath, vmOpts: { userBase: sharedUserBase }, baseOwner,
-    nodeConfig: {
-      ...serverCert, host: "127.0.0.1", port: 0,
-      nodes: [
-        { id: "nd1", engines: ["codex", "agy"], fingerprint: nd1Fp, trustedNative: true },
-        { id: "nd2", engines: ["codex"], owners: [regular], fingerprint: nd2Fp },
-      ],
-    },
+    enableTelegramPoller: false, adminMetaPath, vmOpts: { userBase }, baseOwner: admin,
   });
   app.server.listen(0, "127.0.0.1");
   await once(app.server, "listening");
-  t.after(() => { app.shutdown(); app.server.close(); });
+  const coreUrl = "http://127.0.0.1:" + app.server.address().port;
+  const { publicApi } = createRelay({
+    dataDir: root, adminKey: "r".repeat(48), chatApiKey: internalKey, chatApiPort: app.server.address().port,
+  });
+  publicApi.listen(0, "127.0.0.1");
+  await once(publicApi, "listening");
+  const relayUrl = "http://127.0.0.1:" + publicApi.address().port;
+  const openStreams = [];
+  t.after(() => {
+    for (const reader of openStreams) { try { reader.cancel(); } catch {} }
+    publicApi.closeAllConnections();
+    publicApi.close();
+    app.shutdown();
+    app.server.closeAllConnections();
+    app.server.close();
+  });
 
-  const api = async (route, body, status = 200, account = regular) => {
-    const r = await fetch("http://127.0.0.1:" + app.server.address().port + "/app/api/" + route, {
-      method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
-      headers: { "x-amadeus-internal-key": internalKey, "x-amadeus-owner": account, "content-type": "application/json" },
+  const reqCore = async (actor, routePath, body, status = 200) => {
+    const r = await fetch(coreUrl + routePath, {
+      method: body ? "POST" : "GET",
+      body: body ? JSON.stringify(body) : undefined,
+      headers: { "x-amadeus-internal-key": internalKey, "x-amadeus-owner": actor, "content-type": "application/json" },
     });
     const data = await r.json();
-    assert.equal(r.status, status, JSON.stringify(data));
+    assert.equal(r.status, status, `${routePath}: ${JSON.stringify(data)}`);
     return data;
   };
 
-  // Offline nd1 should be visible but offline, and block turns with 503.
-  const offlineNodes = (await api("nodes", undefined, 200, regular)).nodes;
-  assert.equal(offlineNodes.find(n => n.id === "nd1")?.online, false);
-  await api("sessions", { nodeId: "nd1", engine: "codex", mirrorTelegram: false }, 503, regular);
+  async function pairAndConnect(nodeOwner, expectedId, engines) {
+    const issued = await reqCore(admin, "/admin/api/nodes", { owner: nodeOwner, action: "issue" });
+    const token = new URL(issued.invitation).hash.slice(1);
+    const key = randomBytes(32).toString("base64url");
+    const pairRes = await fetch(relayUrl + "/app/node/v4/pair", {
+      method: "POST",
+      body: JSON.stringify({ token, key }),
+    });
+    assert.equal(pairRes.status, 200);
+    const paired = await pairRes.json();
+    assert.deepEqual(paired, { id: expectedId, owner: nodeOwner });
 
-  // Untrusted nd2 claiming trustedNative is rejected by worker validation & Core hello check.
-  await assert.rejects(
-    serveNode(
-      tls.connect({ ...credentials(nd2Cert), port: app.nodes.listener.address().port, host: "127.0.0.1", servername: "localhost" }),
-      { id: "nd2", shared: true, trustedNative: true, titles: new Map(), userBase: sharedUserBase, engines: { codex: {} } }
-    ),
-    /trustedNative is only allowed/
-  );
+    const stream = await fetch(relayUrl + "/app/node/v4/connect", {
+      method: "POST",
+      headers: { authorization: "Bearer " + key },
+    });
+    assert.equal(stream.status, 200);
+    const session = stream.headers.get("x-node-session");
+    const reader = stream.body.getReader();
+    openStreams.push(reader);
 
-  // Connect real trusted native nd1 over mTLS with sharedStorage and allowHost.
-  const socket = tls.connect({
-    ...credentials(nd1Cert), port: app.nodes.listener.address().port, host: "127.0.0.1", servername: "localhost",
-  });
-  await once(socket, "secureConnect");
-  const seenTurns = [];
-  const makeStubEngine = (name) => ({
-    maxConcurrency: 3,
-    flexibleAgy: name === "agy",
-    listModels: async () => [{ id: name === "agy" ? "agy/test" : "openai/gpt-test", name: "test", isDefault: true }],
-    getRateLimits: async () => ({ ok: true, origin: "native-nd1" }),
-    async runTurn({ session, workspaceEnv, attachments, onThreadReady }) {
-      seenTurns.push({
-        owner: session.owner,
-        engine: name,
-        cwd: workspaceEnv.cwd,
-        unsandboxed: workspaceEnv.unsandboxed,
-        mounts: workspaceEnv.mounts,
-        workspaceHint: workspaceEnv.workspaceHint,
-        attachments: attachments.map(a => a.absPath),
-        hasCoreFilesFlag: Boolean(workspaceEnv.mcpAmadeus?.envMap?.AMADEUS_CORE_FILES),
+    const sendPacket = async (seq, payload) => {
+      const res = await fetch(relayUrl + "/app/node/v4/data", {
+        method: "POST",
+        body: JSON.stringify(payload) + "\n",
+        headers: { authorization: "Bearer " + session, "x-node-sequence": String(seq) },
       });
-      fs.writeFileSync(path.join(workspaceEnv.ownerRoot, "reply.txt"), "from-nd1");
-      onThreadReady({ engineThreadId: `${name}-thread-${seenTurns.length}`, engineCwd: workspaceEnv.cwd });
-      return { status: "complete", text: "ok\nMEDIA: /repo/reply.txt" };
-    },
-  });
+      assert.equal(res.status, 204);
+    };
 
-  const link = await serveNode(socket, {
-    id: "nd1", shared: true, trustedNative: true, sharedStorage: true, allowHost: true,
-    hostOwners: [admin, baseOwner], titles: new Map(), userBase: sharedUserBase,
-    engines: { codex: makeStubEngine("codex"), agy: makeStubEngine("agy") },
-  });
-  t.after(() => link.close());
+    await sendPacket(0, { id: "h1", method: "hello", args: { id: expectedId, engines, shared: true, version: 1 } });
 
-  // Check permissions: regular gets codex+agy, noCodex gets only agy, agyCeiling reflects flexibleAgy.
-  const regNd1 = (await api("nodes", undefined, 200, regular)).nodes.find(n => n.id === "nd1");
-  assert.deepEqual(regNd1, { id: "nd1", online: true, engines: ["codex", "agy"] });
-  const noCodexNd1 = (await api("nodes", undefined, 200, noCodex)).nodes.find(n => n.id === "nd1");
-  assert.deepEqual(noCodexNd1, { id: "nd1", online: true, engines: ["agy"] });
-  assert.equal(app.nodes.agyCeiling("nd1"), Infinity);
-  assert.equal(app.nodes.isTrustedNative("nd1"), true);
+    let seq = 1;
+    let buf = "";
+    (async () => {
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += Buffer.from(value).toString("utf8");
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!line) continue;
+            const msg = JSON.parse(line);
+            if (msg.method === "engine") {
+              const { engine, op } = msg.args;
+              let reply = {};
+              if (op === "listModels") {
+                reply = [{ id: engine === "agy" ? `agy/m-${expectedId}` : engine === "claude" ? `claude/m-${expectedId}` : `openai/m-${expectedId}`, name: expectedId, isDefault: true }];
+              } else if (op === "getRateLimits") {
+                reply = { ok: true, origin: expectedId };
+              }
+              await sendPacket(seq++, { id: msg.id, value: reply });
+            }
+          }
+        }
+      } catch {}
+    })();
 
-  // Regular user with personal VM subpath workspace + shared attachment -> sandboxed (/repo/sub), no exchange-* clutter.
-  const { session: regSess } = await api("sessions", {
-    nodeId: "nd1", engine: "codex", mirrorTelegram: false,
-    workspace: { mode: "vm", rootId: "personal", relPath: "sub", absPath: path.join(sharedUserBase, regular, "sub") },
-  }, 200, regular);
-  await api("sessions/send", {
-    sessionKey: regSess.key, message: "hi", attachments: [{ relPath: "input.txt", mime: "text/plain" }],
-  }, 200, regular);
-  for (let i = 0; i < 150 && app.chatOrchestrator.getActiveRun(regSess.key); i++) await delay(20);
+    for (let i = 0; i < 50 && !app.nodes.inspect(nodeOwner, expectedId)?.online; i++) await delay(20);
+    assert.equal(app.nodes.inspect(nodeOwner, expectedId)?.online, true);
+  }
 
-  assert.equal(seenTurns.length, 1);
-  assert.equal(seenTurns[0].unsandboxed, false);
-  assert.equal(seenTurns[0].cwd, "/repo/sub");
-  assert.equal(seenTurns[0].hasCoreFilesFlag, false);
-  assert.match(seenTurns[0].workspaceHint, /Amadeus VM workspace: \/repo\/sub/);
-  assert.equal(seenTurns[0].attachments[0], fs.realpathSync(path.join(sharedUserBase, regular, "input.txt")));
-  assert.equal(fs.readdirSync(path.join(sharedUserBase, regular)).some(n => n.startsWith("exchange-")), false);
-  const regHist = await api("sessions/history?key=" + encodeURIComponent(regSess.key), undefined, 200, regular);
-  assert.equal(regHist.messages.at(-1).files.length, 1);
-  assert.equal(regHist.messages.at(-1).files[0].name, "reply.txt");
+  // First node on AMADEUS_CORE_ONLY=1 gets nd1!
+  await pairAndConnect(alice, "nd1", ["codex", "agy"]);
+  assert.equal(app.nodes.access.holder("nd1"), alice);
+  assert.deepEqual(app.nodes.lookup(alice, "nd1"), { id: "nd1", online: true, engines: ["agy", "codex"], mine: true });
+  // Bob does NOT automatically inherit access to enrolled nd1 despite baseOwner/adminMeta codex:true!
+  assert.equal(app.nodes.inspect(bob, "nd1"), null);
+  assert.throws(() => app.nodes.lookup(bob, "nd1"), /нет доступа/);
 
-  // Regular user attempting mode: "host" is stripped/sandboxed (never unsandboxed).
-  const { session: regHostAttempt } = await api("sessions", {
-    nodeId: "nd1", engine: "codex", mirrorTelegram: false,
-    workspace: { mode: "host", name: "vm Amadeus" },
-  }, 200, regular);
-  await api("sessions/send", { sessionKey: regHostAttempt.key, message: "try host" }, 200, regular);
-  for (let i = 0; i < 150 && app.chatOrchestrator.getActiveRun(regHostAttempt.key); i++) await delay(20);
-  assert.equal(seenTurns[1].unsandboxed, false);
+  // Alice grants codex on nd1 to Bob via node_grants (identical to nd2+)
+  await reqCore(alice, "/admin/api/node-access", { action: "grant", id: "nd1", target: bob, engine: "codex", enabled: true });
+  assert.deepEqual(app.nodes.lookup(bob, "nd1"), { id: "nd1", online: true, engines: ["codex"], mine: false });
+  await reqCore(alice, "/admin/api/node-access", { action: "grant", id: "nd1", target: bob, engine: "codex", enabled: false });
+  assert.equal(app.nodes.inspect(bob, "nd1"), null);
 
-  // Admin with mode: "host" on trusted native nd1 runs unsandboxed with host cwd.
-  const { session: adminHostSess } = await api("sessions", {
-    nodeId: "nd1", engine: "codex", mirrorTelegram: false,
-    workspace: { mode: "host", name: "vm Amadeus" },
-  }, 200, admin);
-  await api("sessions/send", { sessionKey: adminHostSess.key, message: "host turn" }, 200, admin);
-  for (let i = 0; i < 150 && app.chatOrchestrator.getActiveRun(adminHostSess.key); i++) await delay(20);
-  assert.equal(seenTurns[2].unsandboxed, true);
-  assert.equal(seenTurns[2].cwd, path.join(sharedUserBase, admin));
-  assert.match(seenTurns[2].workspaceHint, /Amadeus host VM workspace/);
+  // Enroll nd2 for Alice (guest codex shared with Bob), skip to num=4 so Bob's own node becomes nd5!
+  await pairAndConnect(alice, "nd2", ["codex"]);
+  await reqCore(alice, "/admin/api/node-access", { action: "grant", id: "nd2", target: bob, engine: "codex", enabled: true });
+  app.db.rawDb.exec("INSERT INTO node_enrollments (num, owner, expires, revoked) VALUES (4, '364441410', 0, 1)");
+  await pairAndConnect(bob, "nd5", ["codex", "agy", "claude"]);
+
+  // Bob sees his own nd5 (mine: true) sorted BEFORE guest nd2 (mine: false)
+  const bobNodes = (await reqCore(bob, "/app/api/nodes")).nodes;
+  assert.deepEqual(bobNodes.map(n => [n.id, n.mine]), [["nd5", true], ["nd2", false]]);
+
+  // Default models, limits, and new dialog creation without explicit nodeId pick Bob's own nd5 over guest nd2!
+  const bobModels = await reqCore(bob, "/app/api/models");
+  assert.equal(bobModels.nodeId, "nd5");
+  const bobLimits = await reqCore(bob, "/app/api/limits?source=codex");
+  assert.equal(bobLimits.nodeId, "nd5");
+  assert.equal(bobLimits.codex.origin, "nd5");
+
+  const { session: bobDefaultSess } = await reqCore(bob, "/app/api/sessions", { title: "Bob default", mirrorTelegram: false });
+  assert.equal(bobDefaultSess.nodeId, "nd5");
+
+  const { session: bobAgySess } = await reqCore(bob, "/app/api/sessions", { title: "Bob agy", engine: "agy", mirrorTelegram: false });
+  assert.equal(bobAgySess.nodeId, "nd5");
+  assert.equal(bobAgySess.engine, "agy");
 });
 
 test("Turn limit tracker bounds oversized commands/execs, throttles checkpoints and formats agent feedback", async () => {
@@ -930,77 +962,4 @@ test("Node wire drops oversized/backpressured streaming progress without killing
   const thirdPrompt = promptsSeen.find(p => p.key === sessA.key && p.text.includes("third-turn"));
   assert.ok(thirdPrompt, "expected third turn prompt");
   assert.doesNotMatch(thirdPrompt.text, /обратная связь по защитным ограничителям/);
-});
-
-test("native node release manager verifies Hub bundles, switches versions, rolls back failed trials, and cleans old releases", async t => {
-  const { generateKeyPairSync } = await import("node:crypto");
-  const { createNativeReleaseManager } = await import("../amadeus-node/native-release.mjs");
-  const { pack } = await import("../amadeus-node/docker/pack.mjs");
-
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const pubB64 = publicKey.export({ type: "spki", format: "der" }).toString("base64");
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-native-rel-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-
-  const baseDir = path.join(root, "node");
-  const releasesDir = path.join(baseDir, "releases");
-  fs.mkdirSync(path.join(baseDir, "services/amadeus-node"), { recursive: true });
-  fs.mkdirSync(path.join(baseDir, "services/amadeus-chat-api/persona"), { recursive: true });
-  fs.mkdirSync(path.join(baseDir, "services/amadeus-chat-api/public"), { recursive: true });
-  fs.writeFileSync(path.join(baseDir, "services/amadeus-node/node-version.mjs"), "export const NODE_VERSION = 100;\n");
-  fs.writeFileSync(path.join(baseDir, "services/amadeus-chat-api/persona/kurisu.md"), "persona-v1\n");
-  fs.writeFileSync(path.join(baseDir, "services/amadeus-chat-api/public/framemono-guide.html"), "<html>guide</html>\n");
-
-  const servicesRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const commit = "a".repeat(40);
-  const b101 = pack(101, commit, privateKey, {}, servicesRoot).toString("base64");
-  const b102 = pack(102, commit, privateKey, {}, servicesRoot).toString("base64");
-
-  // 1. Initial boot uses bundled version 100.
-  const m1 = createNativeReleaseManager({ baseDir, releasesDir, publicKey: pubB64 });
-  const r1 = m1.boot();
-  assert.equal(r1.version, 100);
-  assert.equal(r1.isTrial, false);
-  assert.equal(r1.runtimeRoot, path.join(baseDir, "services"));
-
-  // Reject tampered signature and mismatched target version.
-  assert.throws(() => m1.stage(101, Buffer.from("{\"data\":\"eA==\",\"signature\":\"eA==\"}").toString("base64")), /signature/i);
-  assert.throws(() => m1.stage(105, b101), /mismatch/i);
-
-  // 2. Stage & apply v101 -> next boot extracts v101 as trial with static assets copied.
-  assert.equal(m1.stage(101, b101), 101);
-  assert.equal(m1.apply(101), 101);
-
-  const m2 = createNativeReleaseManager({ baseDir, releasesDir, publicKey: pubB64 });
-  const r2 = m2.boot();
-  assert.equal(r2.version, 101);
-  assert.equal(r2.isTrial, true);
-  assert.equal(r2.runtimeRoot, path.join(releasesDir, "v101"));
-  assert.equal(fs.readFileSync(path.join(r2.runtimeRoot, "amadeus-chat-api/persona/kurisu.md"), "utf8"), "persona-v1\n");
-  assert.equal(fs.readFileSync(path.join(r2.runtimeRoot, "amadeus-chat-api/public/framemono-guide.html"), "utf8"), "<html>guide</html>\n");
-  assert.ok(fs.existsSync(path.join(r2.runtimeRoot, "amadeus-node/worker.mjs")));
-  m2.markReady(101);
-
-  // 3. Stage & apply v102, simulate crash before markReady -> next boot rolls back to v101 and won't loop on v102.
-  assert.equal(m2.stage(102, b102), 102);
-  assert.equal(m2.apply(102), 102);
-
-  const m3 = createNativeReleaseManager({ baseDir, releasesDir, publicKey: pubB64 });
-  const r3 = m3.boot();
-  assert.equal(r3.version, 102);
-  assert.equal(r3.isTrial, true);
-  // Crash before markReady(102)!
-
-  // Also leave stale files to verify cleanup.
-  fs.writeFileSync(path.join(releasesDir, "release-99"), "old");
-  fs.mkdirSync(path.join(releasesDir, "v99"), { recursive: true });
-
-  const m4 = createNativeReleaseManager({ baseDir, releasesDir, publicKey: pubB64 });
-  const r4 = m4.boot();
-  assert.equal(r4.version, 101);
-  assert.equal(r4.isTrial, false);
-  assert.equal(m4.stage(102, b102), 0);
-  assert.equal(fs.existsSync(path.join(releasesDir, "release-99")), false);
-  assert.equal(fs.existsSync(path.join(releasesDir, "v99")), false);
-  assert.equal(fs.existsSync(path.join(releasesDir, "v102")), false);
 });

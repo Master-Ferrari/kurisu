@@ -2,7 +2,6 @@ import { createNodeUpdates } from "./node-updates.mjs";
 import { createNodeAccess } from "./node-access.mjs";
 import { createEnrollment } from "./node-enrollment.mjs";
 import tls from "node:tls";
-import { workspaceItems } from "./sandbox.mjs";
 import { channel, credentials, protocol } from "./node-wire.mjs";
 import { remoteEngine, forwardTool, forwardMcpOpen, forwardMcpData, forwardMcpClose } from "./remote-engine.mjs";
 
@@ -27,26 +26,17 @@ export function createNodeRegistry({ codexEngine, agyEngine, claudeEngine = null
   let listener;
   if (config) {
     const listenHost = config.host ?? "127.0.0.1";
-    const isLoopback = listenHost === "127.0.0.1" || listenHost === "::1";
     for (const entry of config.nodes) {
       const { id, fingerprint, owners, engines, trustedNative } = entry;
-      const isTrustedNd1 = id === "nd1" && trustedNative === true && !routes.has("nd1") && isLoopback;
-      const ownersValid = isTrustedNd1 && (owners === undefined || owners === null)
-        ? true
-        : Array.isArray(owners) && owners.length > 0 && !owners.some(o => typeof o !== "string" || !o);
-      if (!/^nd[1-9]\d{0,5}$/.test(id) || (id === "nd1" && !isTrustedNd1) || routes.has(id) || peers.has(fingerprint) ||
-          (trustedNative && !isTrustedNd1) ||
+      const ownersValid = Array.isArray(owners) && owners.length > 0 && !owners.some(o => typeof o !== "string" || !o);
+      if (!/^nd[1-9]\d{0,5}$/.test(id) || routes.has(id) || peers.has(fingerprint) ||
+          trustedNative !== undefined ||
           !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(fingerprint) ||
           !ownersValid ||
           !Array.isArray(engines) || !engines.length || engines.some(e => !KNOWN_ENGINES.includes(e))) {
         throw new Error("invalid Amadeus node config: " + id);
       }
-      const route = {
-        engines,
-        ...(Array.isArray(owners) && owners.length ? { owners } : {}),
-        id,
-        ...(isTrustedNd1 ? { trustedNative: true } : {}),
-      };
+      const route = { engines, owners, id };
       routes.set(id, route);
       peers.set(fingerprint, route);
     }
@@ -65,7 +55,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, claudeEngine = null
     const link = channel(socket, (method, args, notify) => {
       if (method === "hello" && !route.link) {
         if (!Array.isArray(args?.engines) || socket.destroyed) return socket.destroy();
-        if (route.trustedNative ? args.trustedNative !== true : (args.trustedNative || args.sharedStorage)) {
+        if (args.trustedNative || args.sharedStorage) {
           return socket.destroy();
         }
         const available = (route.onHello ? KNOWN_ENGINES : route.engines).filter(e => args.engines.includes(e));
@@ -76,8 +66,6 @@ export function createNodeRegistry({ codexEngine, agyEngine, claudeEngine = null
           version: nodeVersion,
           supportsStage: nodeVersion !== null,
           shared: args.shared === true, legacy: args.shared === undefined,
-          trustedNative: Boolean(route.trustedNative),
-          sharedStorage: Boolean(route.trustedNative && args.sharedStorage === true),
           flexibleAgy: args.flexibleAgy === true,
           capacity: Math.max(1, Number(args.capacity) || 1) };
         notifyLinkChange(route.id);
@@ -107,13 +95,14 @@ export function createNodeRegistry({ codexEngine, agyEngine, claudeEngine = null
     if (!route) return null;
     const holder = access?.holder(id);
     const available = route.link?.available || route.engines;
+    const mine = Boolean(holder ? owner === holder : (route.owners ? route.owners.includes(owner) : route.local != null));
     if (holder) {
       if (!access.active(owner) || (route.holder && !access.active(holder))) return null;
       const engines = available.filter(engine => access.permits(owner, id, engine));
-      if (!engines.length && owner !== holder && id !== "nd1") return null;
+      if (!engines.length && owner !== holder && !route.local) return null;
       const online = !!(route.local || (route.link && (owner === holder || route.link.shared)));
       const name = access.nameOf(id);
-      return name ? { id, name, online, engines } : { id, online, engines };
+      return name ? { id, name, online, engines, mine } : { id, online, engines, mine };
     }
     if (route.owners && !route.owners.includes(owner)) return null;
     const engines = available.filter(engine =>
@@ -122,7 +111,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, claudeEngine = null
         : engine === "claude"
           ? Boolean(adminService.hasClaudeAccess?.(owner))
           : (adminService.hasCodexAccess?.(owner) ?? true));
-    return { id, online: Boolean(route.local || route.link), engines };
+    return { id, online: Boolean(route.local || route.link), engines, mine };
   }
   function lookup(owner, id) {
     const node = inspect(String(owner), id);
@@ -169,20 +158,14 @@ export function createNodeRegistry({ codexEngine, agyEngine, claudeEngine = null
       if (engine?.flexibleAgy) return Infinity;
       return engine?.capacity || engine?.maxConcurrency || (engine?.reserveTurn ? 1 : Infinity);
     },
-    isTrustedNative(id) {
-      return Boolean(routes.get(String(id || ""))?.trustedNative);
-    },
     list(owner) {
-      return [...routes.keys()].map(id => inspect(String(owner), id)).filter(n => n?.engines.length);
+      return [...routes.keys()]
+        .map(id => inspect(String(owner), id))
+        .filter(n => n?.engines.length)
+        .sort((a, b) => Number(b.mine) - Number(a.mine));
     },
     async models(session) { return resolve(session).listModels(); },
-    checkWorkspace(id, workspace) {
-      const route = routes.get(id);
-      const allowHost = id === "nd1" && Boolean(route?.local || route?.trustedNative);
-      if (!allowHost && workspaceItems(workspace).some(w => w.mode === "host")) {
-        fail(400, "прямой доступ к хосту недоступен на удалённой ноде");
-      }
-    },
+    checkWorkspace() {},
     close() {
       updates.close();
       for (const socket of sockets) socket.destroy();

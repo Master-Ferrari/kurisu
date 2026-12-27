@@ -16,8 +16,11 @@ for file in "$api"/*.mjs "$relay"/*.mjs; do
   cp "$file" "$stage/core/$file"
 done
 cp -r "$api"/{public,persona,routes,plugin-sqlite.py} "$stage/core/$api/"
-cp "$worker"/{start.mjs,worker.mjs,native-release.mjs,node-version.mjs,README.md,amadeus-node.service} "$stage/node/$worker/"
-cp "$worker/docker/release.mjs" "$stage/node/$worker/docker/"
+cp "$worker"/{worker.mjs,node-version.mjs,README.md} "$stage/node/$worker/"
+for file in "$worker"/docker/*; do
+  case "${file##*/}" in test*) continue;; esac
+  cp "$file" "$stage/node/$worker/docker/"
+done
 cp "$api"/{agy-engine,agy-process-queue,claude-engine,codex-engine,context-usage,diff-utils,media-store,sandbox,amadeus-pc-mcp,amadeus-mcp-bridge,user-scope,node-wire,node-files}.mjs "$stage/node/$api/"
 cp "$api"/public/modules/{mcp-descriptions,prompt-templates}.js "$stage/node/$api/public/modules/"
 cp -r "$api/persona" "$stage/node/$api/"
@@ -31,7 +34,7 @@ for role in core node; do
     if [[ $role == core ]]; then
       node --input-type=module -e "await import('./$api/server.mjs'); await import('./$relay/relay.mjs')"
     else
-      node --input-type=module -e "await import('./$worker/worker.mjs'); await import('./$worker/native-release.mjs'); await import('./$api/agy-engine.mjs'); await import('./$api/claude-engine.mjs'); await import('./$api/codex-engine.mjs')"
+      node --input-type=module -e "await import('./$worker/worker.mjs'); await import('./$worker/docker/release.mjs'); await import('./$api/agy-engine.mjs'); await import('./$api/claude-engine.mjs'); await import('./$api/codex-engine.mjs')"
     fi
     echo "${GITHUB_SHA:-development}" > REVISION
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$out/amadeus-$role.tar.gz" .

@@ -146,7 +146,12 @@ function buildDialogDefaultsSection({
   const fitButton = (text, width = fieldWidth) => `[${fitText(text.slice(1, -1), width - 2, true)}]`;
 
   const nodes = state.nodes || [];
-  const node = nodes.find((n) => n.id === m.nodeId) || nodes.find((n) => n.online) || nodes[0];
+  const node =
+    nodes.find((n) => n.id === m.nodeId) ||
+    nodes.find((n) => n.online && n.mine) ||
+    nodes.find((n) => n.online) ||
+    nodes.find((n) => n.mine) ||
+    nodes[0];
   const nodeId = node?.id || m.nodeId || 'nd1';
   const models = state.nodeModels?.[nodeId] || (nodeId === 'nd1' ? state.models : null) || state.models || [];
   const canCodex = node?.engines ? node.engines.includes('codex') : state.me?.codexEnabled !== false;
@@ -369,8 +374,12 @@ function resolveDefaultModalNodeId(nodes, preferred = '') {
   const list = Array.isArray(nodes) ? nodes.filter(Boolean) : [];
   if (!list.length) return pref || 'nd1';
   if (pref && list.some((n) => n.id === pref && n.online)) return pref;
+  const ownOnline = list.find((n) => n.online && n.mine);
+  if (ownOnline?.id) return ownOnline.id;
   const firstOnline = list.find((n) => n.online);
   if (firstOnline?.id) return firstOnline.id;
+  const ownAny = list.find((n) => n.mine);
+  if (ownAny?.id) return ownAny.id;
   if (pref && list.some((n) => n.id === pref)) return pref;
   return list[0]?.id || pref || 'nd1';
 }

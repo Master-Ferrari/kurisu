@@ -732,14 +732,9 @@ export function enrichDiffEntries(entries, { owner = "", workspace = null, mount
   const ownerStr = String(owner || "");
   const storageRoot = ownerStr ? path.resolve(userBase, ownerStr).replace(/\\/g, "/") : "";
   const wsItems = workspaceItems(workspace);
-  const vmItem = wsItems.find((i) => i.mode === "vm") || null;
   const pcItems = wsItems.filter((i) => i.mode === "pc");
-  const wsMode = workspace?.mode || "none";
-  const wsVmAbs = vmItem?.absPath ? String(vmItem.absPath).replace(/\\/g, "/").replace(/\/+$/, "") : "";
   const wsPcLocal = pcItems.find((i) => i.localPath)?.localPath?.trim() || "";
   const wsPcLocals = pcItems.map((i) => String(i.localPath || "").trim()).filter(Boolean);
-  // wsVmAbs & wsPcLocal computed above from workspaceItems
-  // wsPcLocal computed above from workspaceItems
 
   return entries.map((e) => {
     const rawPath = String(e.path || "").trim();
@@ -761,8 +756,6 @@ export function enrichDiffEntries(entries, { owner = "", workspace = null, mount
         const parts = storageRel ? storageRel.split("/") : [];
         storageDir = parts.length > 1 ? parts.slice(0, -1).join("/") : ".";
         displayPath = storageRel || path.posix.basename(absVm);
-      } else if (wsVmAbs && absVm.startsWith(wsVmAbs + "/")) {
-        displayPath = absVm.slice(wsVmAbs.length + 1);
       }
     } else if (isWinAbs) {
       explorerPath = rawPath;
@@ -774,13 +767,6 @@ export function enrichDiffEntries(entries, { owner = "", workspace = null, mount
           break;
         }
       }
-      if (false && wsPcLocal) {
-        const lowBase = wsPcLocal.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-        const lowRaw = rawPath.replace(/\//g, "\\").toLowerCase();
-        if (lowRaw.startsWith(lowBase + "\\")) {
-          displayPath = rawPath.slice(lowBase.length + 1).replace(/\\/g, "/");
-        }
-      }
     } else {
       // Relative path
       const cleanRel = normPosix.replace(/^\.\//, "");
@@ -789,13 +775,6 @@ export function enrichDiffEntries(entries, { owner = "", workspace = null, mount
         explorerPath = joinWinOrPosix(wsPcLocal, cleanRel);
       } else if (isPcHint) {
         explorerPath = cleanRel;
-      } else if (wsVmAbs) {
-        absVm = path.posix.resolve(wsVmAbs, cleanRel);
-        if (storageRoot && absVm.startsWith(storageRoot + "/")) {
-          storageRel = absVm.slice(storageRoot.length + 1);
-          const parts = storageRel ? storageRel.split("/") : [];
-          storageDir = parts.length > 1 ? parts.slice(0, -1).join("/") : ".";
-        }
       } else if (storageRoot) {
         const candidate = path.posix.resolve(storageRoot, cleanRel);
         if (candidate.startsWith(storageRoot + "/")) {

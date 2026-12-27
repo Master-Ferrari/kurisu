@@ -234,14 +234,12 @@ export function hostPath(mounts, file) {
   return mount ? path.join(mount.host, path.relative(mount.guest, file)) : file;
 }
 
-// Resolve a guest sandbox path (/repo/..., /files/..., /project-N/...) to a real host path
-// within the owner's sandbox mounts. Non-guest paths are returned unchanged.
+// Resolve a guest sandbox path (/repo/..., /files/...) to a real host path
+// within the owner's cloud storage directory (/data/users/<owner>). Non-guest paths are returned unchanged.
 export function resolveSandboxHostPath({
   owner,
   rawPath,
-  sessionWorkspace = null,
   userBase = DEFAULT_USER_BASE,
-  isAdmin = false,
 } = {}) {
   const file = String(rawPath || "").trim();
   if (!file || !path.isAbsolute(file)) return file;
@@ -255,24 +253,11 @@ export function resolveSandboxHostPath({
   const ownerStr = String(owner || "").trim();
   if (!ownerStr) return null;
   const ownerRoot = path.join(userBase || DEFAULT_USER_BASE, ownerStr);
-  const extraBindDirs = [];
-  if (isAdmin && sessionWorkspace) {
-    const vmItem = workspaceItems(sessionWorkspace).find((i) => i.mode === "vm");
-    if (vmItem && typeof vmItem.absPath === "string" && vmItem.absPath) {
-      const candidate = path.resolve(vmItem.absPath);
-      if (fs.existsSync(candidate) && !isSubpathOrSame(ownerRoot, candidate)) {
-        extraBindDirs.push(candidate);
-      }
-    }
+  if (file === "/repo" || file.startsWith("/repo/")) {
+    return hostFilePath([{ host: ownerRoot, guest: "/repo" }], file, true);
   }
-  const mounts = repoMounts(ownerRoot, extraBindDirs);
-  const resolved = hostFilePath(mounts, file, true);
-  if (resolved) return resolved;
-  // Fallback to owner's personal storage if session workspace changed after the link was created.
-  if (file.startsWith("/repo/") || file.startsWith("/files/")) {
-    const guest = file.startsWith("/files/") ? "/files" : "/repo";
-    const fallback = hostFilePath([{ host: ownerRoot, guest }], file, true);
-    if (fallback) return fallback;
+  if (file === "/files" || file.startsWith("/files/")) {
+    return hostFilePath([{ host: ownerRoot, guest: "/files" }], file, true);
   }
   return null;
 }
@@ -309,17 +294,8 @@ export function normalizeWsRelPath(raw) {
 
 function normalizeLeafWorkspace(ws) {
   if (!ws || typeof ws !== "object") return null;
-  if (ws.mode === "host") {
-    return { mode: "host", name: "vm Amadeus" };
-  }
-  if (ws.mode === "vm" && typeof ws.absPath === "string" && ws.absPath) {
-    return {
-      mode: "vm",
-      ...(ws.rootId ? { rootId: String(ws.rootId) } : {}),
-      relPath: String(ws.relPath || "."),
-      absPath: String(ws.absPath),
-      ...(ws.name ? { name: String(ws.name).slice(0, 120) } : {}),
-    };
+  if (ws.mode === "host" || ws.mode === "vm") {
+    return null;
   }
   if (ws.mode === "pc") {
     return {
@@ -351,8 +327,6 @@ function normalizeLeafWorkspace(ws) {
 
 function workspaceItemKey(item) {
   if (!item || typeof item !== "object") return "";
-  if (item.mode === "vm") return "vm";
-  if (item.mode === "host") return "host";
   if (item.mode === "pc") {
     const device = item.bindingId ? 'b:' + item.bindingId : item.deviceId ? 'd:' + item.deviceId :
       'l:' + String(item.deviceLabel || item.name || "pc").trim().toLowerCase();
@@ -392,24 +366,19 @@ export function normalizeWorkspaceSpec(ws) {
   return normalizeLeafWorkspace(ws) || { mode: "none" };
 }
 
-export function filterAllowedWorkspace(ws, { isAdmin = false, allowVm = true } = {}) {
-  const items = workspaceItems(ws).filter(
-    (i) => (isAdmin || i.mode !== "host") && (allowVm || i.mode !== "vm")
-  );
-  return normalizeWorkspaceSpec({ mode: "multi", items });
+export function filterAllowedWorkspace(ws) {
+  return normalizeWorkspaceSpec(ws);
 }
 
 /**
- * Resolves the safe working directory on the VM and optional PC MCP bridge configuration
- * for a session (`workspace.mode`: `'none'` | `'vm'` | `'pc'` | `'host'` | `'multi'`).
+ * Resolves the safe working directory and optional PC/WS MCP bridge configuration
+ * for a session (`workspace.mode`: `'none'` | `'pc'` | `'ws'` | `'multi'`).
  */
 export function resolveExecutionWorkspace({
   session,
   userBase = DEFAULT_USER_BASE,
   pcWorkspaceProxy = null,
   pcApiUrl = "",
-  isAdmin = false,
-  allowVm = true,
   bwrapBin = DEFAULT_BWRAP_BIN,
   clientMcps = null,
   sessionMcps = null,
@@ -417,7 +386,6 @@ export function resolveExecutionWorkspace({
   availableWorkspaces = null,
   clientDeviceId = "",
   tokenLease = null,
-  sandboxedRemote = false,
 }) {
   const owner = String(session.owner);
   const leaseOpts = tokenLease && typeof tokenLease === "object"
@@ -427,15 +395,13 @@ export function resolveExecutionWorkspace({
       }
     : {};
   const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
-  const items = workspaceItems(session.workspace);
-  const hostItem = items.find((i) => i.mode === "host") || null;
-  const vmItem = allowVm ? items.find((i) => i.mode === "vm") || null : null;
+  const normalizedWorkspace = normalizeWorkspaceSpec(session.workspace);
+  const items = workspaceItems(normalizedWorkspace);
   const pcItems = items.filter((i) => i.mode === "pc");
   const wsEnvItems = items.filter((i) => i.mode === "ws");
 
-  let cwd = ownerRoot;
   const extraBindDirs = [];
-  let unsandboxed = false;
+  const unsandboxed = false;
   let mcpPc = null;
   let senderPc = "";
   let mcpAmadeus = null;
@@ -466,46 +432,9 @@ export function resolveExecutionWorkspace({
     };
   }
 
-  let vmRoot = "";
-  if (vmItem && typeof vmItem.absPath === "string" && vmItem.absPath) {
-    const candidate = path.resolve(vmItem.absPath);
-    if (fs.existsSync(candidate)) {
-      if (isSubpathOrSame(ownerRoot, candidate)) {
-        cwd = candidate;
-        vmRoot = candidate;
-      } else if (isAdmin) {
-        cwd = candidate;
-        vmRoot = candidate;
-        extraBindDirs.push(candidate);
-      }
-    }
-  }
-
-  const hostActive = Boolean(hostItem && isAdmin);
-  const mounts = !hostActive && (usesSandbox(owner, bwrapBin) || sandboxedRemote) ? repoMounts(ownerRoot, extraBindDirs) : [];
-  const agentCwd = agentPath(mounts, cwd);
-  if (vmItem) {
-    const isPersonalRoot = cwd === ownerRoot && (!vmItem.relPath || vmItem.relPath === ".");
-    if (isPersonalRoot && !session.readOnly) {
-      try {
-        fs.mkdirSync(path.join(ownerRoot, "noproject"), { recursive: true, mode: 0o700 });
-      } catch {}
-    }
-    const noProjNote = isPersonalRoot
-      ? `. При необходимости работать вне конкретного проекта используй ${path.posix.join(agentCwd, "noproject")}.`
-      : "";
-    hintParts.push(
-      session.nodeId && session.nodeId !== "nd1"
-        ? "[Use amadeus.core_files for the selected folder on Core. /repo is local to this node.]"
-        : `[Amadeus VM workspace: ${agentCwd}${session.readOnly ? " (READ-ONLY)" : ""}${noProjNote}]`
-    );
-  }
-  if (hostActive) {
-    unsandboxed = true;
-    hintParts.push(
-      `[Amadeus host VM workspace (vm Amadeus): ${cwd}. Running directly on the host VM without bwrap sandbox or filesystem restrictions.${session.readOnly ? " (READ-ONLY)" : ""}]`
-    );
-  }
+  const vmRoot = "";
+  const mounts = usesSandbox(owner, bwrapBin) ? repoMounts(ownerRoot, extraBindDirs) : [];
+  const agentCwd = agentPath(mounts, ownerRoot);
 
   if ((pcItems.length > 0 || wsEnvItems.length > 0) && pcWorkspaceProxy && pcApiUrl) {
     // Never guess a PC number from the selection order if the relay is unavailable.
@@ -577,22 +506,14 @@ export function resolveExecutionWorkspace({
     for (const w of wsTargets) {
       transferTargets.push(`${w.alias} (${formatWsDesc(w)})`);
     }
-    if (vmRoot) {
-      const vmLbl =
-        vmItem.relPath && vmItem.relPath !== "." ? `сервер Amadeus/${vmItem.relPath}` : "сервер Amadeus";
-      transferTargets.push(`vm (${vmLbl})`);
-    }
-    if (hostActive) {
-      transferTargets.push("host (vm Amadeus)");
-    }
 
-    const transferEnabled = totalTargets >= 2 || Boolean(vmRoot) || hostActive;
+    const transferEnabled = totalTargets >= 2;
     const token = pcWorkspaceProxy.mintToken({
       owner,
       sessionKey: session.key,
       purpose: "pc",
       ...leaseOpts,
-      workspaceKey: JSON.stringify(normalizeWorkspaceSpec(session.workspace)),
+      workspaceKey: JSON.stringify(normalizedWorkspace),
       bindingId: pcs[0]?.bindingId || "",
       deviceId: pcs[0]?.deviceId || "",
       deviceLabel: pcs[0]?.deviceLabel || "",
@@ -601,9 +522,6 @@ export function resolveExecutionWorkspace({
       name: pcs[0]?.name || wsTargets[0]?.name || "",
       pcs,
       workspaces: wsTargets,
-      vmRoot,
-      hostEnabled: hostActive,
-      hostCwd: hostActive ? cwd : "",
       transferEnabled,
       readOnly: Boolean(session.readOnly),
     });
@@ -907,7 +825,6 @@ export function resolveExecutionWorkspace({
 
   return {
     ownerRoot,
-    vmRoot,
     mounts,
     cwd: agentCwd,
     extraBindDirs,

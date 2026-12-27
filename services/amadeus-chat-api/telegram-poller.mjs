@@ -291,12 +291,15 @@ export function createTelegramPoller({
       const info = nodes.inspect(owner, pref);
       if (info && info.online && info.engines?.length) return info;
     }
-    if (nodes.inspect) {
-      const nd1 = nodes.inspect(owner, "nd1");
-      if (nd1 && nd1.online && nd1.engines?.length) return nd1;
-    }
     const list = nodes.list?.(owner) || [];
-    return list.find((n) => n.online && n.engines?.length) || list.find((n) => n.engines?.length) || null;
+    const online = list.filter((n) => n.online && n.engines?.length);
+    return (
+      online.find((n) => n.mine) ||
+      online[0] ||
+      list.find((n) => n.mine && n.engines?.length) ||
+      list.find((n) => n.engines?.length) ||
+      (nodes.inspect ? nodes.inspect(owner, "nd1") : null)
+    );
   }
 
   async function listModelsForOwner(owner, engine, nodeId = "") {
@@ -366,29 +369,7 @@ export function createTelegramPoller({
       : "medium";
     const thinkingLevel = userLimits ? userLimits.clampThinking(owner, engine, rawThinking) : rawThinking;
     const rawWs = defs.workspace || { mode: "none" };
-    let safeWs = filterAllowedWorkspace(rawWs, { isAdmin, allowVm });
-    if (nodes?.checkWorkspace) {
-      try {
-        nodes.checkWorkspace(nodeId, safeWs);
-      } catch {
-        const items = workspaceItems(safeWs).filter((w) => w.mode !== "host");
-        safeWs = items.length === 0 ? { mode: "none" } : items.length === 1 ? items[0] : { mode: "multi", items };
-      }
-    }
-
-    if (allowVm && workspaceItems(safeWs).length === 0) {
-      const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
-      try {
-        fs.mkdirSync(path.join(ownerRoot, "noproject"), { recursive: true, mode: 0o700 });
-      } catch {}
-      safeWs = {
-        mode: "vm",
-        rootId: "personal",
-        relPath: ".",
-        absPath: ownerRoot,
-        name: "сервер Amadeus",
-      };
-    }
+    const safeWs = filterAllowedWorkspace(rawWs);
 
     const cleanTitle =
       String(title || "").trim().slice(0, 120) || (threadId === 0 ? "telegram" : "");

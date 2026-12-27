@@ -196,9 +196,6 @@ export function createPcWorkspaceProxy({
     name = "",
     pcs = null,
     workspaces: scopeWorkspaces = null,
-    vmRoot = "",
-    hostEnabled = false,
-    hostCwd = "",
     transferEnabled = false,
     readOnly = false,
     autoApprove = false,
@@ -260,9 +257,6 @@ export function createPcWorkspaceProxy({
       mcpName: String(mcpName || "").trim().toLowerCase(),
       pcs: normalizedPcs,
       workspaces: normalizedWorkspaces,
-      vmRoot: String(vmRoot || "").trim(),
-      hostEnabled: Boolean(hostEnabled),
-      hostCwd: String(hostCwd || "").trim(),
       transferEnabled: Boolean(transferEnabled),
       readOnly: Boolean(readOnly),
       autoApprove: Boolean(autoApprove),
@@ -284,9 +278,6 @@ export function createPcWorkspaceProxy({
       scope.mcpName,
       scope.pcs,
       scope.workspaces,
-      scope.vmRoot,
-      scope.hostEnabled,
-      scope.hostCwd,
       scope.transferEnabled,
       scope.readOnly,
       scope.autoApprove,
@@ -915,58 +906,13 @@ export function createPcWorkspaceProxy({
     for (const w of wsList) {
       out.push(formatTargetSummaryItem({ kind: "ws", ...w }));
     }
-    if (scope?.vmRoot) out.push("vm (сервер Amadeus)");
-    if (scope?.hostEnabled) out.push("host (vm Amadeus)");
     return out.join(", ");
   }
 
   async function resolveTransferEndpoint(scope, rawEndpoint) {
     const raw = String(rawEndpoint ?? "").trim();
-    const low = raw.toLowerCase();
     if (!raw) {
       return { ok: false, error: `Endpoint is required. Available: ${describeTransferEndpoints(scope)}.` };
-    }
-    if (low === "host" || low === "vm amadeus" || low === "minebot") {
-      if (!scope?.hostEnabled) {
-        return { ok: false, error: "Environment 'host' (vm Amadeus) is not attached to this chat." };
-      }
-      const rootReal = scope.hostCwd ? await fsp.realpath(scope.hostCwd).catch(() => scope.hostCwd) : "/";
-      return {
-        ok: true,
-        kind: "host",
-        id: "host",
-        label: "host (vm Amadeus)",
-        rootReal,
-        allowAbsolute: true,
-        unrestricted: true,
-      };
-    }
-    if (low === "vm" || low === "server" || low === "сервер" || low === "сервер amadeus") {
-      if (scope?.vmRoot) {
-        const rootReal = await fsp.realpath(scope.vmRoot);
-        return {
-          ok: true,
-          kind: "vm",
-          id: "vm",
-          label: "vm (сервер Amadeus)",
-          rootReal,
-          allowAbsolute: false,
-          unrestricted: false,
-        };
-      }
-      if (scope?.hostEnabled) {
-        const rootReal = scope.hostCwd ? await fsp.realpath(scope.hostCwd).catch(() => scope.hostCwd) : "/";
-        return {
-          ok: true,
-          kind: "host",
-          id: "host",
-          label: "host (vm Amadeus)",
-          rootReal,
-          allowAbsolute: true,
-          unrestricted: true,
-        };
-      }
-      return { ok: false, error: "No VM environment (сервер Amadeus / vm Amadeus) is attached to this chat." };
     }
     const sel = resolveTarget(scope, raw);
     if (!sel.ok) {

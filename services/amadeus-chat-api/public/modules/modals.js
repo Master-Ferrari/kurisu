@@ -7,9 +7,9 @@ import {
   findWorkspaceItem,
   formatWorkspaceBadge,
   formatWorkspaceDetails,
-  normRel,
   pcDisplayName,
   sameWorkspace,
+  stripLegacyWorkspaceModes,
   toggleWorkspaceItem,
   upsertWorkspaceItem,
   workspaceItems,
@@ -487,7 +487,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     sendMessage,
     loadAuthenticatedData,
     loadLimits,
-    loadVmDirs,
     loadWsDirs,
     bindWorkspace,
     respondToPcApproval,
@@ -1824,7 +1823,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
   if (m.kind === 'new-project') {
     const nodes = state.nodes || [];
-    const node = nodes.find(n => n.id === m.nodeId) || nodes[0];
+    const node = nodes.find(n => n.id === m.nodeId) || nodes.find(n => n.online && n.mine) || nodes.find(n => n.online) || nodes.find(n => n.mine) || nodes[0];
     const nodeId = node?.id || 'nd1';
     const models = nodeId === 'nd1' ? state.models : state.nodeModels?.[nodeId] || [];
     const canCodex = node?.engines.includes('codex') ?? (state.me?.codexEnabled !== false);
@@ -2199,7 +2198,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         : { ...(wsObj || { mode: 'none' }) };
     const liveWs = isProjPick ? (m.forProjectModal.workspace || { mode: 'none' }) : (s?.workspace || { mode: 'none' });
     if (!m.initialWs) m.initialWs = cloneWs(liveWs);
-    if (!m.draftWs) m.draftWs = cloneWs(liveWs);
+    if (!m.draftWs) m.draftWs = stripLegacyWorkspaceModes(liveWs, state.me?.devices || []);
     if (!m.draftsByTab) m.draftsByTab = {};
 
     const nativeApp = getNative();
@@ -2265,23 +2264,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       };
     };
 
-    const buildVmDraft = () => {
-      const savedVm = m.draftsByTab.vm || findWorkspaceItem(m.draftWs, 'vm', devicesList) || findWorkspaceItem(m.initialWs, 'vm', devicesList);
-      const rp = savedVm ? normRel(savedVm.relPath) : normRel(state.vmBrowse.relPath);
-      const rid = savedVm ? (savedVm.rootId || state.vmBrowse.rootId || 'personal') : (state.vmBrowse.rootId || 'personal');
-      return savedVm
-        ? { ...savedVm }
-        : {
-            mode: 'vm',
-            rootId: rid,
-            relPath: rp,
-            absPath: state.vmBrowse.absPath || '',
-            name: rp === '.' ? 'сервер Amadeus' : rp.split('/').pop(),
-          };
-    };
-
-    // Build left-column environment list: PC(s), [сервер Amadeus for exec], [vm Amadeus for admins].
-    // No "без среды" row — unchecking all checkboxes displays "без среды" in the footer.
+    // Build left-column environment list: PC(s) and connected workspace satellites.
+    // Unchecking all checkboxes displays "без среды" in the footer.
     const tabDefs = [];
     if (devicesList.length) {
       devicesList.forEach((dev) => {
@@ -2374,53 +2358,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       });
     });
 
-    const vmEnabled = Boolean(state.me?.vmEnabled ?? state.me?.consoleEnabled);
-    if (vmEnabled) {
-      const vmChecked = Boolean(findWorkspaceItem(m.draftWs, 'vm', devicesList));
-      tabDefs.push({
-        id: 'vm',
-        label: 'сервер Amadeus',
-        checked: vmChecked,
-        onToggle: () => {
-          const vmDraft = buildVmDraft();
-          m.draftsByTab.vm = { ...vmDraft };
-          m.draftWs = toggleWorkspaceItem(m.draftWs, vmDraft, devicesList);
-          const nowChecked = Boolean(findWorkspaceItem(m.draftWs, 'vm', devicesList));
-          if (nowChecked && !vmDraft.absPath && !state.vmBrowse.loading) {
-            loadVmDirs(vmDraft.rootId || 'personal', vmDraft.relPath || '.');
-          }
-          draw();
-        },
-        onSelect: () => {
-          m.tab = 'vm';
-          const vmDraft = buildVmDraft();
-          m.draftsByTab.vm = { ...vmDraft };
-          loadVmDirs(vmDraft.rootId || 'personal', vmDraft.relPath || '.');
-          draw();
-        },
-      });
-    }
-
-    const isAdmin = Boolean(state.me?.isAdmin || state.me?.role === 'admin');
-    if (isAdmin) {
-      const hostChecked = Boolean(findWorkspaceItem(m.draftWs, 'host', devicesList));
-      tabDefs.push({
-        id: 'host',
-        label: 'vm Amadeus',
-        checked: hostChecked,
-        onToggle: () => {
-          const hostDraft = { mode: 'host', name: 'vm Amadeus' };
-          m.draftsByTab.host = hostDraft;
-          m.draftWs = toggleWorkspaceItem(m.draftWs, hostDraft, devicesList);
-          draw();
-        },
-        onSelect: () => {
-          m.tab = 'host';
-          draw();
-        },
-      });
-    }
-
     if (!m.tab || !tabDefs.some((t) => t.id === m.tab)) {
       m.tab = (tabDefs.find((t) => t.checked) || tabDefs[0])?.id || '';
     }
@@ -2443,7 +2380,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
-    const isVmTab = tab === 'vm';
     const isPcTab = tab.startsWith('pc:');
     const isWsTab = tab.startsWith('ws:');
 
@@ -2570,34 +2506,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       },
     ];
 
-    if (tab === 'host') {
-      const warnText = 'свободен от bwrap и любых ограничений';
-      const warnLines = Math.max(1, Math.ceil(textWidth(warnText) / Math.max(10, rightW)));
-      items.push(
-        {
-          id: 'wsh-warn',
-          type: 'text',
-          x: rightX,
-          y: bodyTop,
-          width: rightW,
-          height: warnLines + 1,
-          wrap: true,
-          text: warnText,
-          color: PALETTE.amber,
-        },
-        {
-          id: 'wsh-desc',
-          type: 'text',
-          x: rightX,
-          y: bodyTop + warnLines + 1,
-          width: rightW,
-          height: Math.max(2, bodyH - warnLines - 2),
-          wrap: true,
-          text: 'выполнение напрямую на хост-машине Amadeus, стартовая директория стандартная.',
-          color: PALETTE.muted,
-        }
-      );
-    } else if (isPcTab) {
+    if (isPcTab) {
       const native = getNative();
       const dev = activeTabDef?.dev || null;
       const isThisMachine = isLocalDevice(dev);
@@ -3066,103 +2975,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           }
         );
       }
-    } else if (isVmTab) {
-      const vb = state.vmBrowse;
-      const upBtnTxt = '[↑ вверх]';
-      const hasUp = Boolean(vb.relPath && vb.relPath !== '.');
-      const upW = hasUp ? textWidth(upBtnTxt) : 0;
-      items.push({
-        id: 'vm-path',
-        type: 'text',
-        x: rightX,
-        y: bodyTop,
-        width: Math.max(10, rightW - (hasUp ? upW + 2 : 0)),
-        text: `обзор: ${vb.relPath === '.' ? '/' : '/' + vb.relPath}`,
-        marquee: true,
-        color: PALETTE.dim,
-      });
-      if (hasUp) {
-        items.push({
-          id: 'vm-up',
-          type: 'button',
-          x: rightX + rightW - upW,
-          y: bodyTop,
-          text: upBtnTxt,
-          onActivate: () => {
-            const parts = vb.relPath.split('/').filter(Boolean);
-            parts.pop();
-            loadVmDirs(vb.rootId, parts.length ? parts.join('/') : '.');
-          },
-        });
-      }
-
-      const mkY = footDivY - 1;
-      const listY = bodyTop + 1;
-      const listH = Math.max(3, mkY - listY - 1);
-      const dirItems = [];
-      if (vb.loading) {
-        dirItems.push({ id: 'vmload', type: 'text', x: 0, y: 0, width: rightW, text: 'загрузка…', color: PALETTE.muted });
-      } else if (vb.error) {
-        dirItems.push({ id: 'vmerr', type: 'text', x: 0, y: 0, width: rightW, text: vb.error, color: PALETTE.negative });
-      } else if (!vb.dirs.length) {
-        dirItems.push({ id: 'vmempty', type: 'text', x: 0, y: 0, width: rightW, text: 'пусто', color: PALETTE.dim });
-      } else {
-        vb.dirs.forEach((d, di) => {
-          const nextRel = vb.relPath === '.' ? d.name : `${vb.relPath}/${d.name}`;
-          dirItems.push({
-            id: `vmd-${di}`,
-            type: 'button',
-            x: 0,
-            y: di,
-            width: Math.max(10, rightW),
-            fullHitWidth: true,
-            text: `[▸ ${d.name}/]`,
-            onActivate: () => loadVmDirs(vb.rootId, nextRel),
-          });
-        });
-      }
-      items.push({
-        id: 'vm-dir-scroll',
-        type: 'scroll',
-        x: rightX,
-        y: listY,
-        width: w - rightX,
-        height: listH,
-        label: 'папки на сервере',
-        contentRows: Math.max(listH, dirItems.length),
-        items: dirItems,
-      });
-
-      const doMkdir = async () => {
-        const name = (vb.newDirName || '').trim();
-        if (!name) return;
-        try {
-          await api('/app/api/vm/mkdir', { method: 'POST', body: JSON.stringify({ rootId: vb.rootId, parentRel: vb.relPath, name }) });
-          vb.newDirName = '';
-          await loadVmDirs(vb.rootId, vb.relPath);
-          showNotice(`папка «${name}» создана`);
-        } catch (err) {
-          showNotice(err.message);
-        }
-      };
-      const mkBtnTxt = '[+ создать]';
-      const mkBtnW = textWidth(mkBtnTxt);
-      const mkInW = Math.max(10, rightW - mkBtnW - 2);
-      items.push(
-        {
-          id: 'vm-mkdir-in',
-          type: 'input',
-          x: rightX,
-          y: mkY,
-          width: mkInW,
-          value: vb.newDirName || '',
-          placeholder: 'новая папка…',
-          label: 'имя новой папки на сервере',
-          onInput: (v) => { vb.newDirName = v; },
-          onSubmit: doMkdir,
-        },
-        { id: 'vm-mkdir-btn', type: 'button', x: rightX + rightW - mkBtnW, y: mkY, text: mkBtnTxt, onActivate: doMkdir }
-      );
     }
 
     const footToneColor = (tone) => (

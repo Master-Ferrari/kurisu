@@ -59,17 +59,47 @@ export async function createDialog({
   const project = projectId ? projectsStore.getForOwner(projectId, owner) : null;
   if (caller && projectId && !project) throw new Error("Проект не найден");
   const baseDefs = project ? project.defaults : projectsStore.getUngroupedDefaults(owner);
+
+  const explicitEngineRaw = body.engine !== undefined && body.engine !== null ? String(body.engine).trim().toLowerCase() : "";
+  if (explicitEngineRaw && !["codex", "agy", "claude", "openclaw"].includes(explicitEngineRaw)) {
+    throw new Error("Неизвестный движок");
+  }
+  const rawDesiredEngine = String(body.engine || caller?.engine || baseDefs?.engine || "").trim().toLowerCase();
+  const desiredEngine = rawDesiredEngine === "openclaw"
+    ? "codex"
+    : ["codex", "agy", "claude"].includes(rawDesiredEngine)
+      ? rawDesiredEngine
+      : "";
+
   const explicitNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
-  let nodeId = explicitNodeId || caller?.nodeId || baseDefs?.nodeId || "nd1";
+  const preferredNodeId = String(caller?.nodeId || baseDefs?.nodeId || "").trim();
+  let nodeId = explicitNodeId || preferredNodeId || "nd1";
   let fellBackNode = false;
   if (!explicitNodeId && nodes?.inspect) {
-    const candidateInfo = nodes.inspect(owner, nodeId);
-    if (!candidateInfo || !candidateInfo.online || !candidateInfo.engines?.length) {
+    const candidateInfo = preferredNodeId ? nodes.inspect(owner, preferredNodeId) : null;
+    const candidateOk = Boolean(
+      candidateInfo &&
+      candidateInfo.online &&
+      candidateInfo.engines?.length &&
+      (!explicitEngineRaw || !desiredEngine || candidateInfo.engines.includes(desiredEngine))
+    );
+    if (!candidateOk) {
       const accessible = nodes.list?.(owner) || [];
-      const fallback = accessible.find((n) => n.online) || accessible[0];
-      if (fallback?.id && fallback.id !== nodeId) {
+      const online = accessible.filter((n) => n.online && n.engines?.length);
+      const withEngine = desiredEngine ? online.filter((n) => n.engines.includes(desiredEngine)) : [];
+      const fallback =
+        withEngine.find((n) => n.mine) ||
+        withEngine[0] ||
+        online.find((n) => n.mine) ||
+        online[0] ||
+        (desiredEngine && accessible.find((n) => n.mine && n.engines?.includes(desiredEngine))) ||
+        accessible.find((n) => n.mine) ||
+        accessible[0];
+      if (fallback?.id) {
+        if (preferredNodeId && fallback.id !== preferredNodeId) {
+          fellBackNode = true;
+        }
         nodeId = fallback.id;
-        fellBackNode = true;
       }
     }
   }
@@ -82,12 +112,7 @@ export async function createDialog({
     ...(agyAllowed ? ["agy"] : []),
     ...(claudeAllowed ? ["claude"] : []),
   ];
-  const explicitEngineRaw = body.engine !== undefined && body.engine !== null ? String(body.engine).trim().toLowerCase() : "";
-  if (explicitEngineRaw && !["codex", "agy", "claude", "openclaw"].includes(explicitEngineRaw)) {
-    throw new Error("Неизвестный движок");
-  }
-  let requested = String(body.engine || caller?.engine || baseDefs?.engine || "").trim().toLowerCase();
-  if (requested === "openclaw") requested = "codex";
+  let requested = desiredEngine;
   if (!requested) {
     requested = allowedOrder[0] || "codex";
   } else if (!explicitEngineRaw && (!caller?.engine || fellBackNode) && !allowedOrder.includes(requested) && allowedOrder.length) {
@@ -111,8 +136,6 @@ export async function createDialog({
     else codexEngine = adapter;
   }
   const defaultModel = await resolveDialogModel(engine, body.model, caller, baseDefs?.model, { agyEngine, codexEngine, claudeEngine }, { owner, userLimits });
-  const isAdmin = adminService.isAdmin(owner);
-  const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
 
   const explicitThinking = typeof body.thinkingLevel === "string" && VALID_THINKING.has(body.thinkingLevel.trim())
     ? body.thinkingLevel.trim()
@@ -128,7 +151,7 @@ export async function createDialog({
   const resolvedWorkspace =
     body.workspace && typeof body.workspace === "object"
       ? await resolveRequestedWorkspace(body.workspace, { strictVm: false })
-      : filterAllowedWorkspace(baseDefs?.workspace, { isAdmin, allowVm });
+      : filterAllowedWorkspace(baseDefs?.workspace);
 
   nodes?.checkWorkspace(nodeId, resolvedWorkspace);
   const resolvedMcps = Array.isArray(body.mcps)

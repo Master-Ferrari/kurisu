@@ -135,7 +135,7 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   let result = "";
   while (!result.trim()) result += Buffer.from((await reader.read()).value).toString();
   assert.deepEqual(JSON.parse(result), { id: "hello", value: true });
-  assert.deepEqual(app.nodes.lookup(owner, "nd2"), { id: "nd2", online: true, engines: ["agy"] });
+  assert.deepEqual(app.nodes.lookup(owner, "nd2"), { id: "nd2", online: true, engines: ["agy"], mine: true });
   assert.throws(() => app.nodes.lookup(admin, "nd2"), /нет доступа/);
   assert.equal((await manage("list")).nodes[0].online, true);
   await request(owner, "/admin/auth/request-code", { target: "@host" });
@@ -164,7 +164,7 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   await access(owner, { ...grant, enabled: "false" }, 400);
   const response = await access(owner, grant);
   assert.deepEqual(Object.keys(response.users[0]).sort(), ["engines", "id", "username"]);
-  assert.deepEqual(app.nodes.list(guest), [{ id: "nd2", online: true, engines: ["agy"] }]);
+  assert.deepEqual(app.nodes.list(guest), [{ id: "nd2", online: true, engines: ["agy"], mine: false }]);
   const route = { owner: guest, nodeId: "nd2", engine: "agy" };
   assert.ok(app.nodes.resolve(route));
   assert.throws(() => app.nodes.resolve({ ...route, engine: "codex" }), /недоступен/);
@@ -182,7 +182,7 @@ test("admin invitations, HTTPS bridge via relay, persistence, revocation and acc
   assert.equal((await access(admin, { action: "get", id: "nd2" })).node.name, "лёд");
   assert.equal((await manage("list")).nodes[0].name, "лёд");
   assert.deepEqual((await request(guest, "/app/api/nodes")).nodes,
-    [{ id: "nd2", name: "лёд", online: true, engines: ["agy"] }]);
+    [{ id: "nd2", name: "лёд", online: true, engines: ["agy"], mine: false }]);
   assert.ok(app.nodes.resolve(route));
   assert.throws(() => app.nodes.resolve({ ...route, nodeId: "лёд" }), /нет доступа/);
   await access(admin, { ...grant, enabled: false });

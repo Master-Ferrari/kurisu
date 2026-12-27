@@ -2,8 +2,8 @@ import { isValidOwner } from "./user-scope.mjs";
 
 function fail(status, message) { throw Object.assign(new Error(message), { status }); }
 
-// The local node retains its existing engine switches. Paired nodes use
-// explicit grants and never inherit a user's local subscription permissions.
+// Paired container nodes (including nd1 when enrolled) use explicit node_grants.
+// Only an in-process local mock nd1 falls back to baseOwner / adminService switches.
 export function createNodeAccess({ db, routes, adminService, baseOwner, updates = null }) {
   if (baseOwner && !isValidOwner(baseOwner)) throw new Error("invalid AMADEUS_BASE_NODE_OWNER");
   db.exec(`
@@ -60,7 +60,8 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
   const ALL_ENGINES = ["codex", "agy", "claude"];
   const defaultEngines = id => ALL_ENGINES.filter(e => !!readDefaultGrant.get(id, e));
   const active = account => adminService.getAllowList().includes(account);
-  const holder = id => id === "nd1" ? baseOwner : routes.get(id)?.holder;
+  const isLocalBaseNode = id => id === "nd1" && Boolean(routes.get("nd1")?.local) && !routes.get("nd1")?.holder;
+  const holder = id => routes.get(id)?.holder ?? (isLocalBaseNode(id) ? baseOwner : undefined);
   function owns(actor) {
     return active(actor) && [...routes.keys()].some(id => holder(id) === actor);
   }
@@ -73,7 +74,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
     const owner = holder(id);
     if (!owner) return false;
     if (account === owner) return true;
-    if (id === "nd1") {
+    if (isLocalBaseNode(id)) {
       if (engine === "agy") return adminService.hasAgyAccess(account);
       if (engine === "claude") return Boolean(adminService.hasClaudeAccess?.(account));
       return adminService.hasCodexAccess(account);
@@ -120,7 +121,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
       if (!route || !route.engines.includes(engine)) continue;
       const owner = holder(nodeId);
       if (!owner || !active(owner) || account === owner) continue;
-      if (nodeId === "nd1") {
+      if (isLocalBaseNode(nodeId)) {
         if (
           (engine === "codex" && explicitCodex) ||
           (engine === "agy" && explicitAgy) ||
@@ -190,7 +191,7 @@ export function createNodeAccess({ db, routes, adminService, baseOwner, updates 
       if (typeof target !== "string" || !active(target) || target === owner ||
           typeof enabled !== "boolean" || !ALL_ENGINES.includes(engine)) fail(400, "неверный доступ");
       if (enabled && !routes.get(id).engines.includes(engine)) fail(400, "движок недоступен");
-      if (id === "nd1") adminService.setBaseEngine(actor, target, engine, enabled);
+      if (isLocalBaseNode(id)) adminService.setBaseEngine(actor, target, engine, enabled);
       else if (enabled) db.prepare("INSERT OR IGNORE INTO node_grants VALUES (?,?,?)").run(id, target, engine);
       else db.prepare("DELETE FROM node_grants WHERE node=? AND account=? AND engine=?").run(id, target, engine);
     } else if (action !== "get") fail(400, "неизвестное действие");
