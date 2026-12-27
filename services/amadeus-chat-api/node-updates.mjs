@@ -22,6 +22,9 @@ export function createNodeUpdates(routes, sleep = delay, opts = {}) {
   let isNodeAutoUpdateEnabled = () => true;
   let abortNodeRuns = null;
   let pendingQueuedForNode = () => 0;
+  let minSupportedVersion = Number.isSafeInteger(opts.minSupportedVersion) && opts.minSupportedVersion > 0
+    ? opts.minSupportedVersion
+    : 1;
   let switchTimeoutMs = Number.isFinite(opts.switchTimeoutMs) && opts.switchTimeoutMs > 0
     ? opts.switchTimeoutMs
     : 150_000;
@@ -30,6 +33,9 @@ export function createNodeUpdates(routes, sleep = delay, opts = {}) {
   let closed = false;
   let syncing = false;
 
+  const isSupportedLink = (link) => Boolean(
+    link && Number.isSafeInteger(link.version) && link.version >= minSupportedVersion
+  );
   const blocked = (id) => BLOCKING_PHASES.has(jobs.get(id)?.phase);
   const busy = (id) => pool?.busy(id) || 0;
   const queued = (id) => {
@@ -71,7 +77,10 @@ export function createNodeUpdates(routes, sleep = delay, opts = {}) {
     const hubVersion = typeof getHubNodeVersion === "function"
       ? (getHubNodeVersion() ?? lastHubVersion)
       : lastHubVersion;
-    const rawPhase = job?.phase || (!link ? "offline" : link.version == null ? "unsupported" : "idle");
+    const unsupported = Boolean(link && !isSupportedLink(link));
+    const rawPhase = unsupported
+      ? "unsupported"
+      : (job?.phase || (!link ? "offline" : "idle"));
     const phase = !link && (rawPhase === "idle" || rawPhase === "current") ? "offline" : rawPhase;
     return {
       id,
@@ -83,7 +92,7 @@ export function createNodeUpdates(routes, sleep = delay, opts = {}) {
       mode: job?.mode || null,
       phase,
       target: job?.target,
-      error: job?.error,
+      error: job?.error ?? (unsupported && link?.version != null ? "ноде нужен новый базовый образ" : undefined),
       updatedAt: job?.updatedAt ?? null,
     };
   }
@@ -248,7 +257,7 @@ export function createNodeUpdates(routes, sleep = delay, opts = {}) {
         job.manual = true;
         job.forceStage = true;
       }
-    } else if (link?.version != null) {
+    } else if (isSupportedLink(link)) {
       const next = {
         running: true,
         phase: "checking",
@@ -256,6 +265,7 @@ export function createNodeUpdates(routes, sleep = delay, opts = {}) {
         manual: Boolean(manual),
         forceStage: Boolean(manual),
         fromVersion: link.version,
+        link,
         cancelled: false,
         updatedAt: null,
       };
@@ -284,7 +294,7 @@ export function createNodeUpdates(routes, sleep = delay, opts = {}) {
       const mode = normalizeMode(getUpdateMode());
       for (const [id, route] of routes.entries()) {
         const link = route.link;
-        if (!link || link.version == null) continue;
+        if (!isSupportedLink(link)) continue;
         if (!isNodeAutoUpdateEnabled(id)) {
           const existing = jobs.get(id);
           if (existing?.running && !existing.manual && (existing.phase === "waiting" || existing.phase === "draining")) {
@@ -298,7 +308,11 @@ export function createNodeUpdates(routes, sleep = delay, opts = {}) {
             if (MODE_RANK[mode] > MODE_RANK[existing.mode]) {
               existing.mode = mode;
             }
-          } else if (existing?.target === release.version && existing.phase === "rolled-back") {
+          } else if (
+            existing?.target === release.version &&
+            (existing.phase === "rolled-back" ||
+              (existing.phase === "failed" && (existing.link === link || existing.error === "stage rejected")))
+          ) {
             continue;
           } else {
             request(id, mode, { manual: false });
@@ -331,6 +345,9 @@ export function createNodeUpdates(routes, sleep = delay, opts = {}) {
       if (opts.isNodeAutoUpdateEnabled !== undefined) isNodeAutoUpdateEnabled = opts.isNodeAutoUpdateEnabled;
       if (opts.abortNodeRuns !== undefined) abortNodeRuns = opts.abortNodeRuns;
       if (opts.pendingQueuedForNode !== undefined) pendingQueuedForNode = opts.pendingQueuedForNode;
+      if (opts.minSupportedVersion !== undefined && Number.isSafeInteger(opts.minSupportedVersion) && opts.minSupportedVersion > 0) {
+        minSupportedVersion = opts.minSupportedVersion;
+      }
       if (opts.switchTimeoutMs !== undefined && Number.isFinite(opts.switchTimeoutMs) && opts.switchTimeoutMs > 0) {
         switchTimeoutMs = opts.switchTimeoutMs;
       }

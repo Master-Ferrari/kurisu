@@ -100,27 +100,53 @@ export async function start(version, request) {
       throw err;
     }
   }
-  const socket = net.connect("/channel/node.sock");
+  let currentSocket = null;
   let closing = false;
   async function stop(code) {
     if (closing) return;
     closing = true;
     fs.rmSync("/tmp/registered", { force: true });
-    socket.destroy();
+    currentSocket?.destroy();
     setTimeout(() => process.exit(code), 5000).unref();
     await Promise.allSettled(Object.values(engines).map(e => e.shutdownAll()));
     process.exit(code);
   }
   process.once("SIGTERM", () => stop(0));
   process.once("SIGINT", () => stop(0));
-  try {
-    await once(socket, "connect");
-    await serveNode(socket, { id, shared, withActivity, version, update, engines, titles, userBase, closed: () => stop(1) }, owner);
-  } catch {
-    await stop(1);
-    process.exit(1);
+
+  let markedReady = false;
+  while (!closing) {
+    const socket = net.connect("/channel/node.sock");
+    currentSocket = socket;
+    let disconnectResolve;
+    const disconnected = new Promise(resolve => { disconnectResolve = resolve; });
+    let wasConnected = false;
+    try {
+      await once(socket, "connect");
+      await serveNode(socket, {
+        id, shared, withActivity, version, update, engines, titles, userBase,
+        closed: () => {
+          fs.rmSync("/tmp/registered", { force: true });
+          disconnectResolve();
+          if (!closing && !switching && wasConnected && active > 0) {
+            void stop(1);
+          }
+        },
+      }, owner);
+      wasConnected = true;
+      fs.writeFileSync("/tmp/registered", id);
+      if (!markedReady) {
+        await request("ready " + version);
+        markedReady = true;
+      }
+      console.log("connected", id, Object.keys(engines).join(","));
+      await disconnected;
+    } catch {
+      fs.rmSync("/tmp/registered", { force: true });
+      socket.destroy();
+    } finally {
+      if (currentSocket === socket) currentSocket = null;
+    }
+    if (!closing) await delay(1200);
   }
-  fs.writeFileSync("/tmp/registered", id);
-  await request("ready " + version);
-  console.log("connected", id, Object.keys(engines).join(","));
 }

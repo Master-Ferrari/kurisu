@@ -1074,19 +1074,25 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     onSafeRestartCancel: (info) => handleSafeRestartCancel(info),
   });
 
+  const isCoreRestarting = () => {
+    const st = safeRestart?.getState?.()?.state;
+    return Boolean(st && st !== "idle");
+  };
+
   nodes.updates.configure({
-    getHubRelease: () => hub.nodeRelease(),
+    getHubRelease: () => (isCoreRestarting() ? null : hub.nodeRelease()),
     getUpdateMode: () => hub.updateMode(),
     isNodeAutoUpdateEnabled: (id) => nodes.access?.autoUpdateEnabled?.(id) ?? true,
     abortNodeRuns: (id) => chatOrchestrator.abortNodeRuns(id),
     pendingQueuedForNode: (id) => chatOrchestrator.pendingQueuedCountForNode(id),
+    minSupportedVersion: 100,
   });
   nodes.onLinkChange(() => {
     void nodes.updates.syncFromHub();
   });
 
   workspaces.updates.configure({
-    getHubRelease: () => hub.workspaceRelease?.(),
+    getHubRelease: () => (isCoreRestarting() ? null : hub.workspaceRelease?.()),
     getHubNodeVersion: () => hub.workspaceVersion?.(),
     getUpdateMode: () => hub.updateMode?.() || "normal",
     isNodeAutoUpdateEnabled: (id) => workspaces.access?.autoUpdateEnabled?.(id) ?? true,

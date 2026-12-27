@@ -401,3 +401,73 @@ test("node access panel supports nd1 auto-update and manual update-now / update-
   updates.close();
   db.close();
 });
+
+test("legacy pre-Hub nodes below minSupportedVersion report unsupported without looping and failed jobs do not auto-spam on same link", async () => {
+  const legacyCalls = [];
+  const legacyRoute = {
+    link: {
+      version: 45,
+      supportsStage: true,
+      async call(method, args) {
+        legacyCalls.push([method, args]);
+        throw Error("node update failed");
+      },
+    },
+  };
+  let stageAttempts = 0;
+  const makeModernLink = (version) => ({
+    version,
+    supportsStage: true,
+    async call(method, args) {
+      assert.equal(method, "update");
+      if (args.action === "stage") {
+        stageAttempts++;
+        if (!args.forceStage) return 0; // stage rejected until manual forceStage
+        return args.target;
+      }
+      if (args.action === "apply") {
+        modernRoute.link = makeModernLink(args.target);
+        return "switching";
+      }
+      throw Error("unexpected");
+    },
+  });
+  const modernRoute = { link: makeModernLink(108) };
+  const routes = new Map([
+    ["nd2", legacyRoute],
+    ["nd5", modernRoute],
+  ]);
+  const updates = createNodeUpdates(routes, () => setImmediate(), { log: null });
+  updates.configure({
+    getHubRelease: async () => ({ version: 109, bytes: Buffer.from("bundle-v109") }),
+    getUpdateMode: () => "fast",
+    isNodeAutoUpdateEnabled: () => true,
+    minSupportedVersion: 100,
+  });
+
+  assert.equal(updates.status("nd2").phase, "unsupported");
+  assert.equal(updates.status("nd2").error, "ноде нужен новый базовый образ");
+  assert.throws(() => updates.request("nd2", "fast", { manual: true }), (e) => e.status === 409);
+
+  await updates.syncFromHub();
+  for (let i = 0; i < 20 && updates.status("nd5").phase !== "failed"; i++) await setImmediate();
+  assert.equal(legacyCalls.length, 0, "legacy v45 node must never be called");
+  assert.equal(updates.status("nd5").phase, "failed");
+  assert.equal(updates.status("nd5").error, "stage rejected");
+  assert.equal(stageAttempts, 1);
+
+  // Repeated syncFromHub (and even reconnect with same high watermark) must not spam stage rejected
+  await updates.syncFromHub();
+  modernRoute.link = makeModernLink(108);
+  await updates.syncFromHub();
+  await setImmediate();
+  assert.equal(stageAttempts, 1);
+
+  // Manual update-now forces stage and updates cleanly
+  updates.request("nd5", "fast", { manual: true });
+  for (let i = 0; i < 30 && updates.status("nd5").phase !== "updated"; i++) await setImmediate();
+  assert.equal(updates.status("nd5").phase, "updated");
+  assert.equal(updates.status("nd5").version, 109);
+  updates.close();
+});
+

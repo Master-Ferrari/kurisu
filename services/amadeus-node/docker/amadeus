@@ -64,6 +64,31 @@ fi
 
 [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || { echo "некорректное имя контейнера: $name" >&2; exit 2; }
 
+podman_scope_mode=''
+engine_bg() {
+  if [[ "$engine" == podman ]]; then
+    if [[ -z "$podman_scope_mode" ]]; then
+      if (( EUID == 0 )) && [[ -d /run/systemd/system ]] && command -v systemd-run >/dev/null 2>&1 &&
+         systemd-run --quiet --scope --slice=machine.slice true >/dev/null 2>&1; then
+        podman_scope_mode=system
+      elif (( EUID != 0 )) && [[ -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/bus" ]] &&
+           command -v systemd-run >/dev/null 2>&1 && systemd-run --user --quiet --scope true >/dev/null 2>&1; then
+        podman_scope_mode=user
+      else
+        podman_scope_mode=none
+      fi
+    fi
+    if [[ "$podman_scope_mode" == system ]]; then
+      systemd-run --quiet --scope --slice=machine.slice env -u INVOCATION_ID -u NOTIFY_SOCKET "$engine" "$@"
+      return $?
+    elif [[ "$podman_scope_mode" == user ]]; then
+      systemd-run --user --quiet --scope env -u INVOCATION_ID -u NOTIFY_SOCKET "$engine" "$@"
+      return $?
+    fi
+  fi
+  "$engine" "$@"
+}
+
 exists() {
   "$engine" container inspect "$1" >/dev/null 2>&1
 }
@@ -147,7 +172,7 @@ run_container() {
     args+=("${EXTRA_RUN_ARGS[@]}")
   fi
 
-  "$engine" run "${args[@]}" "$image" >/dev/null
+  engine_bg run "${args[@]}" "$image" >/dev/null
 }
 
 wait_ready() {
@@ -185,7 +210,7 @@ ensure_started() {
       "$engine" rm "$name" >/dev/null 2>&1 || true
       run_container || return 1
     elif [[ $(container_state "$name") != running ]]; then
-      "$engine" start "$name" >/dev/null || return 1
+      engine_bg start "$name" >/dev/null || return 1
     fi
   fi
   wait_ready
@@ -238,7 +263,7 @@ restart_cmd() {
     ensure_started
     return
   fi
-  "$engine" restart "$name" >/dev/null || return 1
+  engine_bg restart "$name" >/dev/null || return 1
   wait_ready
 }
 
@@ -260,7 +285,7 @@ login() {
   if [[ -t 0 && -t 1 ]]; then tty_flags=(-it); fi
   if "$engine" exec "${tty_flags[@]}" -u node "$name" bash /usr/local/bin/amadeus-login "$1"; then
     if "$engine" exec -u link "$name" test -f /identity/node.json </dev/null; then
-      "$engine" restart "$name" >/dev/null
+      engine_bg restart "$name" >/dev/null
       wait_ready || true
     fi
   else

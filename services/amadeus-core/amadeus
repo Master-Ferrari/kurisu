@@ -531,6 +531,31 @@ else
   die 'core is not installed yet — run the installer first'
 fi
 
+podman_scope_mode=''
+engine_bg() {
+  if [[ "$engine" == podman ]]; then
+    if [[ -z "$podman_scope_mode" ]]; then
+      if (( EUID == 0 )) && [[ -d /run/systemd/system ]] && command -v systemd-run >/dev/null 2>&1 &&
+         systemd-run --quiet --scope --slice=machine.slice true >/dev/null 2>&1; then
+        podman_scope_mode=system
+      elif (( EUID != 0 )) && [[ -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/bus" ]] &&
+           command -v systemd-run >/dev/null 2>&1 && systemd-run --user --quiet --scope true >/dev/null 2>&1; then
+        podman_scope_mode=user
+      else
+        podman_scope_mode=none
+      fi
+    fi
+    if [[ "$podman_scope_mode" == system ]]; then
+      systemd-run --quiet --scope --slice=machine.slice env -u INVOCATION_ID -u NOTIFY_SOCKET "$engine" "$@"
+      return $?
+    elif [[ "$podman_scope_mode" == user ]]; then
+      systemd-run --user --quiet --scope env -u INVOCATION_ID -u NOTIFY_SOCKET "$engine" "$@"
+      return $?
+    fi
+  fi
+  "$engine" "$@"
+}
+
 exists() { "$engine" container inspect "$1" >/dev/null 2>&1; }
 owned() {
   local label
@@ -797,7 +822,7 @@ run() {
   if [[ -n $container_user ]]; then
     args+=(--user "$container_user")
   fi
-  "$engine" run -d --name "$name" --label "amadeus.install=$PWD" --restart "$restart_policy" "${args[@]}" \
+  engine_bg run -d --name "$name" --label "amadeus.install=$PWD" --restart "$restart_policy" "${args[@]}" \
     -v "$data_mount:/data" -e AMADEUS_ADMIN_ID="$admin" -e AMADEUS_PUBLIC_URL="$public_url" \
     -e AMADEUS_DOMAINS="$domains" -e AMADEUS_EXTRA_ORIGINS="$extra_origins" \
     -e AMADEUS_LAN_ENABLED="$lan_enabled" -e AMADEUS_LAN_ORIGIN="$lan_address" \
@@ -839,7 +864,7 @@ deploy() {
     if exists "$name" && owned "$name"; then "$engine" rm -f "$name" >/dev/null; fi
     if [[ $old == 1 ]]; then
       "$engine" rename "$name-previous" "$name"
-      "$engine" start "$name" >/dev/null
+      engine_bg start "$name" >/dev/null
     fi
     die 'core failed to start — check port availability and docker status'
   fi
@@ -860,7 +885,7 @@ start() {
       run
     elif [[ $(container_state "$name") != running ]]; then
       note 'starting core...'
-      "$engine" start "$name" >/dev/null
+      engine_bg start "$name" >/dev/null
     fi
   fi
   ready || die 'core is not responding'
@@ -870,11 +895,11 @@ start() {
       if ! caddy_has_cfg; then
         "$engine" rm -f "$name-caddy" >/dev/null
       elif [[ $(container_state "$name-caddy") != running ]]; then
-        "$engine" start "$name-caddy" >/dev/null
+        engine_bg start "$name-caddy" >/dev/null
       fi
     fi
     if ! exists "$name-caddy"; then
-      "$engine" run -d --name "$name-caddy" --label "amadeus.install=$PWD" --network "$name-net" --restart unless-stopped \
+      engine_bg run -d --name "$name-caddy" --label "amadeus.install=$PWD" --network "$name-net" --restart unless-stopped \
         -p 80:80 -p 443:443 -v "$name-tls:/data" -v "$name-caddy-cfg:/etc/caddy:ro" docker.io/library/caddy:2 \
         caddy run --config /etc/caddy/Caddyfile --adapter caddyfile --watch >/dev/null
     fi
