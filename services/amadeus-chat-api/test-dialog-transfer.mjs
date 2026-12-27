@@ -394,9 +394,34 @@ test("UI modules expose (переместить?), (перенести диал�
     performTransferDialog: async () => {},
   });
   assert.ok(overlay);
+  assert.equal(overlay.label, "параметры переезда");
+  const trBox = overlay.items.find((it) => it.id === "tr-box");
+  assert.equal(trBox?.title, "параметры переезда");
+  assert.equal(trBox?.dividers, undefined);
+  assert.equal(overlay.items.some((it) => it.id === "tr-src"), false);
+  const trHint = overlay.items.find((it) => it.id === "tr-hint");
+  assert.equal(trHint?.text, "(переезд сбрасывает только kv-кэш)");
   for (const id of ["tr-node", "tr-engine", "tr-model", "tr-think", "tr-ok"]) {
     assert.ok(overlay.items.some((it) => it.id === id), `missing ${id} in transfer-dialog modal`);
   }
+  const trNode = overlay.items.find((it) => it.id === "tr-node");
+  const trModel = overlay.items.find((it) => it.id === "tr-model");
+  assert.equal(trNode.y, 2);
+  assert.equal(trModel.y, 4);
+  assert.equal(trHint.y, 6);
+  assert.equal(overlay.height, 9);
+
+  const narrowOverlay = buildModalOverlay({
+    state: { ...mockState, cols: 34, rows: 36 },
+    frame: {},
+    draw: () => {},
+    performTransferDialog: async () => {},
+  });
+  const narrowHintText = narrowOverlay.items
+    .filter((it) => String(it.id || "").startsWith("tr-hint"))
+    .map((it) => it.text)
+    .join(" ");
+  assert.equal(narrowHintText, "(переезд сбрасывает только kv-кэш)");
 
   const scroll = buildMessageItems(
     {

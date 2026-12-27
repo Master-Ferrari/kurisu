@@ -2142,10 +2142,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const unavailable = (nodes.length > 0 && !node?.online) || (Boolean(node?.online) && !hasNodeCatalog);
     const engine = allowedEngines.includes(m.engine) ? m.engine : (allowedEngines[0] || 'codex');
 
-    const w = Math.max(24, Math.min(state.cols - 4, 60));
+    const w = Math.max(24, Math.min(state.cols - 4, 54));
     const fieldWidth = Math.max(16, w - 6);
-    const paired = fieldWidth >= 46;
-    const leftWidth = paired ? Math.floor(fieldWidth / 2) : fieldWidth;
+    const paired = fieldWidth >= 42;
+    const leftWidth = paired ? Math.floor(fieldWidth * 0.56) : fieldWidth;
     const secondX = paired ? 3 + leftWidth + 2 : 3;
     const rightWidth = paired ? Math.max(10, w - 3 - secondX) : fieldWidth;
     const fitButton = (text, width = fieldWidth) => `[${fitText(text.slice(1, -1), Math.max(4, width - 2), true)}]`;
@@ -2173,16 +2173,19 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     const hint = unavailable
       ? (!state.nodes ? 'загрузка нод…' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
-      : 'история подключится перед первым сообщением';
+      : '(переезд сбрасывает только kv-кэш)';
+    const hintLines = wrapWords(hint, fieldWidth).slice(0, 3);
 
-    const srcLineY = 2;
-    const divY = 3;
-    const nodeY = 4;
-    const engineY = paired ? nodeY : nodeY + 1;
-    const modelY = engineY + 1;
-    const thinkY = paired ? modelY : modelY + 1;
+    const rowStep = paired
+      ? (state.rows >= 11 ? 2 : 1)
+      : (state.rows >= 16 ? 2 : 1);
+    const nodeY = 2;
+    const engineY = paired ? nodeY : nodeY + rowStep;
+    const modelY = engineY + rowStep;
+    const thinkY = paired ? modelY : modelY + rowStep;
     const hintY = thinkY + 2;
-    const h = hintY + 2;
+    const bottomPad = state.rows >= hintY + hintLines.length + 3 ? 1 : 0;
+    const h = hintY + hintLines.length + bottomPad + 1;
     const x = Math.max(0, Math.floor((state.cols - w) / 2));
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -2204,6 +2207,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       });
     };
     const okText = m.busy ? '[перенос…]' : '[перенести]';
+    const hintColor = unavailable ? PALETTE.muted : PALETTE.dim;
 
     return {
       id: 'modal-overlay',
@@ -2212,7 +2216,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       y,
       width: w,
       height: h,
-      label: 'перенести диалог',
+      label: 'параметры переезда',
       onDismiss: dismiss,
       items: [
         {
@@ -2222,20 +2226,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           y: 0,
           width: w,
           height: h,
-          title: fitText('перенести диалог', Math.max(8, w - 10), true),
+          title: fitText('параметры переезда', Math.max(8, w - 10), true),
           color: PALETTE.muted,
-          dividers: [divY],
         },
         { ...modalCloseBtn('tr-close', w, dismiss), disabled: Boolean(m.busy) },
-        {
-          id: 'tr-src',
-          type: 'text',
-          x: 3,
-          y: srcLineY,
-          width: fieldWidth,
-          text: fitText(`диалог: ${m.sourceTitle || 'диалог'}`, fieldWidth, true),
-          color: PALETTE.muted,
-        },
         {
           id: 'tr-node',
           type: 'menu',
@@ -2288,15 +2282,15 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           label: 'уровень усердия',
           options: thinkOptions,
         },
-        {
-          id: 'tr-hint',
+        ...hintLines.map((line, i) => ({
+          id: i === 0 ? 'tr-hint' : `tr-hint-${i}`,
           type: 'text',
           x: 3,
-          y: hintY,
+          y: hintY + i,
           width: fieldWidth,
-          text: fitText(hint, fieldWidth, true),
-          color: PALETTE.dim,
-        },
+          text: fitText(line, fieldWidth, true),
+          color: hintColor,
+        })),
         ...modalFooterPair(
           w,
           h,
