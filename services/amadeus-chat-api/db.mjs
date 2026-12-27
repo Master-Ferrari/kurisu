@@ -1064,26 +1064,64 @@ export function createAmadeusDb({ dbPath }) {
     return getSession(existing.key, existing.owner);
   }
 
-  function transferSessionRoute(sessionKey, owner, { nodeId, engine, model = "", thinkingLevel = "medium", pendingTransfer = null } = {}) {
+  function transferSessionRoute(
+    sessionKey,
+    owner,
+    {
+      nodeId,
+      engine,
+      model = "",
+      thinkingLevel = "medium",
+      pendingTransfer = null,
+      engineThreadId = "",
+      engineCwd = "",
+      contextUsed = 0,
+      contextLimit = 0,
+      contextMeasuredAt = 0,
+      contextInvalidatedAt = undefined,
+    } = {}
+  ) {
     const existing = getSession(sessionKey, owner);
     if (!existing) return null;
     const normEngine = engine === "agy" ? "agy" : engine === "claude" ? "claude" : "codex";
     const normNodeId = String(nodeId || "nd1").trim() || "nd1";
     const normModel = String(model || "").trim().slice(0, 120);
     const normThinking = String(thinkingLevel || "medium").trim().slice(0, 24) || "medium";
+    const normThreadId = String(engineThreadId || "").trim();
+    const normCwd = String(engineCwd || "").trim();
+    const normCtxUsed = Math.max(0, Math.round(Number(contextUsed || 0) || 0));
+    const normCtxLimit = Math.max(0, Math.round(Number(contextLimit || 0) || 0));
+    const normCtxMeasuredAt = Math.max(0, Math.round(Number(contextMeasuredAt || 0) || 0));
     const pendingJson = pendingTransfer ? JSON.stringify(pendingTransfer) : null;
     const now = Date.now();
+    const normCtxInvalidatedAt =
+      contextInvalidatedAt === undefined ? now : Math.max(0, Math.round(Number(contextInvalidatedAt || 0) || 0));
     db.exec("BEGIN IMMEDIATE");
     try {
       db.exec("DROP TRIGGER IF EXISTS immutable_session_route");
       db.prepare(`
         UPDATE sessions
         SET node_id = ?, engine = ?, model = ?, thinking_level = ?,
-            engine_thread_id = '', engine_cwd = '',
-            context_used = 0, context_limit = 0, context_measured_at = 0, context_invalidated_at = ?,
+            engine_thread_id = ?, engine_cwd = ?,
+            context_used = ?, context_limit = ?, context_measured_at = ?, context_invalidated_at = ?,
             pending_transfer_json = ?, updated_at = ?
         WHERE session_key = ? AND owner = ?
-      `).run(normNodeId, normEngine, normModel, normThinking, now, pendingJson, now, existing.key, existing.owner);
+      `).run(
+        normNodeId,
+        normEngine,
+        normModel,
+        normThinking,
+        normThreadId,
+        normCwd,
+        normCtxUsed,
+        normCtxLimit,
+        normCtxMeasuredAt,
+        normCtxInvalidatedAt,
+        pendingJson,
+        now,
+        existing.key,
+        existing.owner
+      );
       db.exec(`CREATE TRIGGER IF NOT EXISTS immutable_session_route BEFORE UPDATE OF engine,node_id ON sessions
         WHEN NEW.engine <> OLD.engine OR NEW.node_id <> OLD.node_id
         BEGIN SELECT RAISE(ABORT, 'immutable session route'); END`);
@@ -1333,6 +1371,7 @@ export function createAmadeusDb({ dbPath }) {
     if (patch.diffs !== undefined) push("diffs_json", JSON.stringify(patch.diffs || []));
     if (patch.artifacts !== undefined) push("artifacts_json", JSON.stringify(patch.artifacts || []));
     if (patch.files !== undefined) push("files_json", JSON.stringify(patch.files || []));
+    if (patch.origin !== undefined) push("origin_json", patch.origin ? JSON.stringify(patch.origin) : null);
     if (patch.status !== undefined) push("status", String(patch.status));
     if (Number.isFinite(patch.createdAt) && patch.createdAt > 0) push("created_at", Math.round(patch.createdAt));
     if (patch.editedAt !== undefined) push("edited_at", patch.editedAt ? Number(patch.editedAt) : null);
@@ -1351,6 +1390,19 @@ export function createAmadeusDb({ dbPath }) {
   function getMessage(entryId, opts = {}) {
     const row = db.prepare("SELECT * FROM messages WHERE entry_id = ?").get(String(entryId || ""));
     return hydrateMessage(row, opts);
+  }
+
+  function getLastMessage(sessionKey, { includeStreaming = true, resolveFile = null } = {}) {
+    const sk = String(sessionKey || "");
+    if (!sk) return null;
+    const row = db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE session_key = ? AND kind != 'context' AND (? = 1 OR status != 'streaming')
+         ORDER BY seq DESC LIMIT 1`
+      )
+      .get(sk, includeStreaming ? 1 : 0);
+    return hydrateMessage(row, { resolveFile });
   }
 
   function getMessageNum(sessionKey, entryId) {
@@ -2834,6 +2886,7 @@ export function createAmadeusDb({ dbPath }) {
     updateMessage,
     deleteMessage,
     getMessage,
+    getLastMessage,
     getMessageBySeq,
     getMessageNum,
     listMessages,

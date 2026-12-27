@@ -177,6 +177,11 @@ test("dialog transfer endpoint, deferred history injection on first message, mul
   });
 
   // 2. In-place transfer of dialog to online nd1 + agy + gemini-4-carbon + high
+  app.db.patchSession(oldSess.key, owner, {
+    engineThreadId: "orig_thr_kv_1",
+    engineCwd: "/tmp/orig",
+    touchUpdatedAt: false,
+  });
   const trRes = await apiCall("/app/api/sessions/transfer", {
     sourceKey: oldSess.key,
     nodeId: "nd1",
@@ -186,7 +191,52 @@ test("dialog transfer endpoint, deferred history injection on first message, mul
   });
   assert.equal(trRes.ok, true);
   assert.equal(trRes.inPlace, true);
-  const movedSess = trRes.session;
+  assert.equal(trRes.replaced, false);
+  const firstNoticeId = trRes.transferMessage?.entryId;
+  assert.ok(firstNoticeId, "first transfer must return notice entryId");
+
+  // 2a. Consecutive transfer BEFORE any message replaces the SAME single system message in-place (preserving original origin)
+  const trRes2 = await apiCall("/app/api/sessions/transfer", {
+    sourceKey: oldSess.key,
+    nodeId: "nd1",
+    engine: "codex",
+    model: "gpt-5.4",
+    thinkingLevel: "medium",
+  });
+  assert.equal(trRes2.ok, true);
+  assert.equal(trRes2.inPlace, true);
+  assert.equal(trRes2.replaced, true);
+  assert.equal(trRes2.transferMessage?.entryId, firstNoticeId, "consecutive transfer must update the same system message");
+  assert.match(trRes2.transferMessage?.text || "", /переезд: nd9 · codex → nd1 · codex/);
+  const histConsec = await apiCall(`/app/api/sessions/history?key=${encodeURIComponent(oldSess.key)}`);
+  assert.equal(histConsec.messages.length, 3, "consecutive transfers must not append extra system messages");
+  assert.equal(histConsec.messages[2].entryId, firstNoticeId);
+
+  // 2b. Cancelling uncommitted transfer restores original route + KV-cache engineThreadId and deletes the system notice
+  const cancelRes = await apiCall("/app/api/sessions/transfer/cancel", {
+    sessionKey: oldSess.key,
+  });
+  assert.equal(cancelRes.ok, true);
+  assert.equal(cancelRes.removedEntryId, firstNoticeId);
+  assert.equal(cancelRes.session.nodeId, "nd9");
+  assert.equal(cancelRes.session.engine, "codex");
+  assert.equal(cancelRes.session.pendingTransfer, null);
+  const restoredRaw = app.db.getSession(oldSess.key, owner);
+  assert.equal(restoredRaw.engineThreadId, "orig_thr_kv_1", "cancel must restore original engineThreadId (KV-cache)");
+  const histCancelled = await apiCall(`/app/api/sessions/history?key=${encodeURIComponent(oldSess.key)}`);
+  assert.equal(histCancelled.messages.length, 2, "cancelled transfer notice must be removed");
+
+  // 2c. Transfer again to nd1 + agy + gemini-4-carbon + high for the rest of the flow
+  const trResFinal = await apiCall("/app/api/sessions/transfer", {
+    sourceKey: oldSess.key,
+    nodeId: "nd1",
+    engine: "agy",
+    model: "agy/gemini-4-carbon",
+    thinkingLevel: "high",
+  });
+  assert.equal(trResFinal.ok, true);
+  assert.equal(trResFinal.inPlace, true);
+  const movedSess = trResFinal.session;
   assert.equal(movedSess.key, oldSess.key, "transfer must modify existing session in-place without creating a new dialog");
   assert.equal(app.db.listSessionsForOwner(owner).length, 1, "no duplicate dialog should be created");
   assert.equal(movedSess.nodeId, "nd1");
@@ -205,9 +255,9 @@ test("dialog transfer endpoint, deferred history injection on first message, mul
   assert.throws(() => app.db.rawDb.exec("UPDATE sessions SET node_id = 'nd9'"), /immutable/);
 
   // Unsent draft text & attachments remain intact on the same session
-  assert.equal(trRes.draftText, "неотправленный черновик со старой ноды");
-  assert.equal(trRes.draftAttachments.length, 1);
-  assert.equal(trRes.draftAttachments[0].name, "note.txt");
+  assert.equal(trResFinal.draftText, "неотправленный черновик со старой ноды");
+  assert.equal(trResFinal.draftAttachments.length, 1);
+  assert.equal(trResFinal.draftAttachments[0].name, "note.txt");
   assert.equal(app.db.getDraftState(owner, oldSess.key).text, "неотправленный черновик со старой ноды");
 
   // No LLM turn executed yet! Old messages stay intact and technical transfer notice appears after them
@@ -246,6 +296,18 @@ test("dialog transfer endpoint, deferred history injection on first message, mul
   const agentMsgs = app.db.getAgentMessagesForSession(oldSess.key);
   assert.deepEqual(agentMsgs.map((m) => m.num), [1, 2, 3, 4]);
   assert.ok(agentMsgs.every((m) => m.role === "user" || m.role === "assistant"));
+
+  // Once a message was sent after transfer, cancelling the committed transfer must be rejected (409)
+  const cancelAfterRes = await fetch(`${baseUrl}/app/api/sessions/transfer/cancel`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Amadeus-Internal-Key": internalKey,
+      "X-Amadeus-Owner": owner,
+    },
+    body: JSON.stringify({ sessionKey: oldSess.key }),
+  });
+  assert.equal(cancelAfterRes.status, 409, "committed transfer must not be cancellable");
 
   // 4. Second message in same session does NOT re-inject transferred history
   await apiCall("/app/api/sessions/send", {
@@ -423,12 +485,13 @@ test("UI modules expose (переместить?), (перенести диал�
     .join(" ");
   assert.equal(narrowHintText, "переезд сбрасывает только kv-кэш");
 
-  const scroll = buildMessageItems(
+  // Committed transfer notice (followed by a user message) must NOT show (отмена) button
+  const scrollCommitted = buildMessageItems(
     {
       state: {
         activeKey: "v3:agy:1:new",
         messages: [
-          { entryId: "sys1", role: "system", kind: "transfer", text: "диалог перенесён из «тест» · передано сообщений: 2" },
+          { entryId: "sys1", role: "system", kind: "transfer", text: "переезд: nd9 · codex → nd1 · agy" },
           { entryId: "u1", role: "user", kind: "chat", text: "первое сообщение", num: 1 },
         ],
         queuedTurns: [],
@@ -440,11 +503,55 @@ test("UI modules expose (переместить?), (перенести диал�
       draw: () => {},
       getNative: () => null,
       isSelfChatActive: () => false,
-      activeSession: () => ({ key: "v3:agy:1:new", capabilities: {} }),
+      activeSession: () => ({
+        key: "v3:agy:1:new",
+        capabilities: {},
+        pendingTransfer: { fromNodeId: "nd9", fromEngine: "codex", noticeEntryId: "sys1" },
+      }),
       getQueueForSession: () => [],
     },
     72,
     24
   );
-  assert.ok(scroll.items.some((it) => it.type === "text" && String(it.text || "").includes("диалог перенесён")));
+  assert.ok(scrollCommitted.items.some((it) => it.type === "text" && String(it.text || "").includes("переезд:")));
+  assert.equal(
+    scrollCommitted.items.some((it) => it.type === "button" && String(it.text || "").includes("отмена")),
+    false,
+    "non-last transfer notice must not show (отмена) button"
+  );
+
+  // Uncommitted transfer notice (last message + pendingTransfer) MUST show (отмена) button and invoke cancelTransferDialog
+  let cancelledArgs = null;
+  const scrollPending = buildMessageItems(
+    {
+      state: {
+        activeKey: "v3:agy:1:new",
+        messages: [
+          { entryId: "u0", role: "user", kind: "chat", text: "старое сообщение", num: 1 },
+          { entryId: "sys2", role: "system", kind: "transfer", text: "переезд: nd9 · codex → nd1 · agy" },
+        ],
+        queuedTurns: [],
+        pendingWaits: [],
+        expandedTools: {},
+        expandedThinking: {},
+        me: { owner: "1", username: "user" },
+      },
+      draw: () => {},
+      getNative: () => null,
+      isSelfChatActive: () => false,
+      activeSession: () => ({
+        key: "v3:agy:1:new",
+        capabilities: {},
+        pendingTransfer: { fromNodeId: "nd9", fromEngine: "codex", noticeEntryId: "sys2" },
+      }),
+      getQueueForSession: () => [],
+      cancelTransferDialog: (sk, eid) => { cancelledArgs = { sk, eid }; },
+    },
+    72,
+    24
+  );
+  const cancelBtn = scrollPending.items.find((it) => it.type === "button" && it.text === "[отмена]");
+  assert.ok(cancelBtn, "last uncommitted transfer notice must expose [отмена] button");
+  cancelBtn.onActivate();
+  assert.deepEqual(cancelledArgs, { sk: "v3:agy:1:new", eid: "sys2" });
 });

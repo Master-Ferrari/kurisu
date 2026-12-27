@@ -2,7 +2,7 @@ import path from "node:path";
 import { isLegacySessionKey, LEGACY_CAPABILITIES } from "../legacy-reader.mjs";
 import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { findOnlinePc } from "../pc-workspace-proxy.mjs";
-import { createDialog, transferDialog, VALID_THINKING } from "../create-dialog.mjs";
+import { createDialog, transferDialog, cancelTransferDialog, VALID_THINKING } from "../create-dialog.mjs";
 import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec, normalizeWsRelPath, resolveDefaultUserBase } from "../sandbox.mjs";
 import { createDraftAttachmentHelper } from "../draft-attachments.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
@@ -393,11 +393,33 @@ export async function handleSessionRoutes({
     sendJson(res, 200, {
       ok: true,
       inPlace: Boolean(transferred.inPlace),
+      replaced: Boolean(transferred.replaced),
+      cancelled: Boolean(transferred.cancelled),
+      removedEntryId: transferred.removedEntryId || null,
       session: await enrichSessionWithModels(transferred.session),
       telegramCreated: Boolean(transferred.telegramCreated),
       draftText: nextDraftText,
       draftAttachments: resolvedAtts.client,
       transferMessage: transferred.transferMessage,
+    });
+    return true;
+  }
+
+  // POST /app/api/sessions/transfer/cancel (revert an uncommitted in-place transfer while its notice is still the last message)
+  if (req.method === "POST" && pathname === "/app/api/sessions/transfer/cancel") {
+    const body = await readJsonBody(req);
+    const sessionKey = String(body.sessionKey || body.sourceKey || "").trim();
+    const cancelled = await cancelTransferDialog({
+      sessionKey,
+      owner,
+      db,
+      chatOrchestrator,
+      eventBus,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      session: await enrichSessionWithModels(cancelled.session),
+      removedEntryId: cancelled.removedEntryId,
     });
     return true;
   }

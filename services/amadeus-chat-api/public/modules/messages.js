@@ -990,10 +990,49 @@ export function buildMessageItems(ctx, innerW, viewH) {
       continue;
     }
     if (isCompaction) {
+      const isLastItem = idx === list.length - 1;
+      const curSess = m.kind === 'transfer' ? activeSession?.() : null;
+      const pt = curSess?.pendingTransfer;
+      const canCancelTransfer =
+        m.kind === 'transfer' &&
+        isLastItem &&
+        Boolean(pt && pt.fromNodeId && pt.fromEngine && (!pt.noticeEntryId || pt.noticeEntryId === m.entryId)) &&
+        !state.streamingRunId;
+      const cancelBusy = Boolean(canCancelTransfer && state.cancellingTransferKey === curSess?.key);
+      const cancelTxt = cancelBusy ? '[отмена…]' : '[отмена]';
+      const cancelW = canCancelTransfer ? textWidth(cancelTxt) : 0;
       const lines = wrapWords(m.text || m.liveStatus, leftBubbleBodyW);
+      let lastLineY = y;
+      let lastLineW = 0;
       for (const [i, line] of lines.entries()) {
-        items.push({ id: `compact-${idx}-${i}`, type: 'text', x: 1, y: y++, width: leftBubbleBodyW,
-          text: line, color: PALETTE.muted });
+        const isFinalLine = i === lines.length - 1;
+        const lineW = textWidth(line);
+        const inlineCancel = canCancelTransfer && isFinalLine && lineW + 2 + cancelW <= leftBubbleBodyW;
+        lastLineY = y;
+        lastLineW = lineW;
+        items.push({
+          id: `compact-${idx}-${i}`,
+          type: 'text',
+          x: 1,
+          y: y++,
+          width: inlineCancel ? lineW : leftBubbleBodyW,
+          text: line,
+          color: PALETTE.muted,
+        });
+      }
+      if (canCancelTransfer) {
+        const inlineCancel = lines.length > 0 && lastLineW + 2 + cancelW <= leftBubbleBodyW;
+        items.push({
+          id: `transfer-cancel-${idx}`,
+          type: 'button',
+          x: inlineCancel ? 1 + lastLineW + 2 : 1,
+          y: inlineCancel ? lastLineY : y++,
+          text: cancelTxt,
+          color: PALETTE.muted,
+          disabled: cancelBusy,
+          label: 'отменить переезд',
+          onActivate: () => ctx.cancelTransferDialog?.(curSess.key, m.entryId),
+        });
       }
       applyMessageTextBg(items, msgStartItem, PALETTE.background);
       y++;

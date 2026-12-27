@@ -116,7 +116,7 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { SHORT_BUBBLE_BTN_TAIL, SHORT_BUBBLE_FRAME_W, parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.12';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.32';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.33';
 import { buildChatScrollButtonItem, createScrollJumpController } from './modules/scroll-jump.js';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.2';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
@@ -2203,14 +2203,25 @@ async function performTransferDialog({ sourceKey, nodeId, engine, model, thinkin
       const targetKey = res.session.key;
       const idx = state.sessions.findIndex((x) => x.key === targetKey);
       if (idx >= 0) {
-        state.sessions[idx] = { ...state.sessions[idx], ...res.session, nodeUnavailable: false };
+        state.sessions[idx] = {
+          ...state.sessions[idx],
+          ...res.session,
+          nodeUnavailable: Boolean(res.session.nodeUnavailable),
+        };
       }
       for (const p of panes.values()) {
         if (p.rightView === 'chat' && p.activeKey === targetKey) {
           if (res.session.thinkingLevel) p.thinking = res.session.thinkingLevel;
-          if (res.transferMessage?.entryId && !p.messages.some((m) => m.entryId === res.transferMessage.entryId)) {
-            p.messages.push(res.transferMessage);
-            paneView(p)?.scrollToBottom('scroll-messages');
+          if (res.cancelled && res.removedEntryId) {
+            p.messages = p.messages.filter((m) => m.entryId !== res.removedEntryId);
+          } else if (res.transferMessage?.entryId) {
+            const existingIdx = p.messages.findIndex((m) => m.entryId === res.transferMessage.entryId);
+            if (existingIdx >= 0) {
+              p.messages[existingIdx] = res.transferMessage;
+            } else {
+              p.messages.push(res.transferMessage);
+              paneView(p)?.scrollToBottom('scroll-messages');
+            }
           }
         }
       }
@@ -2228,7 +2239,7 @@ async function performTransferDialog({ sourceKey, nodeId, engine, model, thinkin
           compEl.setSelectionRange(len, len);
         }
       }, 0);
-      showNotice(res.transferMessage?.text || 'переезд выполнен');
+      showNotice(res.cancelled ? 'переезд отменён' : (res.transferMessage?.text || 'переезд выполнен'));
       return;
     }
 
@@ -2265,6 +2276,47 @@ async function performTransferDialog({ sourceKey, nodeId, engine, model, thinkin
     if (state.modal?.kind === 'transfer-dialog') state.modal.busy = false;
     draw();
     showNotice('не удалось перенести диалог: ' + err.message);
+  }
+}
+
+async function cancelTransferDialog(sessionKey, entryId = '') {
+  const key = String(sessionKey || '').trim();
+  if (!key || state.cancellingTransferKey === key) return;
+  state.cancellingTransferKey = key;
+  draw();
+  try {
+    const res = await api('/app/api/sessions/transfer/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey: key }),
+    });
+    const removedId = res?.removedEntryId || entryId;
+    if (res?.session?.key) {
+      const idx = state.sessions.findIndex((x) => x.key === res.session.key);
+      if (idx >= 0) {
+        state.sessions[idx] = {
+          ...state.sessions[idx],
+          ...res.session,
+          nodeUnavailable: Boolean(res.session.nodeUnavailable),
+        };
+      }
+    }
+    for (const p of panes.values()) {
+      if (p.rightView === 'chat' && p.activeKey === key) {
+        if (res?.session?.thinkingLevel) p.thinking = res.session.thinkingLevel;
+        if (removedId) {
+          p.messages = p.messages.filter((m) => m.entryId !== removedId);
+        }
+      }
+    }
+    state.cancellingTransferKey = '';
+    draw();
+    await refreshSessions();
+    draw();
+    showNotice('переезд отменён');
+  } catch (err) {
+    state.cancellingTransferKey = '';
+    draw();
+    showNotice('не удалось отменить переезд: ' + err.message);
   }
 }
 
@@ -3843,6 +3895,7 @@ function getUiCtx(pane = state) {
     openAskNeighborModal,
     openTransferDialogModal,
     performTransferDialog,
+    cancelTransferDialog,
     openAskQuestionModal,
     refreshLocalMcps,
     openMcpModal,
@@ -11184,7 +11237,31 @@ function updatePaneFromEvent(pane, eventName, p) {
     }
     return;
   }
-  if (eventName === 'chat' && p.state === 'transfer_notice' && (p.entryId || p.message?.entryId)) { const eid = p.entryId || p.message.entryId; const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages'); const hit = pane.messages.find((m) => m.entryId === eid); if (hit) { if (typeof p.text === 'string') { hit.text = p.text; draw(); } } else if (p.message) { pane.messages.push(p.message); draw(); if (stickBottom) paneView(pane)?.scrollToBottom('scroll-messages'); } return; } if (eventName === 'chat' && p.state === 'question_answer' && p.message?.entryId) {
+  if (eventName === 'chat' && p.state === 'transfer_notice' && (p.entryId || p.message?.entryId)) {
+    const eid = p.entryId || p.message.entryId;
+    const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
+    const hitIdx = pane.messages.findIndex((m) => m.entryId === eid);
+    if (hitIdx >= 0) {
+      if (p.message && typeof p.message === 'object') {
+        pane.messages[hitIdx] = { ...pane.messages[hitIdx], ...p.message };
+      } else if (typeof p.text === 'string') {
+        pane.messages[hitIdx].text = p.text;
+      }
+      draw();
+    } else if (p.message) {
+      pane.messages.push(p.message);
+      draw();
+      if (stickBottom) paneView(pane)?.scrollToBottom('scroll-messages');
+    }
+    return;
+  }
+  if (eventName === 'chat' && p.state === 'transfer_cancelled' && p.entryId) {
+    const before = pane.messages.length;
+    pane.messages = pane.messages.filter((m) => m.entryId !== p.entryId);
+    if (pane.messages.length !== before) draw();
+    return;
+  }
+  if (eventName === 'chat' && p.state === 'question_answer' && p.message?.entryId) {
     const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
     let added = false;
     if (p.preMessage?.entryId && !pane.messages.some((m) => m.entryId === p.preMessage.entryId)) {
@@ -11221,7 +11298,7 @@ async function handleStreamEvent(eventName, rawData) {
       if (isTargetWatchedInOpenPane(p.sessionKey)) requestDraw('content');
       return;
     }
-    if (['selfchat', 'status', 'steps', 'tool'].includes(eventName) || (eventName === 'chat' && (p.state === 'delta' || p.state === 'question_answer' || p.state === 'transfer_notice'))) {
+    if (['selfchat', 'status', 'steps', 'tool'].includes(eventName) || (eventName === 'chat' && (p.state === 'delta' || p.state === 'question_answer' || p.state === 'transfer_notice' || p.state === 'transfer_cancelled'))) {
       for (const pane of matching) updatePaneFromEvent(pane, eventName, p);
       return;
     }

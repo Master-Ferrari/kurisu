@@ -511,33 +511,133 @@ export async function transferDialog({
 
   nodes?.checkWorkspace(resolved.nodeId, src.workspace || { mode: "none" });
 
-  const sameNodeAndEngine = resolved.nodeId === src.nodeId && resolved.engine === sourceEngine;
-  const fromRoute = formatTransferRoute(nodes, owner, src.nodeId, sourceEngine, src.model, sameNodeAndEngine);
+  const existingPending =
+    src.pendingTransfer && typeof src.pendingTransfer === "object" ? src.pendingTransfer : null;
+  const lastMsg = db.getLastMessage ? db.getLastMessage(srcKey, { includeStreaming: true }) : null;
+  const reusableNotice =
+    existingPending &&
+    lastMsg &&
+    lastMsg.role === "system" &&
+    lastMsg.kind === "transfer" &&
+    (!existingPending.noticeEntryId || lastMsg.entryId === existingPending.noticeEntryId)
+      ? lastMsg
+      : null;
+
+  const origFromNodeId = reusableNotice ? (existingPending.fromNodeId || src.nodeId) : src.nodeId;
+  const origFromEngine = reusableNotice ? (existingPending.fromEngine || sourceEngine) : sourceEngine;
+  const origFromModel = reusableNotice
+    ? (existingPending.fromModel !== undefined ? String(existingPending.fromModel || "") : String(src.model || ""))
+    : String(src.model || "");
+  const origFromThinkingLevel = reusableNotice
+    ? String(existingPending.fromThinkingLevel || src.thinkingLevel || "medium")
+    : String(src.thinkingLevel || "medium");
+  const origFromEngineThreadId = reusableNotice
+    ? String(existingPending.fromEngineThreadId !== undefined ? existingPending.fromEngineThreadId : (src.engineThreadId || ""))
+    : String(src.engineThreadId || "");
+  const origFromEngineCwd = reusableNotice
+    ? String(existingPending.fromEngineCwd !== undefined ? existingPending.fromEngineCwd : (src.engineCwd || ""))
+    : String(src.engineCwd || "");
+  const origFromContextUsed = reusableNotice
+    ? Number(existingPending.fromContextUsed !== undefined ? existingPending.fromContextUsed : (src.contextUsed || 0))
+    : Number(src.contextUsed || 0);
+  const origFromContextLimit = reusableNotice
+    ? Number(existingPending.fromContextLimit !== undefined ? existingPending.fromContextLimit : (src.contextLimit || 0))
+    : Number(src.contextLimit || 0);
+  const origFromContextMeasuredAt = reusableNotice
+    ? Number(existingPending.fromContextMeasuredAt !== undefined ? existingPending.fromContextMeasuredAt : (src.contextMeasuredAt || 0))
+    : Number(src.contextMeasuredAt || 0);
+  const origFromContextInvalidatedAt = reusableNotice
+    ? Number(existingPending.fromContextInvalidatedAt !== undefined ? existingPending.fromContextInvalidatedAt : (src.contextInvalidatedAt || 0))
+    : Number(src.contextInvalidatedAt || 0);
+
+  // Consecutive transfer back to the exact original route cancels the uncommitted transfer cleanly.
+  if (
+    reusableNotice &&
+    resolved.nodeId === origFromNodeId &&
+    resolved.engine === origFromEngine &&
+    String(resolved.model || "") === origFromModel &&
+    String(resolved.thinkingLevel || "medium") === origFromThinkingLevel
+  ) {
+    const restored = db.transferSessionRoute(srcKey, owner, {
+      nodeId: origFromNodeId,
+      engine: origFromEngine,
+      model: origFromModel,
+      thinkingLevel: origFromThinkingLevel,
+      engineThreadId: origFromEngineThreadId,
+      engineCwd: origFromEngineCwd,
+      contextUsed: origFromContextUsed,
+      contextLimit: origFromContextLimit,
+      contextMeasuredAt: origFromContextMeasuredAt,
+      contextInvalidatedAt: origFromContextInvalidatedAt,
+      pendingTransfer: null,
+    });
+    db.deleteMessage(reusableNotice.entryId);
+    eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: srcKey, transferCancelled: true });
+    eventBus.broadcast(owner, "chat", {
+      sessionKey: srcKey,
+      state: "transfer_cancelled",
+      entryId: reusableNotice.entryId,
+    });
+    return {
+      session: restored || src,
+      telegramCreated: false,
+      inPlace: true,
+      replaced: false,
+      cancelled: true,
+      removedEntryId: reusableNotice.entryId,
+      sourceKey: srcKey,
+      sourceSession: src,
+      sourceTitle: String(src.title || "диалог").trim(),
+      fromNodeId: origFromNodeId,
+      fromEngine: origFromEngine,
+      toNodeId: origFromNodeId,
+      toEngine: origFromEngine,
+      isLegacySource: false,
+      transferMessage: null,
+    };
+  }
+
+  const sameNodeAndEngine = resolved.nodeId === origFromNodeId && resolved.engine === origFromEngine;
+  const fromRoute = formatTransferRoute(nodes, owner, origFromNodeId, origFromEngine, origFromModel, sameNodeAndEngine);
   const toRoute = formatTransferRoute(nodes, owner, resolved.nodeId, resolved.engine, resolved.model, sameNodeAndEngine);
   const noticeText = `переезд: ${fromRoute} → ${toRoute}`;
+  const noticeOrigin = {
+    fromNodeId: origFromNodeId,
+    fromEngine: origFromEngine,
+    fromModel: origFromModel,
+    toNodeId: resolved.nodeId,
+    toEngine: resolved.engine,
+    toModel: resolved.model || "",
+    thinkingLevel: resolved.thinkingLevel,
+  };
 
-  const transferMessage = db.appendMessage({
-    sessionKey: srcKey,
-    owner,
-    role: "system",
-    kind: "transfer",
-    text: noticeText,
-    origin: {
-      fromNodeId: src.nodeId,
-      fromEngine: sourceEngine,
-      fromModel: src.model || "",
-      toNodeId: resolved.nodeId,
-      toEngine: resolved.engine,
-      toModel: resolved.model || "",
-      thinkingLevel: resolved.thinkingLevel,
-    },
-    status: "complete",
-  });
+  const transferMessage = reusableNotice
+    ? db.updateMessage(reusableNotice.entryId, {
+        text: noticeText,
+        origin: noticeOrigin,
+        createdAt: Date.now(),
+      })
+    : db.appendMessage({
+        sessionKey: srcKey,
+        owner,
+        role: "system",
+        kind: "transfer",
+        text: noticeText,
+        origin: noticeOrigin,
+        status: "complete",
+      });
 
   const pendingTransfer = {
-    fromNodeId: src.nodeId,
-    fromEngine: sourceEngine,
-    fromModel: src.model || "",
+    fromNodeId: origFromNodeId,
+    fromEngine: origFromEngine,
+    fromModel: origFromModel,
+    fromThinkingLevel: origFromThinkingLevel,
+    fromEngineThreadId: origFromEngineThreadId,
+    fromEngineCwd: origFromEngineCwd,
+    fromContextUsed: origFromContextUsed,
+    fromContextLimit: origFromContextLimit,
+    fromContextMeasuredAt: origFromContextMeasuredAt,
+    fromContextInvalidatedAt: origFromContextInvalidatedAt,
     toNodeId: resolved.nodeId,
     toEngine: resolved.engine,
     toModel: resolved.model || "",
@@ -562,6 +662,7 @@ export async function transferDialog({
       entryId: transferMessage.entryId,
       text: transferMessage.text,
       message: transferMessage,
+      replaced: Boolean(reusableNotice),
     });
   }
 
@@ -569,14 +670,79 @@ export async function transferDialog({
     session: updated || src,
     telegramCreated: false,
     inPlace: true,
+    replaced: Boolean(reusableNotice),
+    cancelled: false,
+    removedEntryId: null,
     sourceKey: srcKey,
     sourceSession: src,
     sourceTitle: String(src.title || "диалог").trim(),
-    fromNodeId: src.nodeId,
-    fromEngine: sourceEngine,
+    fromNodeId: origFromNodeId,
+    fromEngine: origFromEngine,
     toNodeId: resolved.nodeId,
     toEngine: resolved.engine,
     isLegacySource: false,
     transferMessage,
+  };
+}
+
+export async function cancelTransferDialog({
+  sessionKey,
+  owner,
+  db,
+  chatOrchestrator = null,
+  eventBus,
+}) {
+  const key = String(sessionKey || "").trim();
+  if (!key || key.startsWith("self:") || key.startsWith("legacy:")) {
+    throw Object.assign(new Error("Диалог не найден"), { status: 404 });
+  }
+  const src = db.getSession(key, owner);
+  if (!src) {
+    throw Object.assign(new Error("Диалог не найден"), { status: 404 });
+  }
+  if (chatOrchestrator?.getActiveRun?.(key)) {
+    throw Object.assign(new Error("дождись завершения ответа или останови его"), { status: 409 });
+  }
+  const pt = src.pendingTransfer && typeof src.pendingTransfer === "object" ? src.pendingTransfer : null;
+  if (!pt || !pt.fromNodeId || !pt.fromEngine) {
+    throw Object.assign(new Error("нет незавершённого переезда для отмены"), { status: 409 });
+  }
+  const lastMsg = db.getLastMessage ? db.getLastMessage(key, { includeStreaming: true }) : null;
+  if (
+    !lastMsg ||
+    lastMsg.role !== "system" ||
+    lastMsg.kind !== "transfer" ||
+    (pt.noticeEntryId && lastMsg.entryId !== pt.noticeEntryId)
+  ) {
+    throw Object.assign(new Error("переезд уже совершён — отменить нельзя"), { status: 409 });
+  }
+
+  const restored = db.transferSessionRoute(key, owner, {
+    nodeId: pt.fromNodeId,
+    engine: pt.fromEngine,
+    model: String(pt.fromModel || ""),
+    thinkingLevel: String(pt.fromThinkingLevel || "medium"),
+    engineThreadId: String(pt.fromEngineThreadId || ""),
+    engineCwd: String(pt.fromEngineCwd || ""),
+    contextUsed: Number(pt.fromContextUsed || 0),
+    contextLimit: Number(pt.fromContextLimit || 0),
+    contextMeasuredAt: Number(pt.fromContextMeasuredAt || 0),
+    contextInvalidatedAt: Number(pt.fromContextInvalidatedAt || 0),
+    pendingTransfer: null,
+  });
+  db.deleteMessage(lastMsg.entryId);
+
+  eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: key, transferCancelled: true });
+  eventBus.broadcast(owner, "chat", {
+    sessionKey: key,
+    state: "transfer_cancelled",
+    entryId: lastMsg.entryId,
+  });
+
+  return {
+    session: restored || src,
+    removedEntryId: lastMsg.entryId,
+    fromNodeId: pt.fromNodeId,
+    fromEngine: pt.fromEngine,
   };
 }
