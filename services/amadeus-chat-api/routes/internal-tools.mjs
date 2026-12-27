@@ -2438,13 +2438,40 @@ export async function handleInternalToolsRoutes({
       sendJson(res, 200, { ok: true, text: userLimits.formatTelegramLimitsReport(owner, v3Usage) });
       return true;
     }
-    const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
-    const agyEnabled = adminService.hasAgyAccess(owner);
-    const claudeEnabled = Boolean(adminService.hasClaudeAccess?.(owner));
+    const pickTelegramNode = () => {
+      if (!nodes) return null;
+      const nd1 = nodes.inspect?.(owner, "nd1");
+      if (nd1 && nd1.online && nd1.engines?.length) return nd1;
+      const list = nodes.list?.(owner) || [];
+      return list.find((n) => n.online && n.engines?.length) || list.find((n) => n.engines?.length) || null;
+    };
+    const nodeInfo = pickTelegramNode();
+    const nodeId = nodeInfo?.id || "nd1";
+    const codexEnabled = nodeInfo ? nodeInfo.engines.includes("codex") : (adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true);
+    const agyEnabled = nodeInfo ? nodeInfo.engines.includes("agy") : adminService.hasAgyAccess(owner);
+    const claudeEnabled = nodeInfo ? nodeInfo.engines.includes("claude") : Boolean(adminService.hasClaudeAccess?.(owner));
+    const fetchLimits = async (engine, fallback) => {
+      if (nodes) {
+        try {
+          const adapter = nodes.resolve({ owner, nodeId, engine });
+          if (typeof adapter?.getRateLimits === "function") {
+            return await adapter.getRateLimits({ force: false });
+          }
+        } catch (err) {
+          return { ...fallback, error: err?.message || "недоступно" };
+        }
+        return fallback;
+      }
+      const adapter = engine === "agy" ? agyEngine : engine === "claude" ? claudeEngine : codexEngine;
+      if (typeof adapter?.getRateLimits === "function") {
+        return adapter.getRateLimits({ force: false }).catch(() => fallback);
+      }
+      return fallback;
+    };
     const [codexRes, agyRes, claudeRes] = await Promise.all([
-      codexEnabled ? codexEngine.getRateLimits({ force: false }) : Promise.resolve({ ok: false, disabled: true }),
-      agyEnabled ? agyEngine.getRateLimits({ force: false }) : Promise.resolve({ ok: false, items: [] }),
-      claudeEnabled && claudeEngine?.getRateLimits ? claudeEngine.getRateLimits({ force: false }) : Promise.resolve({ ok: false, disabled: true }),
+      codexEnabled ? fetchLimits("codex", { ok: false }) : Promise.resolve({ ok: false, disabled: true }),
+      agyEnabled ? fetchLimits("agy", { ok: false, items: [] }) : Promise.resolve({ ok: false, items: [] }),
+      claudeEnabled ? fetchLimits("claude", { ok: false }) : Promise.resolve({ ok: false, disabled: true }),
     ]);
 
     const lines = ["📊 лимиты"];
@@ -2539,7 +2566,17 @@ export async function handleInternalToolsRoutes({
     }
 
     // Fallback metadata for unlinked native Kurisu chats
-    const rawCodexModels = await codexEngine.listModels();
+    const fallbackNode = (() => {
+      if (!nodes) return null;
+      const nd1 = nodes.inspect?.(owner, "nd1");
+      if (nd1 && nd1.online && nd1.engines?.length) return nd1;
+      const list = nodes.list?.(owner) || [];
+      return list.find((n) => n.online && n.engines?.length) || list.find((n) => n.engines?.length) || null;
+    })();
+    const fallbackNodeId = fallbackNode?.id || "nd1";
+    const rawCodexModels = nodes
+      ? await nodes.models({ owner, nodeId: fallbackNodeId, engine: "codex" }).catch(() => [])
+      : (typeof codexEngine?.listModels === "function" ? await codexEngine.listModels().catch(() => []) : []);
     const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
     const defModel = preferredModelId("codex", codexModels);
     const fallbackThinkOpts = userLimits

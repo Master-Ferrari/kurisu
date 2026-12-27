@@ -284,16 +284,69 @@ export function createTelegramPoller({
     }
   }
 
-  async function createSessionForThread(owner, threadId, { title = "" } = {}) {
-    const codexAllowed = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
-    const agyAllowed = adminService.hasAgyAccess(owner);
-    const claudeAllowed = Boolean(adminService.hasClaudeAccess?.(owner));
-    if (!codexAllowed && !agyAllowed && !claudeAllowed) {
-      throw Object.assign(new Error("нет доступа ни к одному движку"), { status: 403 });
+  function pickNodeForOwner(owner, preferredNodeId = "") {
+    if (!nodes) return null;
+    const pref = String(preferredNodeId || "").trim();
+    if (pref && nodes.inspect) {
+      const info = nodes.inspect(owner, pref);
+      if (info && info.online && info.engines?.length) return info;
     }
+    if (nodes.inspect) {
+      const nd1 = nodes.inspect(owner, "nd1");
+      if (nd1 && nd1.online && nd1.engines?.length) return nd1;
+    }
+    const list = nodes.list?.(owner) || [];
+    return list.find((n) => n.online && n.engines?.length) || list.find((n) => n.engines?.length) || null;
+  }
+
+  async function listModelsForOwner(owner, engine, nodeId = "") {
+    if (nodes) {
+      const targetNodeId = nodeId || pickNodeForOwner(owner)?.id || "nd1";
+      try {
+        const res = await nodes.models({ owner, nodeId: targetNodeId, engine });
+        if (Array.isArray(res)) return res;
+      } catch {}
+      return [];
+    }
+    const adapter = engine === "agy" ? agyEngine : engine === "claude" ? claudeEngine : codexEngine;
+    if (typeof adapter?.listModels === "function") {
+      return adapter.listModels().catch(() => []);
+    }
+    return [];
+  }
+
+  async function getRateLimitsForOwner(owner, engine, nodeId = "") {
+    if (nodes) {
+      const targetNodeId = nodeId || pickNodeForOwner(owner)?.id || "nd1";
+      try {
+        const adapter = nodes.resolve({ owner, nodeId: targetNodeId, engine });
+        if (typeof adapter?.getRateLimits === "function") {
+          return await adapter.getRateLimits({ force: false });
+        }
+      } catch (err) {
+        return { ok: false, error: err?.message || "недоступно" };
+      }
+      return { ok: false };
+    }
+    const adapter = engine === "agy" ? agyEngine : engine === "claude" ? claudeEngine : codexEngine;
+    if (typeof adapter?.getRateLimits === "function") {
+      return adapter.getRateLimits({ force: false }).catch(() => ({ ok: false }));
+    }
+    return { ok: false };
+  }
+
+  async function createSessionForThread(owner, threadId, { title = "" } = {}) {
     const isAdmin = adminService.isAdmin(owner);
     const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
     const defs = projectsStore.getUngroupedDefaults(owner) || {};
+    const nodeInfo = pickNodeForOwner(owner, defs.nodeId);
+    const nodeId = nodeInfo?.id || "nd1";
+    const codexAllowed = nodeInfo ? nodeInfo.engines.includes("codex") : (adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true);
+    const agyAllowed = nodeInfo ? nodeInfo.engines.includes("agy") : adminService.hasAgyAccess(owner);
+    const claudeAllowed = nodeInfo ? nodeInfo.engines.includes("claude") : Boolean(adminService.hasClaudeAccess?.(owner));
+    if (!codexAllowed && !agyAllowed && !claudeAllowed) {
+      throw Object.assign(new Error("нет доступа ни к одному движку"), { status: 403 });
+    }
     const pref = String(defs.engine || "").toLowerCase();
     const allowedOrder = [
       ...(codexAllowed ? ["codex"] : []),
@@ -301,12 +354,7 @@ export function createTelegramPoller({
       ...(claudeAllowed ? ["claude"] : []),
     ];
     const engine = allowedOrder.includes(pref) ? pref : allowedOrder[0];
-    const rawEngineModels =
-      engine === "agy"
-        ? await agyEngine.listModels().catch(() => [])
-        : engine === "claude"
-          ? await claudeEngine?.listModels?.().catch(() => []) ?? []
-          : await codexEngine.listModels().catch(() => []);
+    const rawEngineModels = await listModelsForOwner(owner, engine, nodeId);
     const engineModels = userLimits ? userLimits.filterModels(owner, engine, rawEngineModels) : rawEngineModels;
     const reqModel = String(defs.model || "").trim();
     const matched = reqModel
@@ -319,6 +367,14 @@ export function createTelegramPoller({
     const thinkingLevel = userLimits ? userLimits.clampThinking(owner, engine, rawThinking) : rawThinking;
     const rawWs = defs.workspace || { mode: "none" };
     let safeWs = filterAllowedWorkspace(rawWs, { isAdmin, allowVm });
+    if (nodes?.checkWorkspace) {
+      try {
+        nodes.checkWorkspace(nodeId, safeWs);
+      } catch {
+        const items = workspaceItems(safeWs).filter((w) => w.mode !== "host");
+        safeWs = items.length === 0 ? { mode: "none" } : items.length === 1 ? items[0] : { mode: "multi", items };
+      }
+    }
 
     if (allowVm && workspaceItems(safeWs).length === 0) {
       const ownerRoot = ensureOwnerWorkspaceDir(owner, userBase);
@@ -342,6 +398,7 @@ export function createTelegramPoller({
     if (linked) return linked;
 
     const sess = db.createSession(owner, {
+      nodeId,
       engine,
       title: cleanTitle,
       model,
@@ -372,12 +429,7 @@ export function createTelegramPoller({
   async function getSessionInfo(owner, threadId) {
     const linked = db.findSessionByTgThread(owner, threadId);
     if (linked) {
-      const rawModels = nodes ? await nodes.models(linked).catch(() => []) :
-        linked.engine === "agy"
-          ? await agyEngine.listModels().catch(() => [])
-          : linked.engine === "claude"
-            ? await claudeEngine?.listModels?.().catch(() => []) ?? []
-            : await codexEngine.listModels().catch(() => []);
+      const rawModels = await listModelsForOwner(owner, linked.engine, linked.nodeId);
       const models = userLimits ? userLimits.filterModels(owner, linked.engine, rawModels) : rawModels;
       const defaultModel = preferredModelId(linked.engine, models);
       const current = linked.model || defaultModel;
@@ -396,39 +448,41 @@ export function createTelegramPoller({
         models,
       };
     }
-    const codexAllowed = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
-    const agyAllowed = adminService.hasAgyAccess(owner);
-    if (!codexAllowed && agyAllowed) {
-      const rawAgyModels = await agyEngine.listModels().catch(() => []);
-      const agyModels = userLimits ? userLimits.filterModels(owner, "agy", rawAgyModels) : rawAgyModels;
-      const defModel = preferredModelId("agy", agyModels);
-      const thinkingOptions = userLimits
-        ? userLimits.filterThinkingOptions(owner, "agy", ["low", "medium", "high", "xhigh", "max"])
-        : ["low", "medium", "high", "xhigh", "max"];
-      return {
-        engine: "agy",
-        sessionKey: "",
-        model: defModel,
-        defaultModel: defModel,
-        thinkingLevel: "medium",
-        thinkingOptions,
-        models: agyModels,
-      };
-    }
-    const rawCodexModels = codexAllowed ? await codexEngine.listModels().catch(() => []) : [];
-    const codexModels = userLimits ? userLimits.filterModels(owner, "codex", rawCodexModels) : rawCodexModels;
-    const defModel = preferredModelId("codex", codexModels);
+    const defs = projectsStore.getUngroupedDefaults(owner) || {};
+    const nodeInfo = pickNodeForOwner(owner, defs.nodeId);
+    const nodeId = nodeInfo?.id || "nd1";
+    const codexAllowed = nodeInfo ? nodeInfo.engines.includes("codex") : (adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true);
+    const agyAllowed = nodeInfo ? nodeInfo.engines.includes("agy") : adminService.hasAgyAccess(owner);
+    const claudeAllowed = nodeInfo ? nodeInfo.engines.includes("claude") : Boolean(adminService.hasClaudeAccess?.(owner));
+    const allowedOrder = [
+      ...(codexAllowed ? ["codex"] : []),
+      ...(agyAllowed ? ["agy"] : []),
+      ...(claudeAllowed ? ["claude"] : []),
+    ];
+    const pref = String(defs.engine || "").toLowerCase();
+    const engine = allowedOrder.includes(pref) ? pref : (allowedOrder[0] || "codex");
+    const rawModels = allowedOrder.includes(engine)
+      ? await listModelsForOwner(owner, engine, nodeId)
+      : [];
+    const models = userLimits ? userLimits.filterModels(owner, engine, rawModels) : rawModels;
+    const defModel = preferredModelId(engine, models);
+    const matched = models.find((m) => m.id === defModel || m.shortId === defModel);
+    const fallbackThinkList =
+      engine === "agy"
+        ? ["low", "medium", "high", "xhigh", "max"]
+        : ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+    const rawThinkOpts = matched?.thinkingOptions || fallbackThinkList;
     const thinkingOptions = userLimits
-      ? userLimits.filterThinkingOptions(owner, "codex", ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
-      : ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+      ? userLimits.filterThinkingOptions(owner, engine, rawThinkOpts)
+      : rawThinkOpts;
     return {
-      engine: "codex",
+      engine,
       sessionKey: "",
       model: defModel,
       defaultModel: defModel,
       thinkingLevel: "medium",
       thinkingOptions,
-      models: codexModels,
+      models,
     };
   }
 
@@ -437,13 +491,16 @@ export function createTelegramPoller({
     if (userLimits?.isRestricted(owner)) {
       return userLimits.formatTelegramLimitsReport(owner, v3Usage);
     }
-    const codexEnabled = adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true;
-    const agyEnabled = adminService.hasAgyAccess(owner);
-    const claudeEnabled = Boolean(adminService.hasClaudeAccess?.(owner));
+    const defs = projectsStore.getUngroupedDefaults(owner) || {};
+    const nodeInfo = pickNodeForOwner(owner, defs.nodeId);
+    const nodeId = nodeInfo?.id || "nd1";
+    const codexEnabled = nodeInfo ? nodeInfo.engines.includes("codex") : (adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true);
+    const agyEnabled = nodeInfo ? nodeInfo.engines.includes("agy") : adminService.hasAgyAccess(owner);
+    const claudeEnabled = nodeInfo ? nodeInfo.engines.includes("claude") : Boolean(adminService.hasClaudeAccess?.(owner));
     const [codexRes, agyRes, claudeRes] = await Promise.all([
-      codexEnabled ? codexEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false, disabled: true }),
-      agyEnabled ? agyEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false, items: [] }),
-      claudeEnabled && claudeEngine?.getRateLimits ? claudeEngine.getRateLimits({ force: false }).catch(() => ({ ok: false })) : Promise.resolve({ ok: false, disabled: true }),
+      codexEnabled ? getRateLimitsForOwner(owner, "codex", nodeId) : Promise.resolve({ ok: false, disabled: true }),
+      agyEnabled ? getRateLimitsForOwner(owner, "agy", nodeId) : Promise.resolve({ ok: false, items: [] }),
+      claudeEnabled ? getRateLimitsForOwner(owner, "claude", nodeId) : Promise.resolve({ ok: false, disabled: true }),
     ]);
     const lines = ["📊 лимиты"];
     if (codexEnabled) {
@@ -879,8 +936,13 @@ export function createTelegramPoller({
             touchUpdatedAt: false,
           });
         }
-        await createSessionForThread(owner, threadId);
-        await sendText(owner, threadId, "новый диалог создан.");
+        try {
+          await createSessionForThread(owner, threadId);
+          await sendText(owner, threadId, "новый диалог создан.");
+        } catch (err) {
+          console.error("[telegram-poller] /new failed:", err?.message || err);
+          await sendText(owner, threadId, `⚠️ ${err?.message || "не удалось создать диалог"}`);
+        }
         return;
       }
       if (/^\/stop(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
@@ -907,7 +969,14 @@ export function createTelegramPoller({
       if (thinkMatch) {
         const arg = String(thinkMatch[1] || "").trim().toLowerCase();
         if (arg && VALID_THINKING.has(arg)) {
-          const sess = await ensureSessionForThread(owner, threadId);
+          let sess;
+          try {
+            sess = await ensureSessionForThread(owner, threadId);
+          } catch (err) {
+            console.error("[telegram-poller] /think ensureSession failed:", err?.message || err);
+            await sendText(owner, threadId, `⚠️ ${err?.message || "не удалось создать диалог"}`);
+            return;
+          }
           try {
             userLimits?.assertModelAndThinking(owner, { engine: sess.engine, thinkingLevel: arg });
           } catch (err) {
@@ -934,7 +1003,14 @@ export function createTelegramPoller({
               String(m.name || "").toLowerCase().includes(arg)
           );
           if (matched) {
-            const sess = await ensureSessionForThread(owner, threadId);
+            let sess;
+            try {
+              sess = await ensureSessionForThread(owner, threadId);
+            } catch (err) {
+              console.error("[telegram-poller] /model ensureSession failed:", err?.message || err);
+              await sendText(owner, threadId, `⚠️ ${err?.message || "не удалось создать диалог"}`);
+              return;
+            }
             try {
               userLimits?.assertModelAndThinking(owner, { engine: sess.engine, model: matched.id, modelMeta: matched });
             } catch (err) {
@@ -1000,7 +1076,14 @@ export function createTelegramPoller({
 
     const topic = msg.reply_to_message?.forum_topic_created;
     const topicTitle = topic?.is_name_implicit ? "" : topic?.name;
-    const session = await ensureSessionForThread(owner, threadId, { topicTitle });
+    let session;
+    try {
+      session = await ensureSessionForThread(owner, threadId, { topicTitle });
+    } catch (err) {
+      console.error("[telegram-poller] ensureSessionForThread failed:", err?.stack || err?.message || err);
+      await sendText(owner, threadId, `⚠️ ${err?.message || "Не удалось создать диалог"}`);
+      return;
+    }
 
     try {
       chatOrchestrator.startTurn({
@@ -1012,6 +1095,7 @@ export function createTelegramPoller({
         inboundTgMessageId: messageId,
       });
     } catch (err) {
+      console.error("[telegram-poller] startTurn failed:", err?.message || err);
       await sendText(owner, threadId, `⚠️ ${err?.message || "Не удалось запустить ход"}`);
     }
   }
@@ -1053,6 +1137,7 @@ export function createTelegramPoller({
     pollAbort = null;
     if (stopped) return;
     if (!res?.ok) {
+      console.error("[telegram-poller] getUpdates failed:", res?.status || "", res?.description || res?.error || "unknown");
       const waitMs = res?.status === 409 ? Math.max(retryDelayMs * 3, 5000) : retryDelayMs;
       await new Promise((r) => setTimeout(r, waitMs));
       return;
@@ -1060,7 +1145,9 @@ export function createTelegramPoller({
     const updates = Array.isArray(res.result) ? res.result : [];
     for (const u of updates) {
       if (stopped) break;
-      await processUpdate(u).catch(() => {});
+      await processUpdate(u).catch((err) => {
+        console.error("[telegram-poller] processUpdate failed:", err?.stack || err?.message || err);
+      });
     }
   }
 
@@ -1075,8 +1162,11 @@ export function createTelegramPoller({
       while (!stopped) {
         try {
           await pollOnce();
-        } catch {
-          if (!stopped) await new Promise((r) => setTimeout(r, retryDelayMs));
+        } catch (err) {
+          if (!stopped) {
+            console.error("[telegram-poller] pollOnce failed:", err?.stack || err?.message || err);
+            await new Promise((r) => setTimeout(r, retryDelayMs));
+          }
         }
       }
       running = false;

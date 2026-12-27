@@ -317,9 +317,16 @@ export function createChatApiServer({
     fetchImpl,
   });
 
+  const createUnavailableEngine = (name) => ({
+    name,
+    isAvailable: () => false,
+    listModels: async () => [],
+    getRateLimits: async () => ({ ok: false, error: "движок недоступен локально" }),
+  });
+
   const codexEngine =
     customCodexEngine ||
-    (process.env.AMADEUS_CORE_ONLY === "1" && { isAvailable: () => false }) ||
+    (process.env.AMADEUS_CORE_ONLY === "1" && createUnavailableEngine("codex")) ||
     createCodexEngine({
       userBase,
       onSessionTitle: (...args) => orchestratorRef?.handleEngineTitle("codex", ...args),
@@ -327,7 +334,7 @@ export function createChatApiServer({
     });
   const agyEngine =
     customAgyEngine ||
-    (process.env.AMADEUS_CORE_ONLY === "1" && { isAvailable: () => false }) ||
+    (process.env.AMADEUS_CORE_ONLY === "1" && createUnavailableEngine("agy")) ||
     createAgyEngine({
       userBase,
       onSessionTitle: (...args) => orchestratorRef?.handleEngineTitle("agy", ...args),
@@ -336,7 +343,7 @@ export function createChatApiServer({
     });
   const claudeEngine =
     customClaudeEngine ||
-    (process.env.AMADEUS_CORE_ONLY === "1" && { isAvailable: () => false }) ||
+    (process.env.AMADEUS_CORE_ONLY === "1" && createUnavailableEngine("claude")) ||
     createClaudeEngine({
       userBase,
       onSessionTitle: (...args) => orchestratorRef?.handleEngineTitle("claude", ...args),
