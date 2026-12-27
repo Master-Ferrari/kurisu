@@ -2,7 +2,7 @@ import path from "node:path";
 import { isLegacySessionKey, LEGACY_CAPABILITIES } from "../legacy-reader.mjs";
 import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { findOnlinePc } from "../pc-workspace-proxy.mjs";
-import { createDialog, VALID_THINKING } from "../create-dialog.mjs";
+import { createDialog, transferDialog, VALID_THINKING } from "../create-dialog.mjs";
 import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec, normalizeWsRelPath, resolveDefaultUserBase } from "../sandbox.mjs";
 import { createDraftAttachmentHelper } from "../draft-attachments.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
@@ -332,6 +332,85 @@ export async function handleSessionRoutes({
       telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys,
     });
     sendJson(res, 200, { ok: true, ...created, session: await enrichSessionWithModels(created.session) });
+    return true;
+  }
+
+  // POST /app/api/sessions/transfer (transfer a dialog to a new node/engine/model/effort with deferred history injection on 1st message)
+  if (req.method === "POST" && pathname === "/app/api/sessions/transfer") {
+    const body = await readJsonBody(req);
+    const sourceKey = String(body.sourceKey || body.sessionKey || "").trim();
+    const transferred = await transferDialog({
+      sourceKey,
+      nodes,
+      owner,
+      body,
+      db,
+      legacyReader,
+      projectsStore,
+      adminService,
+      userLimits,
+      agyEngine,
+      codexEngine,
+      claudeEngine,
+      telegramBridge,
+      eventBus,
+      resolveRequestedWorkspace,
+      legacyBranchKeys,
+    });
+
+    const prevDraft = !transferred.isLegacySource
+      ? db.getDraftState(owner, sourceKey)
+      : { text: "", attachments: [] };
+    const hasOverrideText = body.draftText !== undefined;
+    const hasOverrideAtts = body.draftAttachments !== undefined;
+    const resolvedAtts = hasOverrideAtts
+      ? draftAttachmentsHelper.resolveList(body.draftAttachments, {
+          fallbackStored: prevDraft.attachments,
+          allowAbsPath: false,
+        })
+      : {
+          stored: prevDraft.attachments || [],
+          client: draftAttachmentsHelper.hydrateList(prevDraft.attachments || []),
+        };
+    const nextDraftText = hasOverrideText ? String(body.draftText ?? "") : String(prevDraft.text || "");
+    const clientId = typeof body.clientId === "string" ? body.clientId.trim().slice(0, 64) : "";
+
+    if (nextDraftText || resolvedAtts.stored.length) {
+      const savedDraft = db.setDraftState(owner, transferred.session.key, {
+        text: nextDraftText,
+        attachments: resolvedAtts.stored,
+      });
+      eventBus.broadcast(owner, "draft", {
+        sessionKey: transferred.session.key,
+        draftText: savedDraft.text,
+        draftAttachments: resolvedAtts.client,
+        clientId,
+      });
+    }
+
+    if (
+      !transferred.isLegacySource &&
+      body.clearSourceDraft !== false &&
+      (prevDraft.text || (Array.isArray(prevDraft.attachments) && prevDraft.attachments.length)) &&
+      inspectSessionNode(transferred.sourceSession?.nodeId).nodeUnavailable
+    ) {
+      db.clearDraft(owner, sourceKey);
+      eventBus.broadcast(owner, "draft", {
+        sessionKey: sourceKey,
+        draftText: "",
+        draftAttachments: [],
+        clientId,
+      });
+    }
+
+    sendJson(res, 200, {
+      ok: true,
+      session: await enrichSessionWithModels(transferred.session),
+      telegramCreated: transferred.telegramCreated,
+      draftText: nextDraftText,
+      draftAttachments: resolvedAtts.client,
+      transferMessage: transferred.transferMessage,
+    });
     return true;
   }
 

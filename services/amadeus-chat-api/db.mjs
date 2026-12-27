@@ -92,6 +92,7 @@ export function createAmadeusDb({ dbPath }) {
       read_only INTEGER NOT NULL DEFAULT 0,
       unread INTEGER NOT NULL DEFAULT 0,
       forked_from TEXT,
+      transferred_from TEXT,
       workspace_json TEXT NOT NULL DEFAULT '{"mode":"none"}',
       mcps_json TEXT NOT NULL DEFAULT '[]',
       engine_thread_id TEXT NOT NULL DEFAULT '',
@@ -360,6 +361,10 @@ export function createAmadeusDb({ dbPath }) {
 
   if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "mcps_json")) {
     db.exec("ALTER TABLE sessions ADD COLUMN mcps_json TEXT NOT NULL DEFAULT '[]'");
+  }
+
+  if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "transferred_from")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN transferred_from TEXT");
   }
 
   if (!db.prepare("PRAGMA table_info(session_drafts)").all().some(column => column.name === "attachments_json")) {
@@ -647,6 +652,7 @@ export function createAmadeusDb({ dbPath }) {
       unread: Boolean(row.unread),
       lastTurnStatus: row.last_turn_status ?? null,
       forkedFrom: row.forked_from || null,
+      transferredFrom: row.transferred_from || null,
       workspace,
       mcps,
       engineThreadId: row.engine_thread_id || "",
@@ -871,6 +877,7 @@ export function createAmadeusDb({ dbPath }) {
       workspace = { mode: "none" },
       mcps = [],
       forkedFrom = null,
+      transferredFrom = null,
       engineThreadId = "",
       engineCwd = "",
       tgThreadId = null,
@@ -899,10 +906,10 @@ export function createAmadeusDb({ dbPath }) {
     db.prepare(`
       INSERT INTO sessions (
         session_key, owner, node_id, engine, title, model, thinking_level, project_id,
-        pinned, auto_approve, read_only, read_intro_words, unread, forked_from, workspace_json, mcps_json,
+        pinned, auto_approve, read_only, read_intro_words, unread, forked_from, transferred_from, workspace_json, mcps_json,
         engine_thread_id, engine_cwd, tg_thread_id, tg_mirror_enabled,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       sessionKey,
       ownerStr,
@@ -916,6 +923,7 @@ export function createAmadeusDb({ dbPath }) {
       readOnly ? 1 : 0,
       readIntroWords ? 1 : 0,
       forkedFrom ? String(forkedFrom) : null,
+      transferredFrom ? String(transferredFrom) : null,
       JSON.stringify(cleanWs),
       JSON.stringify(cleanMcps),
       String(engineThreadId || ""),

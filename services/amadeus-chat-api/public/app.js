@@ -2116,6 +2116,131 @@ function openAskNeighborModal(session, { asSubchat = false } = {}) {
   });
 }
 
+function openTransferDialogModal(session = null) {
+  const s = session || activeSession();
+  if (!s || String(s.key || '').startsWith('self:')) return;
+  flushActiveDraft();
+  refreshNodes().catch(() => {});
+  const isLeg = Boolean(s.legacy || isLegacySessionKey(s.key));
+  const rawModel = isLeg ? '' : String(s.model || '');
+  const rawEngine =
+    s.source === 'agy' || s.engine === 'agy'
+      ? 'agy'
+      : s.source === 'claude' || s.engine === 'claude'
+        ? 'claude'
+        : rawModel.startsWith('agy/')
+          ? 'agy'
+          : /^(?:claude|anthropic)\//.test(rawModel)
+            ? 'claude'
+            : 'codex';
+  const targetNodeId = defaultNodeId(s.nodeId);
+  const targetNode = Array.isArray(state.nodes) ? state.nodes.find((n) => n && n.id === targetNodeId) : null;
+  const allowedEngs = targetNode?.engines?.length
+    ? targetNode.engines.filter((e) => e === 'codex' || e === 'agy' || e === 'claude')
+    : [
+        ...(state.me?.codexEnabled !== false ? ['codex'] : []),
+        ...(state.me?.agyEnabled ? ['agy'] : []),
+        ...(state.me?.claudeEnabled ? ['claude'] : []),
+      ];
+  const engine = allowedEngs.includes(rawEngine) ? rawEngine : (allowedEngs[0] || 'codex');
+
+  state.modal = {
+    kind: 'transfer-dialog',
+    sourceKey: s.key,
+    sourceTitle: s.title || 'диалог',
+    nodeId: targetNodeId,
+    engine,
+    model: engine === rawEngine ? rawModel : '',
+    thinkingLevel: isLeg ? '' : String(s.thinkingLevel || ''),
+    busy: false,
+  };
+  draw();
+}
+
+async function performTransferDialog({ sourceKey, nodeId, engine, model, thinkingLevel } = {}) {
+  const srcKey = String(sourceKey || '').trim();
+  if (!srcKey) {
+    if (state.modal?.kind === 'transfer-dialog') state.modal.busy = false;
+    draw();
+    return;
+  }
+  const isLeg = isLegacySessionKey(srcKey);
+  const openPane = !isLeg
+    ? [...panes.values()].find((p) => p.rightView === 'chat' && p.activeKey === srcKey)
+    : null;
+  if (openPane && openPane.pendingAttachments.some((a) => a.status === 'uploading')) {
+    if (state.modal?.kind === 'transfer-dialog') state.modal.busy = false;
+    draw();
+    showNotice('дождись окончания загрузки файлов…');
+    return;
+  }
+  const liveDraftText = !isLeg
+    ? (openPane ? String(openPane.composerText ?? '') : String(state.draftsBySession[srcKey] ?? ''))
+    : undefined;
+  const liveReadyAtts = !isLeg
+    ? (openPane
+        ? normalizeDraftAttachments(openPane.pendingAttachments.filter((a) => a.status === 'ready'))
+        : getDraftAttachmentsForSession(srcKey))
+    : undefined;
+
+  try {
+    const res = await api('/app/api/sessions/transfer', {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceKey: srcKey,
+        nodeId: defaultNodeId(nodeId),
+        engine,
+        ...(model ? { model } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...(liveDraftText !== undefined ? { draftText: liveDraftText } : {}),
+        ...(liveReadyAtts !== undefined ? { draftAttachments: serializeDraftAttachments(liveReadyAtts) } : {}),
+        clientId: state.clientId,
+      }),
+    });
+    if (state.modal?.kind === 'transfer-dialog') state.modal = null;
+
+    const srcSess = state.sessions.find((x) => x.key === srcKey);
+    if (!isLeg && srcSess && isSessionNodeUnavailable(srcSess)) {
+      clearSessionDraftLocal(srcKey);
+      syncPanesForSessionDraft(srcKey, { syncText: true, syncAttachments: true });
+    }
+
+    const newKey = res?.session?.key;
+    const nextText = typeof res?.draftText === 'string' ? res.draftText : (liveDraftText || '');
+    const nextAtts = Array.isArray(res?.draftAttachments)
+      ? normalizeDraftAttachments(res.draftAttachments)
+      : (liveReadyAtts || []);
+    if (newKey && (nextText || nextAtts.length)) {
+      rememberSavedDraft(newKey, nextText, nextAtts);
+    }
+
+    await refreshSessions();
+    if (newKey) {
+      await selectSession(newKey);
+      if (nextAtts.length) {
+        setSessionDraftAttachments(newKey, nextAtts, { syncServer: false, syncPanes: true });
+      }
+      if (nextText) {
+        applyComposerTextForActive(nextText, { syncServer: false });
+      }
+      draw();
+      setTimeout(() => {
+        frame.focus('composer');
+        const compEl = frame.getNode('composer')?.el;
+        if (compEl && typeof compEl.setSelectionRange === 'function') {
+          const len = compEl.value.length;
+          compEl.setSelectionRange(len, len);
+        }
+      }, 0);
+    }
+    showNotice('диалог перенесён — напиши сообщение, чтобы продолжить');
+  } catch (err) {
+    if (state.modal?.kind === 'transfer-dialog') state.modal.busy = false;
+    draw();
+    showNotice('не удалось перенести диалог: ' + err.message);
+  }
+}
+
 function ensureVideoThumbsForAttachments(list) {
   if (!Array.isArray(list)) return;
   for (const att of list) {
@@ -3689,6 +3814,8 @@ function getUiCtx(pane = state) {
     copyTextToClipboard,
     copyClientLogs,
     openAskNeighborModal,
+    openTransferDialogModal,
+    performTransferDialog,
     openAskQuestionModal,
     refreshLocalMcps,
     openMcpModal,
@@ -4558,7 +4685,7 @@ function buildMainItems() {
   const inputW = Math.max(12, rightW - rightBtnsW - 6);
   const topBtnCount = 1 + (showComposerSelfBtn ? 1 : 0);
   const minComposerRows = isStreamingNow ? topBtnCount + 3 : 5;
-  const hasAtts = chatSelected && !legacyComposerActive && !nodeUnavailableComposerActive && state.pendingAttachments.length > 0;
+  const hasAtts = chatSelected && !legacyComposerActive && state.pendingAttachments.length > 0;
   const attachRows = hasAtts ? COMPOSER_ATTACH_ROWS : 0;
   const showVoiceBtn = chatSelected && !legacyComposerActive && !nodeUnavailableComposerActive;
   const voiceRows = showVoiceBtn ? 1 : 0;
@@ -4974,12 +5101,33 @@ function buildMainItems() {
     y: composerBoxY,
     width: rightW,
     height: composerBoxH,
-    title: header.kind === 'llm' ? '' : fitText(header.title, rightW - 5, true),
+    title:
+      header.kind === 'llm'
+        ? ''
+        : header.transferable
+          ? fitText(header.title, Math.max(4, rightW - 6 - textWidth(rightW < 30 ? '[перенос?]' : '[переместить?]')), true)
+          : fitText(header.title, rightW - 5, true),
     titleColor: PALETTE.muted,
     color: PALETTE.line,
     ...(hasAtts ? { dividers: [attachRows] } : {}),
   };
   items.push(box);
+  if (header.transferable && activeSessForLayout && !editingLayout) {
+    const trBtnTxt = rightW < 30 ? '[перенос?]' : '[переместить?]';
+    const trX = rightX + 4 + textWidth(box.title);
+    if (trX + textWidth(trBtnTxt) <= rightX + rightW - 2) {
+      items.push({
+        id: 'btn-composer-transfer', buttonSurface: 'composer',
+        type: 'button',
+        x: trX,
+        y: composerBoxY,
+        text: trBtnTxt,
+        intent: 'success',
+        label: 'перенести диалог',
+        onActivate: () => openTransferDialogModal(activeSessForLayout),
+      });
+    }
+  }
   if (header.kind === 'llm') {
     items.push(...composerMenus(header, activeSessForLayout, sessionModels(activeSessForLayout), box, patchActiveSession,
       state.me?.devices, openWorkspaceModal));
@@ -5122,7 +5270,7 @@ function buildMainItems() {
   const hasConsoleText = Boolean(state.console.inputText.trim());
   const vr = state.voiceRec;
   const textareaH = showVoiceBtn ? Math.max(1, composerRows - 1) : composerRows;
-  const quoteSel = chatSelected && !nodeUnavailableComposerActive && isComposerActiveForQuote() ? activeMessageQuote : null;
+  const quoteSel = chatSelected && !legacyComposerActive && isComposerActiveForQuote() ? activeMessageQuote : null;
 
   if (consoleFavsOpen) {
     const hoverOnly = window.matchMedia('(hover: hover)').matches;
@@ -5203,7 +5351,7 @@ function buildMainItems() {
     label: consoleSelected ? 'поле ввода команды для консоли' : 'поле ввода сообщения',
     enterNewline: isMobileClient(),
     enterKeyHint: isMobileClient() ? 'enter' : 'send',
-    disabled: consoleSelected ? false : (!state.activeKey || nodeUnavailableComposerActive || vr.status !== 'idle'),
+    disabled: consoleSelected ? false : (!state.activeKey || vr.status !== 'idle'),
     inlineAction: quoteSel
       ? {
           key: `${quoteSel.paneId}:${quoteSel.chatRef}:${quoteSel.msgNum}:${quoteSel.text}`,
@@ -5256,7 +5404,7 @@ function buildMainItems() {
       if (action === 'console') sendComposerToConsole();
       else if (action === 'send-now') sendNowFromComposer();
       else if (action === 'enqueue') enqueueComposerMessage();
-      else if (action === 'send') sendMessage();
+      else if (action === 'send') { if (!nodeUnavailableComposerActive) sendMessage(); }
     },
   });
   state.composerClearFlag = false;
@@ -5409,6 +5557,7 @@ function buildMainItems() {
           text: attachBtnText,
           disabled: !state.activeKey,
           label: 'прикрепить файл (также работает CTRL+V и перетаскивание)',
+          ...(nodeUnavailableComposerActive ? { disabled: true, color: PALETTE.dim } : {}),
           onActivate: () => openFilePicker('chat'),
         },
       ];
@@ -5493,7 +5642,7 @@ function buildMainItems() {
           type: 'button',
           text: sendBtnText,
           disabled: !state.activeKey || !canSendComposer,
-          onActivate: () => sendMessage(),
+          ...(nodeUnavailableComposerActive ? { disabled: true, color: PALETTE.dim } : {}), onActivate: () => sendMessage(),
         },
       ];
   const btnTopY = composerBoxY + 1 + attachRows;
@@ -5506,7 +5655,7 @@ function buildMainItems() {
     items.push({ ...btn, buttonSurface: 'composer', x: btnColX, y: bottomStartY + bi });
   });
   }
-  if ((!chatSelected && !consoleSelected) || editingLayout || nodeUnavailableComposerActive) {
+  if ((!chatSelected && !consoleSelected) || editingLayout) {
     for (const item of items.slice(composerStart)) {
       if (['textarea', 'button', 'menu'].includes(item.type)) {
         item.disabled = true;
@@ -11008,7 +11157,7 @@ function updatePaneFromEvent(pane, eventName, p) {
     }
     return;
   }
-  if (eventName === 'chat' && p.state === 'question_answer' && p.message?.entryId) {
+  if (eventName === 'chat' && p.state === 'transfer_notice' && p.entryId) { const hit = pane.messages.find((m) => m.entryId === p.entryId); if (hit && typeof p.text === 'string') { hit.text = p.text; draw(); } return; } if (eventName === 'chat' && p.state === 'question_answer' && p.message?.entryId) {
     const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
     let added = false;
     if (p.preMessage?.entryId && !pane.messages.some((m) => m.entryId === p.preMessage.entryId)) {
@@ -11045,7 +11194,7 @@ async function handleStreamEvent(eventName, rawData) {
       if (isTargetWatchedInOpenPane(p.sessionKey)) requestDraw('content');
       return;
     }
-    if (['selfchat', 'status', 'steps', 'tool'].includes(eventName) || (eventName === 'chat' && (p.state === 'delta' || p.state === 'question_answer'))) {
+    if (['selfchat', 'status', 'steps', 'tool'].includes(eventName) || (eventName === 'chat' && (p.state === 'delta' || p.state === 'question_answer' || p.state === 'transfer_notice'))) {
       for (const pane of matching) updatePaneFromEvent(pane, eventName, p);
       return;
     }

@@ -725,7 +725,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     if (m.kind === 'context') continue; // Legacy synthetic entries from older servers.
     const isUser = m.role === 'user';
     const isQueued = Boolean(m.queued);
-    const isCompaction = m.kind === 'compaction' && m.role === 'system';
+    const isCompaction = (m.kind === 'compaction' || m.kind === 'transfer') && m.role === 'system';
     const isWait = m.kind === 'wait' && m.role === 'system' && Boolean(m.wait);
     const msgNum =
       !isCompaction && !isWait && !isQueued && !m.streaming

@@ -371,6 +371,7 @@ export function createChatApiServer({
 
   const chatOrchestrator = createChatOrchestrator({
     db,
+    legacyReader,
     projectsStore,
     nodes,
     workspaces,
@@ -400,6 +401,8 @@ export function createChatApiServer({
 
   const telegramPoller = createTelegramPoller({
     db,
+    legacyReader,
+    telegramBridge,
     chatOrchestrator,
     nodes,
     codexEngine,

@@ -64,7 +64,7 @@ export async function createDialog({
   if (explicitEngineRaw && !["codex", "agy", "claude", "openclaw"].includes(explicitEngineRaw)) {
     throw new Error("Неизвестный движок");
   }
-  const rawDesiredEngine = String(body.engine || caller?.engine || baseDefs?.engine || "").trim().toLowerCase();
+  const rawDesiredEngine = String(body.engine || caller?.engine || body.preferredEngine || baseDefs?.engine || "").trim().toLowerCase();
   const desiredEngine = rawDesiredEngine === "openclaw"
     ? "codex"
     : ["codex", "agy", "claude"].includes(rawDesiredEngine)
@@ -72,7 +72,7 @@ export async function createDialog({
       : "";
 
   const explicitNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
-  const preferredNodeId = String(caller?.nodeId || baseDefs?.nodeId || "").trim();
+  const preferredNodeId = String(caller?.nodeId || body.preferredNodeId || baseDefs?.nodeId || "").trim();
   let nodeId = explicitNodeId || preferredNodeId || "nd1";
   let fellBackNode = false;
   if (!explicitNodeId && nodes?.inspect) {
@@ -184,6 +184,7 @@ export async function createDialog({
     projectId: project ? project.id : "",
     workspace: resolvedWorkspace,
     mcps: resolvedMcps,
+    transferredFrom: body.transferredFrom ? String(body.transferredFrom).trim() : null,
     readIntroWords: body.readIntroWords !== undefined ? Boolean(body.readIntroWords) : baseDefs?.readIntroWords !== false,
     autoApprove: resolvedAutoApprove,
     readOnly: resolvedReadOnly,
@@ -217,4 +218,131 @@ export async function createDialog({
 
   eventBus.broadcast(owner, "sessions", { action: "created", sessionKey: session.key });
   return { session, telegramCreated, ...(initialDraft ? { draftText: initialDraft } : {}) };
+}
+
+export async function transferDialog({
+  sourceKey,
+  nodes,
+  owner,
+  body = {},
+  db,
+  legacyReader = null,
+  projectsStore,
+  adminService,
+  userLimits = null,
+  agyEngine,
+  codexEngine,
+  claudeEngine = null,
+  telegramBridge,
+  eventBus,
+  resolveRequestedWorkspace,
+  legacyBranchKeys,
+}) {
+  const srcKey = String(sourceKey || body.sourceKey || "").trim();
+  if (!srcKey || srcKey.startsWith("self:")) {
+    throw Object.assign(new Error("Исходный диалог не найден"), { status: 404 });
+  }
+  const isLegacy = srcKey.startsWith("legacy:");
+  let src = null;
+  if (isLegacy) {
+    const legData = legacyReader?.getSessionAndMessages(owner, srcKey, {
+      limit: 1,
+      overridesMap: db.getLegacyOverridesMap(owner),
+    });
+    if (!legData?.session) {
+      throw Object.assign(new Error("Архивный диалог не найден"), { status: 404 });
+    }
+    src = legData.session;
+  } else {
+    src = db.getSession(srcKey, owner);
+    if (!src) {
+      throw Object.assign(new Error("Исходный диалог не найден"), { status: 404 });
+    }
+  }
+
+  const branch = db.getSessionBranch(owner, srcKey);
+  const parentKey = branch?.parentKey || "";
+  let projectId = String(src.projectId || "").trim();
+  if (!projectId && parentKey && !parentKey.startsWith("legacy:")) {
+    const root = db.getSession(parentKey, owner);
+    if (root?.projectId) projectId = root.projectId;
+  }
+
+  const sourceEngine =
+    src.engine === "agy" || src.source === "agy"
+      ? "agy"
+      : src.engine === "claude" || src.source === "claude"
+        ? "claude"
+        : "codex";
+
+  const requestedEngine =
+    body.engine !== undefined && body.engine !== null && String(body.engine).trim()
+      ? String(body.engine).trim().toLowerCase()
+      : "";
+  const targetNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
+
+  let modelHint = body.model !== undefined ? body.model : (src.model || undefined);
+  if (requestedEngine && requestedEngine !== sourceEngine && body.model === undefined) {
+    modelHint = undefined;
+  }
+
+  const created = await createDialog({
+    nodes,
+    owner,
+    body: {
+      title: body.title !== undefined ? body.title : (isLegacy ? (src.title || "") : (src.autoTitle ? "" : src.title)),
+      projectId,
+      ...(targetNodeId ? { nodeId: targetNodeId } : { preferredNodeId: src.nodeId || "" }),
+      ...(requestedEngine ? { engine: requestedEngine } : { preferredEngine: sourceEngine }),
+      ...(modelHint !== undefined ? { model: modelHint } : {}),
+      thinkingLevel: body.thinkingLevel !== undefined ? body.thinkingLevel : (src.thinkingLevel || undefined),
+      workspace: src.workspace || { mode: "none" },
+      ...(isLegacy ? {} : { mcps: Array.isArray(src.mcps) ? src.mcps : [] }),
+      readOnly: !isLegacy && Boolean(src.readOnly),
+      autoApprove: !isLegacy && Boolean(src.autoApprove),
+      ...(isLegacy ? {} : { readIntroWords: src.readIntroWords !== false }),
+      mirrorTelegram:
+        body.mirrorTelegram !== undefined
+          ? Boolean(body.mirrorTelegram)
+          : (!isLegacy && Boolean(src.tgMirrorEnabled)),
+      ...(parentKey ? { parentKey, muted: Boolean(branch?.muted) } : { muted: false }),
+      transferredFrom: srcKey,
+    },
+    db,
+    projectsStore,
+    adminService,
+    userLimits,
+    agyEngine,
+    codexEngine,
+    claudeEngine,
+    telegramBridge,
+    eventBus,
+    resolveRequestedWorkspace,
+    legacyBranchKeys,
+  });
+
+  const sourceTitle = String(src.title || "диалог").trim();
+  const sourceRef = isLegacy
+    ? String(src.legacyRef || `amadeus://legacy/${srcKey.replace(/^legacy:/, "")}`)
+    : String(src.chatRef || `amadeus://chat/${srcKey.split(":").pop() || srcKey}`);
+
+  const transferMessage = db.appendMessage({
+    sessionKey: created.session.key,
+    owner,
+    role: "system",
+    kind: "transfer",
+    text: `диалог перенесён из «${sourceTitle}» (${sourceRef}) · история подключится с первым сообщением`,
+    origin: { sourceKey: srcKey, sourceRef, sourceTitle },
+    status: "complete",
+  });
+
+  return {
+    ...created,
+    sourceKey: srcKey,
+    sourceSession: src,
+    sourceTitle,
+    sourceRef,
+    isLegacySource: isLegacy,
+    transferMessage,
+  };
 }

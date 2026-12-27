@@ -1,4 +1,5 @@
 import { preferredModelId } from "./public/modules/model-selection.js";
+import { transferDialog } from "./create-dialog.mjs";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -157,6 +158,8 @@ function sanitizeFileName(raw, fallback = "file") {
 
 export function createTelegramPoller({
   db,
+  legacyReader = null,
+  telegramBridge = null,
   chatOrchestrator,
   nodes,
   codexEngine,
@@ -807,6 +810,106 @@ export function createTelegramPoller({
       return;
     }
 
+    if (payload.startsWith("mv:")) {
+      const shortId = payload.slice("mv:".length).trim();
+      if (!shortId) return;
+      const lockKey = `mv:${owner}:${shortId}`;
+      if (inflightCallbacks.has(lockKey)) return;
+      inflightCallbacks.add(lockKey);
+      try {
+        const src = db
+          .listSessionsForOwner(owner)
+          .find((s) => s.key === shortId || s.key.endsWith(":" + shortId));
+        if (!src) {
+          await sendText(owner, threadId, "⚠️ исходный диалог не найден");
+          return;
+        }
+        const isAdmin = adminService.isAdmin(owner);
+        const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
+        const transferred = await transferDialog({
+          sourceKey: src.key,
+          nodes,
+          owner,
+          body: {
+            mirrorTelegram: threadId > 0,
+          },
+          db,
+          legacyReader,
+          projectsStore,
+          adminService,
+          userLimits,
+          agyEngine,
+          codexEngine,
+          claudeEngine,
+          telegramBridge: telegramBridge || {
+            async ensureTopicForSession(sessionKey, topicOwner) {
+              const sess = db.getSession(sessionKey, topicOwner);
+              if (!sess) return null;
+              const topicName = String(sess.title || "Amadeus").trim().slice(0, 56) || "Amadeus";
+              const createdTopic = await tgPost("createForumTopic", {
+                chat_id: String(topicOwner),
+                name: topicName,
+              });
+              const tid = Number(createdTopic?.result?.message_thread_id || 0);
+              if (!createdTopic?.ok || !tid) return null;
+              return db.patchSession(sessionKey, topicOwner, {
+                tgThreadId: tid,
+                telegramMirrorEnabled: true,
+                touchUpdatedAt: false,
+              });
+            },
+          },
+          eventBus,
+          resolveRequestedWorkspace: async (ws) => filterAllowedWorkspace(ws, { isAdmin, allowVm }),
+        });
+
+        const prevDraft = db.getDraftState(owner, src.key);
+        if (prevDraft.text || (Array.isArray(prevDraft.attachments) && prevDraft.attachments.length)) {
+          db.setDraftState(owner, transferred.session.key, {
+            text: prevDraft.text || "",
+            attachments: prevDraft.attachments || [],
+          });
+          db.clearDraft(owner, src.key);
+        }
+
+        let targetSession = transferred.session;
+        if (targetSession.tgThreadId === null || targetSession.tgThreadId === undefined) {
+          targetSession =
+            db.patchSession(targetSession.key, owner, {
+              tgThreadId: threadId,
+              telegramMirrorEnabled: true,
+              touchUpdatedAt: false,
+            }) || targetSession;
+          eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: targetSession.key });
+        }
+
+        const targetTid = Number(targetSession.tgThreadId ?? threadId) || 0;
+        const movedIntoNewTopic = targetTid > 0 && targetTid !== threadId;
+
+        if (msg?.message_id) {
+          await tgPost("editMessageText", {
+            chat_id: String(owner),
+            message_id: msg.message_id,
+            text: movedIntoNewTopic
+              ? `диалог перенесён в новую тему (${targetSession.nodeId} · ${targetSession.engine})`
+              : `диалог перенесён (${targetSession.nodeId} · ${targetSession.engine})`,
+            reply_markup: { inline_keyboard: [] },
+          }).catch(() => {});
+        }
+
+        await sendText(
+          owner,
+          targetTid,
+          `диалог «${transferred.sourceTitle}» перенесён (${targetSession.nodeId} · ${targetSession.engine}) · напиши первое сообщение, чтобы продолжить`
+        );
+      } catch (err) {
+        await sendText(owner, threadId, `⚠️ ${err?.message || "не удалось перенести диалог"}`);
+      } finally {
+        inflightCallbacks.delete(lockKey);
+      }
+      return;
+    }
+
     if (payload.startsWith("acc:")) {
       const parts = payload.split(":");
       const decision = parts[1];
@@ -1077,7 +1180,18 @@ export function createTelegramPoller({
       });
     } catch (err) {
       console.error("[telegram-poller] startTurn failed:", err?.message || err);
-      await sendText(owner, threadId, `⚠️ ${err?.message || "Не удалось запустить ход"}`);
+      const nodeInfo = nodes?.inspect ? nodes.inspect(owner, session.nodeId) : { online: true };
+      const canOfferTransfer = Boolean(
+        !nodeInfo ||
+        !nodeInfo.online ||
+        (Array.isArray(nodeInfo.engines) && !nodeInfo.engines.includes(session.engine)) ||
+        /нет доступа к ноде|нода .* недоступна|движок недоступен на этой ноде/i.test(String(err?.message || ""))
+      );
+      const shortId = String(session.key || "").split(":").pop() || "";
+      const buttons = canOfferTransfer && shortId
+        ? [[{ text: "переместить в новую", callback_data: `amadeus:mv:${shortId}` }]]
+        : undefined;
+      await sendText(owner, threadId, `⚠️ ${err?.message || "Не удалось запустить ход"}`, { buttons });
     }
   }
 

@@ -104,6 +104,122 @@ export function createChatOrchestrator(opts) {
   let settlingRuns = 0;
   const hasVmAccess = (o) => Boolean(adminService?.getRights?.(o)?.exec);
 
+  const TRANSFER_MAX_HOPS = 8;
+  const TRANSFER_PER_MSG_CHARS = 12_000;
+  const TRANSFER_TOTAL_BUDGET_CHARS = 120_000;
+
+  function buildTransferredHistoryHandoff(ownerStr, session) {
+    const firstSourceKey = String(session?.transferredFrom || "").trim();
+    if (!firstSourceKey) return "";
+    const visited = new Set([String(session.key || "")]);
+    const chain = [];
+    let curKey = firstSourceKey;
+    while (curKey && chain.length < TRANSFER_MAX_HOPS && !visited.has(curKey)) {
+      visited.add(curKey);
+      if (curKey.startsWith("legacy:")) {
+        const legData = opts.legacyReader?.getSessionAndMessages?.(ownerStr, curKey, {
+          limit: 600,
+          overridesMap: db.getLegacyOverridesMap?.(ownerStr),
+        });
+        if (!legData?.session) break;
+        const ref = String(legData.session.legacyRef || `amadeus://legacy/${curKey.replace(/^legacy:/, "")}`);
+        chain.push({
+          key: curKey,
+          title: String(legData.session.title || "диалог").trim(),
+          ref,
+          messages: Array.isArray(legData.messages) ? legData.messages : [],
+        });
+        break;
+      }
+      const src = db.getSession(curKey, ownerStr);
+      if (!src) break;
+      const ref = String(src.chatRef || `amadeus://chat/${curKey.split(":").pop() || curKey}`);
+      const msgs = db.listMessages(curKey, { limit: 600, includeStreaming: false });
+      chain.push({
+        key: curKey,
+        title: String(src.title || "диалог").trim(),
+        ref,
+        messages: Array.isArray(msgs) ? msgs : [],
+      });
+      curKey = String(src.transferredFrom || "").trim();
+    }
+    if (!chain.length) return "";
+
+    const immediate = chain[0];
+    chain.reverse();
+
+    const rawEntries = [];
+    for (const seg of chain) {
+      for (const m of seg.messages) {
+        if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
+        if (m.kind === "context" || m.status === "streaming") continue;
+        const text = String(m.text || "").trim();
+        const fileNames = Array.isArray(m.files)
+          ? m.files.map((f) => String(f?.name || "").trim()).filter(Boolean)
+          : [];
+        if (!text && !fileNames.length) continue;
+        const clipped = text.length > TRANSFER_PER_MSG_CHARS
+          ? `${text.slice(0, TRANSFER_PER_MSG_CHARS)}\n… [сокращено]`
+          : text;
+        const filesTag = fileNames.length ? `[вложения: ${fileNames.join(", ")}]` : "";
+        const body = [filesTag, clipped].filter(Boolean).join("\n");
+        const roleLabel = m.role === "user" ? "Пользователь" : "Ассистент";
+        rawEntries.push(`${roleLabel}:\n${body}`);
+      }
+    }
+
+    const existingMsgs = db.listMessages(session.key, { limit: 20, includeStreaming: true });
+    const noticeMsg = existingMsgs.find((m) => m.role === "system" && m.kind === "transfer" && m.entryId);
+    const updateNotice = (noticeText) => {
+      if (noticeMsg?.entryId) {
+        db.updateMessage(noticeMsg.entryId, { text: noticeText });
+        eventBus.broadcast(ownerStr, "chat", {
+          sessionKey: session.key,
+          state: "transfer_notice",
+          entryId: noticeMsg.entryId,
+          text: noticeText,
+        });
+      }
+    };
+
+    if (!rawEntries.length) {
+      updateNotice(`диалог перенесён из «${immediate.title}» (${immediate.ref}) · пустая история`);
+      return "";
+    }
+
+    const tail = [];
+    let usedChars = 0;
+    for (let i = rawEntries.length - 1; i >= 0; i--) {
+      const item = rawEntries[i];
+      if (usedChars + item.length + 2 > TRANSFER_TOTAL_BUDGET_CHARS && tail.length > 0) break;
+      tail.push(item);
+      usedChars += item.length + 2;
+    }
+    tail.reverse();
+
+    const omitted = rawEntries.length - tail.length;
+    const blocks = [];
+    if (omitted > 0) {
+      const firstItem = rawEntries[0];
+      if (firstItem && firstItem.length < 8000) {
+        blocks.push(firstItem);
+        blocks.push(`[… пропущено промежуточных сообщений: ${omitted - 1}; полный архив доступен по ссылке ${immediate.ref} …]`);
+      } else {
+        blocks.push(`[… пропущено ранних сообщений: ${omitted}; полный архив доступен по ссылке ${immediate.ref} …]`);
+      }
+    }
+    blocks.push(...tail);
+
+    const transferredCount = rawEntries.length;
+    updateNotice(`диалог перенесён из «${immediate.title}» (${immediate.ref}) · передано сообщений: ${transferredCount}`);
+
+    return [
+      `[Техническое событие Amadeus: этот диалог перенесён из чата «${immediate.title}» (${immediate.ref}). Ниже приведена история предыдущего диалога (${transferredCount} сообщ.). Продолжай общение естественно от лица ассистента из предыдущего диалога, сохраняя весь контекст, тон и детали, без лишних оговорок о самом переносе. После истории идёт новое сообщение пользователя — ответь на него.]`,
+      `<transferred_dialog_history ref="${immediate.ref}">\n${blocks.join("\n\n")}\n</transferred_dialog_history>`,
+      "[Новое сообщение пользователя:]",
+    ].join("\n\n");
+  }
+
   function beginMetaOp(sessionKey) {
     const k = String(sessionKey || "");
     if (!k) return () => {};
@@ -1040,7 +1156,10 @@ export function createChatOrchestrator(opts) {
         const prevLimitNotices = !compact ? pendingLimitNotices.get(session.key) : null;
         if (prevLimitNotices) pendingLimitNotices.delete(session.key);
         const limitFeedback = formatLimitFeedbackForAgent(prevLimitNotices);
-        const textPrefix = [introWords, limitFeedback].filter(Boolean).join("\n\n");
+        const transferHandoff = !compact && session.transferredFrom && !session.engineThreadId
+          ? buildTransferredHistoryHandoff(ownerStr, session)
+          : "";
+        const textPrefix = [introWords, limitFeedback, transferHandoff].filter(Boolean).join("\n\n");
         let nextText = textPrefix ? `${textPrefix}\n\n${promptTextForEngine}` : promptTextForEngine;
         let nextAttachments = engineAttachments;
 

@@ -94,6 +94,7 @@ export function buildChatSettingsCardItems(
     copySessionRefLink,
     openChatSnapshotsModal,
     openAskNeighborModal,
+    openTransferDialogModal,
     openWorkspaceModal,
     openMcpPickerModal,
   } = ctx;
@@ -251,6 +252,12 @@ export function buildChatSettingsCardItems(
       key: 'ask-neighbor',
       text: '[' + fitText('спросить в новом чате', col2InnerMaxW, true) + ']',
       onActivate: () => openAskNeighborModal?.(s, { asSubchat: false }),
+    },
+    {
+      key: 'transfer-dialog',
+      text: '[' + fitText('перенести диалог', col2InnerMaxW, true) + ']',
+      intent: 'success',
+      onActivate: () => openTransferDialogModal?.(s),
     },
   ];
 
@@ -483,6 +490,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     openProjectMcpPicker,
     deleteSession,
     performFork,
+    performTransferDialog,
     selectSession,
     sendMessage,
     loadAuthenticatedData,
@@ -2108,6 +2116,195 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         draw();
       },
       items: modalItems,
+    };
+  }
+
+  if (m.kind === 'transfer-dialog') {
+    const nodes = Array.isArray(state.nodes) ? state.nodes.filter(Boolean) : [];
+    const node =
+      nodes.find((n) => n.id === m.nodeId) ||
+      nodes.find((n) => n.online && n.mine) ||
+      nodes.find((n) => n.online) ||
+      nodes.find((n) => n.mine) ||
+      nodes[0] ||
+      null;
+    const nodeId = node?.id || m.nodeId || 'nd1';
+    const models = state.nodeModels?.[nodeId] || (nodeId === 'nd1' ? state.models : null) || [];
+    const canCodex = node?.engines?.includes('codex') ?? (state.me?.codexEnabled !== false);
+    const canAgy = node?.engines?.includes('agy') ?? Boolean(state.me?.agyEnabled);
+    const canClaude = node?.engines?.includes('claude') ?? Boolean(state.me?.claudeEnabled);
+    const allowedEngines = node?.engines?.length
+      ? node.engines.filter((e) => e === 'codex' || e === 'agy' || e === 'claude')
+      : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
+    const hasNodeCatalog = Boolean(
+      Array.isArray(state.nodeModels?.[nodeId]) || (nodeId === 'nd1' && Array.isArray(state.models) && state.models.length)
+    );
+    const unavailable = (nodes.length > 0 && !node?.online) || (Boolean(node?.online) && !hasNodeCatalog);
+    const engine = allowedEngines.includes(m.engine) ? m.engine : (allowedEngines[0] || 'codex');
+
+    const w = Math.max(24, Math.min(state.cols - 4, 60));
+    const fieldWidth = Math.max(16, w - 6);
+    const paired = fieldWidth >= 46;
+    const leftWidth = paired ? Math.floor(fieldWidth / 2) : fieldWidth;
+    const secondX = paired ? 3 + leftWidth + 2 : 3;
+    const rightWidth = paired ? Math.max(10, w - 3 - secondX) : fieldWidth;
+    const fitButton = (text, width = fieldWidth) => `[${fitText(text.slice(1, -1), Math.max(4, width - 2), true)}]`;
+
+    const nodeName = node?.name || nodeId;
+    const nodeBtnText = fitButton(`[нода:${nodeName}]`, leftWidth);
+    const nodeOptions = (nodes.length ? nodes : [{ id: nodeId, name: nodeName, online: true }]).map((n) => ({
+      text: (n.id === nodeId ? '● ' : '  ') + (n.name || n.id) + (n.online ? '' : ' · недоступна'),
+      onActivate: () => {
+        if (n.id === nodeId) return;
+        m.nodeId = n.id;
+        m.model = '';
+        m.thinkingLevel = '';
+        draw();
+      },
+    }));
+
+    const engineShort = engine === 'agy' ? 'agy' : engine === 'claude' ? 'cld' : 'cdx';
+    const engineBtnText = fitButton(`[движок:${engineShort}]`, paired ? rightWidth : fieldWidth);
+
+    const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
+      modelPicker(models, engine, m, draw);
+    const modelLbl = fitButton(`[модель:${modelName}]`, leftWidth);
+    const thinkLbl = fitButton(`[усердие:${curThink}]`, paired ? rightWidth : fieldWidth);
+
+    const hint = unavailable
+      ? (!state.nodes ? 'загрузка нод…' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
+      : 'история подключится перед первым сообщением';
+
+    const srcLineY = 2;
+    const divY = 3;
+    const nodeY = 4;
+    const engineY = paired ? nodeY : nodeY + 1;
+    const modelY = engineY + 1;
+    const thinkY = paired ? modelY : modelY + 1;
+    const hintY = thinkY + 2;
+    const h = hintY + 2;
+    const x = Math.max(0, Math.floor((state.cols - w) / 2));
+    const y = Math.max(1, Math.floor((state.rows - h) / 2));
+
+    const dismiss = () => {
+      if (m.busy) return;
+      state.modal = null;
+      draw();
+    };
+    const submit = async () => {
+      if (m.busy || unavailable) return;
+      m.busy = true;
+      draw();
+      await performTransferDialog?.({
+        sourceKey: m.sourceKey,
+        nodeId,
+        engine,
+        model: effectiveModel,
+        thinkingLevel: curThink,
+      });
+    };
+    const okText = m.busy ? '[перенос…]' : '[перенести]';
+
+    return {
+      id: 'modal-overlay',
+      type: 'overlay',
+      x,
+      y,
+      width: w,
+      height: h,
+      label: 'перенести диалог',
+      onDismiss: dismiss,
+      items: [
+        {
+          id: 'tr-box',
+          type: 'box',
+          x: 0,
+          y: 0,
+          width: w,
+          height: h,
+          title: fitText('перенести диалог', Math.max(8, w - 10), true),
+          color: PALETTE.muted,
+          dividers: [divY],
+        },
+        { ...modalCloseBtn('tr-close', w, dismiss), disabled: Boolean(m.busy) },
+        {
+          id: 'tr-src',
+          type: 'text',
+          x: 3,
+          y: srcLineY,
+          width: fieldWidth,
+          text: fitText(`диалог: ${m.sourceTitle || 'диалог'}`, fieldWidth, true),
+          color: PALETTE.muted,
+        },
+        {
+          id: 'tr-node',
+          type: 'menu',
+          compact: true,
+          x: 3,
+          y: nodeY,
+          width: textWidth(nodeBtnText),
+          text: nodeBtnText,
+          label: 'нода диалога',
+          options: nodeOptions,
+        },
+        {
+          id: 'tr-engine',
+          type: 'menu',
+          compact: true,
+          x: paired ? secondX : 3,
+          y: engineY,
+          width: textWidth(engineBtnText),
+          text: engineBtnText,
+          label: 'движок диалога',
+          options: allowedEngines.map((e) => ({
+            text: (engine === e ? '● ' : '  ') + (e === 'agy' ? 'agy' : e === 'claude' ? 'cld' : 'cdx'),
+            onActivate: () => {
+              m.engine = e;
+              m.model = '';
+              m.thinkingLevel = '';
+              draw();
+            },
+          })),
+        },
+        {
+          id: 'tr-model',
+          type: 'menu',
+          compact: true,
+          x: 3,
+          y: modelY,
+          width: textWidth(modelLbl),
+          text: modelLbl,
+          label: 'модель диалога',
+          options: modelOptions,
+        },
+        {
+          id: 'tr-think',
+          type: 'menu',
+          compact: true,
+          x: paired ? secondX : 3,
+          y: thinkY,
+          width: textWidth(thinkLbl),
+          text: thinkLbl,
+          label: 'уровень усердия',
+          options: thinkOptions,
+        },
+        {
+          id: 'tr-hint',
+          type: 'text',
+          x: 3,
+          y: hintY,
+          width: fieldWidth,
+          text: fitText(hint, fieldWidth, true),
+          color: PALETTE.dim,
+        },
+        ...modalFooterPair(
+          w,
+          h,
+          { id: 'tr-cancel', text: '[отмена]', disabled: Boolean(m.busy), onActivate: dismiss },
+          { id: 'tr-ok', text: okText, intent: 'success', disabled: Boolean(m.busy || unavailable), onActivate: submit },
+          'tr-act-dot'
+        ),
+      ],
     };
   }
 
