@@ -400,7 +400,7 @@ test("UI modules expose (переместить?), (перенести диал�
   assert.equal(trBox?.dividers, undefined);
   assert.equal(overlay.items.some((it) => it.id === "tr-src"), false);
   const trHint = overlay.items.find((it) => it.id === "tr-hint");
-  assert.equal(trHint?.text, "(переезд сбрасывает только kv-кэш)");
+  assert.equal(trHint?.text, "переезд сбрасывает только kv-кэш");
   for (const id of ["tr-node", "tr-engine", "tr-model", "tr-think", "tr-ok"]) {
     assert.ok(overlay.items.some((it) => it.id === id), `missing ${id} in transfer-dialog modal`);
   }
@@ -421,7 +421,7 @@ test("UI modules expose (переместить?), (перенести диал�
     .filter((it) => String(it.id || "").startsWith("tr-hint"))
     .map((it) => it.text)
     .join(" ");
-  assert.equal(narrowHintText, "(переезд сбрасывает только kv-кэш)");
+  assert.equal(narrowHintText, "переезд сбрасывает только kv-кэш");
 
   const scroll = buildMessageItems(
     {

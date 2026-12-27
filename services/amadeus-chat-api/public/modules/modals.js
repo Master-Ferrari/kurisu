@@ -2173,7 +2173,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     const hint = unavailable
       ? (!state.nodes ? 'загрузка нод…' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
-      : '(переезд сбрасывает только kv-кэш)';
+      : 'переезд сбрасывает только kv-кэш';
     const hintLines = wrapWords(hint, fieldWidth).slice(0, 3);
 
     const rowStep = paired
