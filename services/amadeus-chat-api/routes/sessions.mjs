@@ -335,7 +335,7 @@ export async function handleSessionRoutes({
     return true;
   }
 
-  // POST /app/api/sessions/transfer (transfer a dialog to a new node/engine/model/effort with deferred history injection on 1st message)
+  // POST /app/api/sessions/transfer (in-place route migration for v3 dialogs, or archive -> v3 conversion)
   if (req.method === "POST" && pathname === "/app/api/sessions/transfer") {
     const body = await readJsonBody(req);
     const sourceKey = String(body.sourceKey || body.sessionKey || "").trim();
@@ -346,6 +346,7 @@ export async function handleSessionRoutes({
       body,
       db,
       legacyReader,
+      chatOrchestrator,
       projectsStore,
       adminService,
       userLimits,
@@ -358,8 +359,9 @@ export async function handleSessionRoutes({
       legacyBranchKeys,
     });
 
+    const targetKey = transferred.session.key;
     const prevDraft = !transferred.isLegacySource
-      ? db.getDraftState(owner, sourceKey)
+      ? db.getDraftState(owner, targetKey)
       : { text: "", attachments: [] };
     const hasOverrideText = body.draftText !== undefined;
     const hasOverrideAtts = body.draftAttachments !== undefined;
@@ -375,38 +377,24 @@ export async function handleSessionRoutes({
     const nextDraftText = hasOverrideText ? String(body.draftText ?? "") : String(prevDraft.text || "");
     const clientId = typeof body.clientId === "string" ? body.clientId.trim().slice(0, 64) : "";
 
-    if (nextDraftText || resolvedAtts.stored.length) {
-      const savedDraft = db.setDraftState(owner, transferred.session.key, {
+    if (hasOverrideText || hasOverrideAtts) {
+      const savedDraft = db.setDraftState(owner, targetKey, {
         text: nextDraftText,
         attachments: resolvedAtts.stored,
       });
       eventBus.broadcast(owner, "draft", {
-        sessionKey: transferred.session.key,
+        sessionKey: targetKey,
         draftText: savedDraft.text,
         draftAttachments: resolvedAtts.client,
         clientId,
       });
     }
 
-    if (
-      !transferred.isLegacySource &&
-      body.clearSourceDraft !== false &&
-      (prevDraft.text || (Array.isArray(prevDraft.attachments) && prevDraft.attachments.length)) &&
-      inspectSessionNode(transferred.sourceSession?.nodeId).nodeUnavailable
-    ) {
-      db.clearDraft(owner, sourceKey);
-      eventBus.broadcast(owner, "draft", {
-        sessionKey: sourceKey,
-        draftText: "",
-        draftAttachments: [],
-        clientId,
-      });
-    }
-
     sendJson(res, 200, {
       ok: true,
+      inPlace: Boolean(transferred.inPlace),
       session: await enrichSessionWithModels(transferred.session),
-      telegramCreated: transferred.telegramCreated,
+      telegramCreated: Boolean(transferred.telegramCreated),
       draftText: nextDraftText,
       draftAttachments: resolvedAtts.client,
       transferMessage: transferred.transferMessage,

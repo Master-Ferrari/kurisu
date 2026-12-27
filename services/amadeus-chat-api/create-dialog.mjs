@@ -220,6 +220,138 @@ export async function createDialog({
   return { session, telegramCreated, ...(initialDraft ? { draftText: initialDraft } : {}) };
 }
 
+function shortModelLabel(modelId) {
+  const s = String(modelId || "").trim();
+  if (!s) return "";
+  const idx = s.indexOf("/");
+  return idx >= 0 ? s.slice(idx + 1) : s;
+}
+
+function formatTransferRoute(nodes, owner, nodeId, engine, model = "", includeModel = false) {
+  const nId = String(nodeId || "nd1").trim() || "nd1";
+  const info = nodes?.inspect ? nodes.inspect(owner, nId) : null;
+  const nodeName = info?.name && info.name !== nId ? `${info.name} · ${nId}` : nId;
+  const parts = [nodeName, String(engine || "codex")];
+  if (includeModel) {
+    const ml = shortModelLabel(model);
+    if (ml) parts.push(ml);
+  }
+  return parts.join(" · ");
+}
+
+export async function resolveTargetRoute({
+  nodes,
+  owner,
+  body = {},
+  caller = null,
+  baseDefs = null,
+  adminService,
+  userLimits = null,
+  agyEngine,
+  codexEngine,
+  claudeEngine = null,
+}) {
+  const explicitEngineRaw = body.engine !== undefined && body.engine !== null ? String(body.engine).trim().toLowerCase() : "";
+  if (explicitEngineRaw && !["codex", "agy", "claude", "openclaw"].includes(explicitEngineRaw)) {
+    throw new Error("Неизвестный движок");
+  }
+  const rawDesiredEngine = String(body.engine || caller?.engine || body.preferredEngine || baseDefs?.engine || "").trim().toLowerCase();
+  const desiredEngine = rawDesiredEngine === "openclaw"
+    ? "codex"
+    : ["codex", "agy", "claude"].includes(rawDesiredEngine)
+      ? rawDesiredEngine
+      : "";
+
+  const explicitNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
+  const preferredNodeId = String(caller?.nodeId || body.preferredNodeId || baseDefs?.nodeId || "").trim();
+  let nodeId = explicitNodeId || preferredNodeId || "nd1";
+  let fellBackNode = false;
+  if (!explicitNodeId && nodes?.inspect) {
+    const candidateInfo = preferredNodeId ? nodes.inspect(owner, preferredNodeId) : null;
+    const candidateOk = Boolean(
+      candidateInfo &&
+      candidateInfo.online &&
+      candidateInfo.engines?.length &&
+      (!explicitEngineRaw || !desiredEngine || candidateInfo.engines.includes(desiredEngine))
+    );
+    if (!candidateOk) {
+      const accessible = nodes.list?.(owner) || [];
+      const online = accessible.filter((n) => n.online && n.engines?.length);
+      const withEngine = desiredEngine ? online.filter((n) => n.engines.includes(desiredEngine)) : [];
+      const fallback =
+        withEngine.find((n) => n.mine) ||
+        withEngine[0] ||
+        online.find((n) => n.mine) ||
+        online[0] ||
+        (desiredEngine && accessible.find((n) => n.mine && n.engines?.includes(desiredEngine))) ||
+        accessible.find((n) => n.mine) ||
+        accessible[0];
+      if (fallback?.id) {
+        if (preferredNodeId && fallback.id !== preferredNodeId) {
+          fellBackNode = true;
+        }
+        nodeId = fallback.id;
+      }
+    }
+  }
+  const node = nodes?.lookup(owner, nodeId);
+  const codexAllowed = node ? node.engines.includes("codex") : (adminService.hasCodexAccess?.(owner) ?? true);
+  const agyAllowed = node ? node.engines.includes("agy") : adminService.hasAgyAccess(owner);
+  const claudeAllowed = node ? node.engines.includes("claude") : Boolean(adminService.hasClaudeAccess?.(owner));
+  const allowedOrder = [
+    ...(codexAllowed ? ["codex"] : []),
+    ...(agyAllowed ? ["agy"] : []),
+    ...(claudeAllowed ? ["claude"] : []),
+  ];
+  let requested = desiredEngine;
+  if (!requested) {
+    requested = allowedOrder[0] || "codex";
+  } else if (!explicitEngineRaw && (!caller?.engine || fellBackNode) && !allowedOrder.includes(requested) && allowedOrder.length) {
+    requested = allowedOrder[0];
+  }
+  const engine = requested === "agy" ? "agy" : requested === "claude" ? "claude" : "codex";
+  if (engine === "agy" && !agyAllowed) {
+    throw Object.assign(new Error("Нет доступа к движку AGY"), { status: 403 });
+  }
+  if (engine === "claude" && !claudeAllowed) {
+    throw Object.assign(new Error("нет доступа к движку claude"), { status: 403 });
+  }
+  if (engine === "codex" && !codexAllowed) {
+    throw Object.assign(new Error("нет доступа к движку codex"), { status: 403 });
+  }
+
+  let effAgy = agyEngine;
+  let effCodex = codexEngine;
+  let effClaude = claudeEngine;
+  if (nodes) {
+    const adapter = nodes.resolve({ owner, nodeId, engine });
+    if (engine === "agy") effAgy = adapter;
+    else if (engine === "claude") effClaude = adapter;
+    else effCodex = adapter;
+  }
+  const model = await resolveDialogModel(
+    engine,
+    body.model,
+    caller,
+    baseDefs?.model,
+    { agyEngine: effAgy, codexEngine: effCodex, claudeEngine: effClaude },
+    { owner, userLimits }
+  );
+
+  const explicitThinking = typeof body.thinkingLevel === "string" && VALID_THINKING.has(body.thinkingLevel.trim())
+    ? body.thinkingLevel.trim()
+    : "";
+  if (explicitThinking && userLimits) {
+    userLimits.assertModelAndThinking(owner, { engine, thinkingLevel: explicitThinking });
+  }
+  const rawThinking = VALID_THINKING.has(String(body.thinkingLevel || baseDefs?.thinkingLevel || ""))
+    ? String(body.thinkingLevel || baseDefs?.thinkingLevel)
+    : "medium";
+  const thinkingLevel = userLimits ? userLimits.clampThinking(owner, engine, rawThinking) : rawThinking;
+
+  return { nodeId, engine, model, thinkingLevel };
+}
+
 export async function transferDialog({
   sourceKey,
   nodes,
@@ -227,6 +359,7 @@ export async function transferDialog({
   body = {},
   db,
   legacyReader = null,
+  chatOrchestrator = null,
   projectsStore,
   adminService,
   userLimits = null,
@@ -243,7 +376,8 @@ export async function transferDialog({
     throw Object.assign(new Error("Исходный диалог не найден"), { status: 404 });
   }
   const isLegacy = srcKey.startsWith("legacy:");
-  let src = null;
+
+  // Archive (legacy:) dialogs live in a separate read-only archive DB and convert into a new v3 dialog.
   if (isLegacy) {
     const legData = legacyReader?.getSessionAndMessages(owner, srcKey, {
       limit: 1,
@@ -252,97 +386,197 @@ export async function transferDialog({
     if (!legData?.session) {
       throw Object.assign(new Error("Архивный диалог не найден"), { status: 404 });
     }
-    src = legData.session;
-  } else {
-    src = db.getSession(srcKey, owner);
-    if (!src) {
-      throw Object.assign(new Error("Исходный диалог не найден"), { status: 404 });
+    const src = legData.session;
+    const branch = db.getSessionBranch(owner, srcKey);
+    const parentKey = branch?.parentKey || "";
+    let projectId = String(src.projectId || "").trim();
+    if (!projectId && parentKey && !parentKey.startsWith("legacy:")) {
+      const root = db.getSession(parentKey, owner);
+      if (root?.projectId) projectId = root.projectId;
     }
+    const sourceEngine =
+      src.engine === "agy" || src.source === "agy"
+        ? "agy"
+        : src.engine === "claude" || src.source === "claude"
+          ? "claude"
+          : "codex";
+    const requestedEngine =
+      body.engine !== undefined && body.engine !== null && String(body.engine).trim()
+        ? String(body.engine).trim().toLowerCase()
+        : "";
+    const targetNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
+    let modelHint = body.model !== undefined ? body.model : (src.model || undefined);
+    if (requestedEngine && requestedEngine !== sourceEngine && body.model === undefined) {
+      modelHint = undefined;
+    }
+    const created = await createDialog({
+      nodes,
+      owner,
+      body: {
+        title: body.title !== undefined ? body.title : (src.title || ""),
+        projectId,
+        ...(targetNodeId ? { nodeId: targetNodeId } : { preferredNodeId: src.nodeId || "" }),
+        ...(requestedEngine ? { engine: requestedEngine } : { preferredEngine: sourceEngine }),
+        ...(modelHint !== undefined ? { model: modelHint } : {}),
+        thinkingLevel: body.thinkingLevel !== undefined ? body.thinkingLevel : (src.thinkingLevel || undefined),
+        workspace: src.workspace || { mode: "none" },
+        readOnly: false,
+        autoApprove: false,
+        mirrorTelegram: body.mirrorTelegram !== undefined ? Boolean(body.mirrorTelegram) : false,
+        ...(parentKey ? { parentKey, muted: Boolean(branch?.muted) } : { muted: false }),
+        transferredFrom: srcKey,
+      },
+      db,
+      projectsStore,
+      adminService,
+      userLimits,
+      agyEngine,
+      codexEngine,
+      claudeEngine,
+      telegramBridge,
+      eventBus,
+      resolveRequestedWorkspace,
+      legacyBranchKeys,
+    });
+    const toRoute = formatTransferRoute(nodes, owner, created.session.nodeId, created.session.engine);
+    const transferMessage = db.appendMessage({
+      sessionKey: created.session.key,
+      owner,
+      role: "system",
+      kind: "transfer",
+      text: `переезд: архив → ${toRoute}`,
+      origin: {
+        sourceKey: srcKey,
+        fromNodeId: "archive",
+        fromEngine: sourceEngine,
+        toNodeId: created.session.nodeId,
+        toEngine: created.session.engine,
+        toModel: created.session.model || "",
+      },
+      status: "complete",
+    });
+    return {
+      ...created,
+      inPlace: false,
+      sourceKey: srcKey,
+      sourceSession: src,
+      sourceTitle: String(src.title || "архив").trim(),
+      fromNodeId: "archive",
+      fromEngine: sourceEngine,
+      toNodeId: created.session.nodeId,
+      toEngine: created.session.engine,
+      isLegacySource: true,
+      transferMessage,
+    };
   }
 
-  const branch = db.getSessionBranch(owner, srcKey);
-  const parentKey = branch?.parentKey || "";
-  let projectId = String(src.projectId || "").trim();
-  if (!projectId && parentKey && !parentKey.startsWith("legacy:")) {
-    const root = db.getSession(parentKey, owner);
-    if (root?.projectId) projectId = root.projectId;
+  // Regular v3 dialog: mutate in-place on the SAME session_key so messages, numbering (amadeus://chat/<id>/N),
+  // drafts, attachments, MCPs, workspace, permissions, branches, snapshots, and Telegram topic stay intact.
+  const src = db.getSession(srcKey, owner);
+  if (!src) {
+    throw Object.assign(new Error("Исходный диалог не найден"), { status: 404 });
+  }
+  if (chatOrchestrator?.getActiveRun?.(srcKey)) {
+    throw Object.assign(new Error("дождись завершения ответа или останови его перед переносом"), { status: 409 });
   }
 
   const sourceEngine =
-    src.engine === "agy" || src.source === "agy"
-      ? "agy"
-      : src.engine === "claude" || src.source === "claude"
-        ? "claude"
-        : "codex";
-
+    src.engine === "agy" ? "agy" : src.engine === "claude" ? "claude" : "codex";
   const requestedEngine =
     body.engine !== undefined && body.engine !== null && String(body.engine).trim()
       ? String(body.engine).trim().toLowerCase()
       : "";
-  const targetNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
+  const explicitNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
 
   let modelHint = body.model !== undefined ? body.model : (src.model || undefined);
   if (requestedEngine && requestedEngine !== sourceEngine && body.model === undefined) {
     modelHint = undefined;
   }
 
-  const created = await createDialog({
+  const resolved = await resolveTargetRoute({
     nodes,
     owner,
     body: {
-      title: body.title !== undefined ? body.title : (isLegacy ? (src.title || "") : (src.autoTitle ? "" : src.title)),
-      projectId,
-      ...(targetNodeId ? { nodeId: targetNodeId } : { preferredNodeId: src.nodeId || "" }),
+      ...(explicitNodeId ? { nodeId: explicitNodeId } : { preferredNodeId: src.nodeId || "" }),
       ...(requestedEngine ? { engine: requestedEngine } : { preferredEngine: sourceEngine }),
       ...(modelHint !== undefined ? { model: modelHint } : {}),
       thinkingLevel: body.thinkingLevel !== undefined ? body.thinkingLevel : (src.thinkingLevel || undefined),
-      workspace: src.workspace || { mode: "none" },
-      ...(isLegacy ? {} : { mcps: Array.isArray(src.mcps) ? src.mcps : [] }),
-      readOnly: !isLegacy && Boolean(src.readOnly),
-      autoApprove: !isLegacy && Boolean(src.autoApprove),
-      ...(isLegacy ? {} : { readIntroWords: src.readIntroWords !== false }),
-      mirrorTelegram:
-        body.mirrorTelegram !== undefined
-          ? Boolean(body.mirrorTelegram)
-          : (!isLegacy && Boolean(src.tgMirrorEnabled)),
-      ...(parentKey ? { parentKey, muted: Boolean(branch?.muted) } : { muted: false }),
-      transferredFrom: srcKey,
     },
-    db,
-    projectsStore,
     adminService,
     userLimits,
     agyEngine,
     codexEngine,
     claudeEngine,
-    telegramBridge,
-    eventBus,
-    resolveRequestedWorkspace,
-    legacyBranchKeys,
   });
 
-  const sourceTitle = String(src.title || "диалог").trim();
-  const sourceRef = isLegacy
-    ? String(src.legacyRef || `amadeus://legacy/${srcKey.replace(/^legacy:/, "")}`)
-    : String(src.chatRef || `amadeus://chat/${srcKey.split(":").pop() || srcKey}`);
+  nodes?.checkWorkspace(resolved.nodeId, src.workspace || { mode: "none" });
+
+  const sameNodeAndEngine = resolved.nodeId === src.nodeId && resolved.engine === sourceEngine;
+  const fromRoute = formatTransferRoute(nodes, owner, src.nodeId, sourceEngine, src.model, sameNodeAndEngine);
+  const toRoute = formatTransferRoute(nodes, owner, resolved.nodeId, resolved.engine, resolved.model, sameNodeAndEngine);
+  const noticeText = `переезд: ${fromRoute} → ${toRoute}`;
 
   const transferMessage = db.appendMessage({
-    sessionKey: created.session.key,
+    sessionKey: srcKey,
     owner,
     role: "system",
     kind: "transfer",
-    text: `диалог перенесён из «${sourceTitle}» (${sourceRef}) · история подключится с первым сообщением`,
-    origin: { sourceKey: srcKey, sourceRef, sourceTitle },
+    text: noticeText,
+    origin: {
+      fromNodeId: src.nodeId,
+      fromEngine: sourceEngine,
+      fromModel: src.model || "",
+      toNodeId: resolved.nodeId,
+      toEngine: resolved.engine,
+      toModel: resolved.model || "",
+      thinkingLevel: resolved.thinkingLevel,
+    },
     status: "complete",
   });
 
+  const pendingTransfer = {
+    fromNodeId: src.nodeId,
+    fromEngine: sourceEngine,
+    fromModel: src.model || "",
+    toNodeId: resolved.nodeId,
+    toEngine: resolved.engine,
+    toModel: resolved.model || "",
+    thinkingLevel: resolved.thinkingLevel,
+    noticeEntryId: transferMessage?.entryId || "",
+    transferredAt: Date.now(),
+  };
+
+  const updated = db.transferSessionRoute(srcKey, owner, {
+    nodeId: resolved.nodeId,
+    engine: resolved.engine,
+    model: resolved.model,
+    thinkingLevel: resolved.thinkingLevel,
+    pendingTransfer,
+  });
+
+  eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: srcKey, transferred: true });
+  if (transferMessage) {
+    eventBus.broadcast(owner, "chat", {
+      sessionKey: srcKey,
+      state: "transfer_notice",
+      entryId: transferMessage.entryId,
+      text: transferMessage.text,
+      message: transferMessage,
+    });
+  }
+
   return {
-    ...created,
+    session: updated || src,
+    telegramCreated: false,
+    inPlace: true,
     sourceKey: srcKey,
     sourceSession: src,
-    sourceTitle,
-    sourceRef,
-    isLegacySource: isLegacy,
+    sourceTitle: String(src.title || "диалог").trim(),
+    fromNodeId: src.nodeId,
+    fromEngine: sourceEngine,
+    toNodeId: resolved.nodeId,
+    toEngine: resolved.engine,
+    isLegacySource: false,
     transferMessage,
   };
 }

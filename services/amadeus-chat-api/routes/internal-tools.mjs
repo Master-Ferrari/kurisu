@@ -315,9 +315,12 @@ export async function handleInternalToolsRoutes({
     sendJson(res, 200, {
       ok: true,
       activeRuns: active,
-      agyRuns: active.filter((r) => r.sessionKey.startsWith("v3:agy:")),
-      claudeRuns: active.filter((r) => r.sessionKey.startsWith("v3:claude:")),
-      codexRuns: active.filter((r) => !r.sessionKey.startsWith("v3:agy:") && !r.sessionKey.startsWith("v3:claude:")),
+      agyRuns: active.filter((r) => (r.engine || (r.sessionKey.startsWith("v3:agy:") ? "agy" : "")) === "agy"),
+      claudeRuns: active.filter((r) => (r.engine || (r.sessionKey.startsWith("v3:claude:") ? "claude" : "")) === "claude"),
+      codexRuns: active.filter((r) => {
+        const eng = r.engine || (r.sessionKey.startsWith("v3:agy:") ? "agy" : r.sessionKey.startsWith("v3:claude:") ? "claude" : "codex");
+        return eng !== "agy" && eng !== "claude";
+      }),
       totalActive: active.length,
       draining: chatOrchestrator.isDraining?.() || false,
       restartState: restartStatus?.state || "idle",

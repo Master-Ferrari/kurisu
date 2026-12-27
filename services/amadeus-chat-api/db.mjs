@@ -92,7 +92,7 @@ export function createAmadeusDb({ dbPath }) {
       read_only INTEGER NOT NULL DEFAULT 0,
       unread INTEGER NOT NULL DEFAULT 0,
       forked_from TEXT,
-      transferred_from TEXT,
+      transferred_from TEXT, pending_transfer_json TEXT,
       workspace_json TEXT NOT NULL DEFAULT '{"mode":"none"}',
       mcps_json TEXT NOT NULL DEFAULT '[]',
       engine_thread_id TEXT NOT NULL DEFAULT '',
@@ -365,6 +365,9 @@ export function createAmadeusDb({ dbPath }) {
 
   if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "transferred_from")) {
     db.exec("ALTER TABLE sessions ADD COLUMN transferred_from TEXT");
+  }
+  if (!db.prepare("PRAGMA table_info(sessions)").all().some(column => column.name === "pending_transfer_json")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN pending_transfer_json TEXT");
   }
 
   if (!db.prepare("PRAGMA table_info(session_drafts)").all().some(column => column.name === "attachments_json")) {
@@ -653,6 +656,7 @@ export function createAmadeusDb({ dbPath }) {
       lastTurnStatus: row.last_turn_status ?? null,
       forkedFrom: row.forked_from || null,
       transferredFrom: row.transferred_from || null,
+      pendingTransfer: safeJsonParse(row.pending_transfer_json, null),
       workspace,
       mcps,
       engineThreadId: row.engine_thread_id || "",
@@ -1007,6 +1011,9 @@ export function createAmadeusDb({ dbPath }) {
     }
     if (typeof patch.engineThreadId === "string") push("engine_thread_id", patch.engineThreadId);
     if (typeof patch.engineCwd === "string") push("engine_cwd", patch.engineCwd);
+    if (patch.pendingTransfer !== undefined) {
+      push("pending_transfer_json", patch.pendingTransfer ? JSON.stringify(patch.pendingTransfer) : null);
+    }
     if (patch.tgThreadId !== undefined) {
       const tid = normalizeTgThreadId(patch.tgThreadId);
       if (tid !== null) {
@@ -1053,6 +1060,37 @@ export function createAmadeusDb({ dbPath }) {
       db.prepare(`UPDATE sessions SET ${sets.join(", ")} WHERE session_key = ? AND owner = ?`).run(
         ...vals
       );
+    }
+    return getSession(existing.key, existing.owner);
+  }
+
+  function transferSessionRoute(sessionKey, owner, { nodeId, engine, model = "", thinkingLevel = "medium", pendingTransfer = null } = {}) {
+    const existing = getSession(sessionKey, owner);
+    if (!existing) return null;
+    const normEngine = engine === "agy" ? "agy" : engine === "claude" ? "claude" : "codex";
+    const normNodeId = String(nodeId || "nd1").trim() || "nd1";
+    const normModel = String(model || "").trim().slice(0, 120);
+    const normThinking = String(thinkingLevel || "medium").trim().slice(0, 24) || "medium";
+    const pendingJson = pendingTransfer ? JSON.stringify(pendingTransfer) : null;
+    const now = Date.now();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec("DROP TRIGGER IF EXISTS immutable_session_route");
+      db.prepare(`
+        UPDATE sessions
+        SET node_id = ?, engine = ?, model = ?, thinking_level = ?,
+            engine_thread_id = '', engine_cwd = '',
+            context_used = 0, context_limit = 0, context_measured_at = 0, context_invalidated_at = ?,
+            pending_transfer_json = ?, updated_at = ?
+        WHERE session_key = ? AND owner = ?
+      `).run(normNodeId, normEngine, normModel, normThinking, now, pendingJson, now, existing.key, existing.owner);
+      db.exec(`CREATE TRIGGER IF NOT EXISTS immutable_session_route BEFORE UPDATE OF engine,node_id ON sessions
+        WHEN NEW.engine <> OLD.engine OR NEW.node_id <> OLD.node_id
+        BEGIN SELECT RAISE(ABORT, 'immutable session route'); END`);
+      db.exec("COMMIT");
+    } catch (err) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw err;
     }
     return getSession(existing.key, existing.owner);
   }
@@ -2786,6 +2824,7 @@ export function createAmadeusDb({ dbPath }) {
     listSessionsForOwner,
     findSessionByTgThread,
     patchSession,
+    transferSessionRoute,
     deleteSession,
     markSessionRead,
     clearProjectFromSessions,

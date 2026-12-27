@@ -108,9 +108,11 @@ export function createChatOrchestrator(opts) {
   const TRANSFER_PER_MSG_CHARS = 12_000;
   const TRANSFER_TOTAL_BUDGET_CHARS = 120_000;
 
-  function buildTransferredHistoryHandoff(ownerStr, session) {
+  function buildTransferredHistoryHandoff(ownerStr, session, { excludeEntryId = "", beforeSeq = 0 } = {}) {
+    const hasPendingInPlace = Boolean(session?.pendingTransfer);
     const firstSourceKey = String(session?.transferredFrom || "").trim();
-    if (!firstSourceKey) return "";
+    if (!hasPendingInPlace && !firstSourceKey) return "";
+
     const visited = new Set([String(session.key || "")]);
     const chain = [];
     let curKey = firstSourceKey;
@@ -143,10 +145,26 @@ export function createChatOrchestrator(opts) {
       });
       curKey = String(src.transferredFrom || "").trim();
     }
-    if (!chain.length) return "";
-
-    const immediate = chain[0];
     chain.reverse();
+
+    if (hasPendingInPlace) {
+      const ownMsgs = db.listMessages(session.key, { limit: 600, includeStreaming: false });
+      const filteredOwn = (Array.isArray(ownMsgs) ? ownMsgs : []).filter((m) => {
+        if (!m) return false;
+        if (excludeEntryId && m.entryId === excludeEntryId) return false;
+        if (beforeSeq > 0 && Number(m.seq || 0) >= beforeSeq) return false;
+        return true;
+      });
+      chain.push({
+        key: session.key,
+        title: String(session.title || "диалог").trim(),
+        ref: String(session.chatRef || `amadeus://chat/${String(session.key || "").split(":").pop() || session.key}`),
+        messages: filteredOwn,
+      });
+    }
+
+    if (!chain.length) return "";
+    const latestSeg = chain[chain.length - 1];
 
     const rawEntries = [];
     for (const seg of chain) {
@@ -168,24 +186,7 @@ export function createChatOrchestrator(opts) {
       }
     }
 
-    const existingMsgs = db.listMessages(session.key, { limit: 20, includeStreaming: true });
-    const noticeMsg = existingMsgs.find((m) => m.role === "system" && m.kind === "transfer" && m.entryId);
-    const updateNotice = (noticeText) => {
-      if (noticeMsg?.entryId) {
-        db.updateMessage(noticeMsg.entryId, { text: noticeText });
-        eventBus.broadcast(ownerStr, "chat", {
-          sessionKey: session.key,
-          state: "transfer_notice",
-          entryId: noticeMsg.entryId,
-          text: noticeText,
-        });
-      }
-    };
-
-    if (!rawEntries.length) {
-      updateNotice(`диалог перенесён из «${immediate.title}» (${immediate.ref}) · пустая история`);
-      return "";
-    }
+    if (!rawEntries.length) return "";
 
     const tail = [];
     let usedChars = 0;
@@ -203,19 +204,22 @@ export function createChatOrchestrator(opts) {
       const firstItem = rawEntries[0];
       if (firstItem && firstItem.length < 8000) {
         blocks.push(firstItem);
-        blocks.push(`[… пропущено промежуточных сообщений: ${omitted - 1}; полный архив доступен по ссылке ${immediate.ref} …]`);
+        blocks.push(`[… пропущено промежуточных сообщений: ${omitted - 1}; полный диалог доступен по ссылке ${latestSeg.ref} …]`);
       } else {
-        blocks.push(`[… пропущено ранних сообщений: ${omitted}; полный архив доступен по ссылке ${immediate.ref} …]`);
+        blocks.push(`[… пропущено ранних сообщений: ${omitted}; полный диалог доступен по ссылке ${latestSeg.ref} …]`);
       }
     }
     blocks.push(...tail);
 
     const transferredCount = rawEntries.length;
-    updateNotice(`диалог перенесён из «${immediate.title}» (${immediate.ref}) · передано сообщений: ${transferredCount}`);
+    const pt = session.pendingTransfer;
+    const routeHint = pt
+      ? ` (с ${pt.fromNodeId || "?"} · ${pt.fromEngine || "?"} на ${pt.toNodeId || session.nodeId} · ${pt.toEngine || session.engine})`
+      : "";
 
     return [
-      `[Техническое событие Amadeus: этот диалог перенесён из чата «${immediate.title}» (${immediate.ref}). Ниже приведена история предыдущего диалога (${transferredCount} сообщ.). Продолжай общение естественно от лица ассистента из предыдущего диалога, сохраняя весь контекст, тон и детали, без лишних оговорок о самом переносе. После истории идёт новое сообщение пользователя — ответь на него.]`,
-      `<transferred_dialog_history ref="${immediate.ref}">\n${blocks.join("\n\n")}\n</transferred_dialog_history>`,
+      `[Техническое событие Amadeus: этот диалог («${latestSeg.title}», ${latestSeg.ref}) перенесён на другую ноду/движок${routeHint}. Ниже приведена предыдущая история этого диалога (${transferredCount} сообщ.). Продолжай общение естественно от лица ассистента этого диалога, сохраняя весь контекст, тон и детали, без лишних оговорок о самом переносе. После истории идёт новое сообщение пользователя — ответь на него.]`,
+      `<transferred_dialog_history ref="${latestSeg.ref}">\n${blocks.join("\n\n")}\n</transferred_dialog_history>`,
       "[Новое сообщение пользователя:]",
     ].join("\n\n");
   }
@@ -1156,8 +1160,13 @@ export function createChatOrchestrator(opts) {
         const prevLimitNotices = !compact ? pendingLimitNotices.get(session.key) : null;
         if (prevLimitNotices) pendingLimitNotices.delete(session.key);
         const limitFeedback = formatLimitFeedbackForAgent(prevLimitNotices);
-        const transferHandoff = !compact && session.transferredFrom && !session.engineThreadId
-          ? buildTransferredHistoryHandoff(ownerStr, session)
+        const needsTransferHandoff =
+          !compact && (Boolean(session.pendingTransfer) || (Boolean(session.transferredFrom) && !session.engineThreadId));
+        const transferHandoff = needsTransferHandoff
+          ? buildTransferredHistoryHandoff(ownerStr, session, {
+              excludeEntryId: userMsg?.entryId || "",
+              beforeSeq: Number(userMsg?.seq || 0),
+            })
           : "";
         const textPrefix = [introWords, limitFeedback, transferHandoff].filter(Boolean).join("\n\n");
         let nextText = textPrefix ? `${textPrefix}\n\n${promptTextForEngine}` : promptTextForEngine;
@@ -1186,7 +1195,7 @@ export function createChatOrchestrator(opts) {
           text: nextText,
           compact,
           attachments: nextAttachments,
-          recentMessages: pass === 0 ? recentMessagesPrior : [],
+          recentMessages: pass === 0 && !transferHandoff ? recentMessagesPrior : [],
           previousPromptContext: lastPromptContext,
           onPromptContext: (promptContext) => {
             lastPromptContext = promptContext;
@@ -1197,12 +1206,13 @@ export function createChatOrchestrator(opts) {
           onThreadReady: ({ engineThreadId, engineCwd }) => {
             if (
               engineThreadId &&
-              (engineThreadId !== session.engineThreadId || engineCwd !== session.engineCwd)
+              (engineThreadId !== session.engineThreadId || engineCwd !== session.engineCwd || session.pendingTransfer)
             ) {
               session =
                 db.patchSession(session.key, ownerStr, {
                   engineThreadId,
                   engineCwd,
+                  ...(session.pendingTransfer ? { pendingTransfer: null } : {}),
                   touchUpdatedAt: false,
                 }) || session;
             }
@@ -1319,10 +1329,17 @@ export function createChatOrchestrator(opts) {
           },
         }, reservation);
 
-          if (passResult.engineThreadId && passResult.engineThreadId !== session.engineThreadId) {
+          if (passResult.engineThreadId && (passResult.engineThreadId !== session.engineThreadId || session.pendingTransfer)) {
             session =
               db.patchSession(session.key, ownerStr, {
                 engineThreadId: passResult.engineThreadId,
+                ...(session.pendingTransfer ? { pendingTransfer: null } : {}),
+                touchUpdatedAt: false,
+              }) || session;
+          } else if (session.pendingTransfer && passResult.status === "complete") {
+            session =
+              db.patchSession(session.key, ownerStr, {
+                pendingTransfer: null,
                 touchUpdatedAt: false,
               }) || session;
           }

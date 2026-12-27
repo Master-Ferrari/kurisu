@@ -176,7 +176,7 @@ test("dialog transfer endpoint, deferred history injection on first message, mul
     draftAttachments: [{ relPath: "uploads/note.txt", name: "note.txt", mime: "text/plain", size: 24 }],
   });
 
-  // 2. Transfer dialog to online nd1 + agy + gemini-4-carbon + high
+  // 2. In-place transfer of dialog to online nd1 + agy + gemini-4-carbon + high
   const trRes = await apiCall("/app/api/sessions/transfer", {
     sourceKey: oldSess.key,
     nodeId: "nd1",
@@ -185,7 +185,10 @@ test("dialog transfer endpoint, deferred history injection on first message, mul
     thinkingLevel: "high",
   });
   assert.equal(trRes.ok, true);
+  assert.equal(trRes.inPlace, true);
   const movedSess = trRes.session;
+  assert.equal(movedSess.key, oldSess.key, "transfer must modify existing session in-place without creating a new dialog");
+  assert.equal(app.db.listSessionsForOwner(owner).length, 1, "no duplicate dialog should be created");
   assert.equal(movedSess.nodeId, "nd1");
   assert.equal(movedSess.engine, "agy");
   assert.equal(movedSess.model, "agy/gemini-4-carbon");
@@ -193,35 +196,40 @@ test("dialog transfer endpoint, deferred history injection on first message, mul
   assert.equal(movedSess.projectId, projectId);
   assert.equal(movedSess.autoApprove, true);
   assert.equal(movedSess.readOnly, false);
-  assert.equal(movedSess.transferredFrom, oldSess.key);
+  assert.equal(movedSess.tgThreadId, 321);
   assert.equal(Array.isArray(movedSess.mcps) && movedSess.mcps.length, 2);
   assert.equal(movedSess.mcps[0].name, "plugins");
   assert.equal(movedSess.mcps[1].name, "cinema4d");
 
-  // Unsent draft text & attachments moved to new session and cleared from offline source session
+  // Trigger still protects against raw/accidental route updates
+  assert.throws(() => app.db.rawDb.exec("UPDATE sessions SET node_id = 'nd9'"), /immutable/);
+
+  // Unsent draft text & attachments remain intact on the same session
   assert.equal(trRes.draftText, "неотправленный черновик со старой ноды");
   assert.equal(trRes.draftAttachments.length, 1);
   assert.equal(trRes.draftAttachments[0].name, "note.txt");
-  assert.equal(app.db.getDraftState(owner, oldSess.key).text, "");
-  assert.equal(app.db.getDraftState(owner, movedSess.key).text, "неотправленный черновик со старой ноды");
+  assert.equal(app.db.getDraftState(owner, oldSess.key).text, "неотправленный черновик со старой ноды");
 
-  // No LLM turn executed yet! Only the technical transfer message exists in history
+  // No LLM turn executed yet! Old messages stay intact and technical transfer notice appears after them
   assert.equal(enginePrompts.length, 0);
-  const histBefore = await apiCall(`/app/api/sessions/history?key=${encodeURIComponent(movedSess.key)}`);
-  assert.equal(histBefore.messages.length, 1);
-  assert.equal(histBefore.messages[0].role, "system");
-  assert.equal(histBefore.messages[0].kind, "transfer");
-  assert.match(histBefore.messages[0].text, /история подключится с первым сообщением/);
+  const histBefore = await apiCall(`/app/api/sessions/history?key=${encodeURIComponent(oldSess.key)}`);
+  assert.equal(histBefore.messages.length, 3);
+  assert.equal(histBefore.messages[0].num, 1);
+  assert.equal(histBefore.messages[1].num, 2);
+  assert.equal(histBefore.messages[2].role, "system");
+  assert.equal(histBefore.messages[2].kind, "transfer");
+  assert.match(histBefore.messages[2].text, /переезд: nd9 · codex → nd1 · agy/);
 
-  // 3. First user message triggers history injection BEFORE user message; user message in DB remains clean
+  // 3. First user message triggers history injection BEFORE user message; numbering continues 2 -> 3 seamlessly
   await apiCall("/app/api/sessions/send", {
-    sessionKey: movedSess.key,
+    sessionKey: oldSess.key,
     message: "напомни кодовое слово?",
   });
-  for (let i = 0; i < 40 && app.chatOrchestrator.getActiveRun(movedSess.key); i++) {
+  for (let i = 0; i < 40 && app.chatOrchestrator.getActiveRun(oldSess.key); i++) {
     await new Promise((r) => setTimeout(r, 25));
   }
   assert.equal(enginePrompts.length, 1);
+  assert.equal(enginePrompts[0].engine, "agy");
   assert.match(enginePrompts[0].text, /ШТЕЙН/);
   assert.match(enginePrompts[0].text, /Продолжай общение естественно от лица ассистента/);
   assert.ok(
@@ -229,50 +237,67 @@ test("dialog transfer endpoint, deferred history injection on first message, mul
     "history must be inserted before the first user message"
   );
 
-  const histAfter1 = await apiCall(`/app/api/sessions/history?key=${encodeURIComponent(movedSess.key)}`);
-  const sysNotice = histAfter1.messages.find((m) => m.role === "system" && m.kind === "transfer");
-  assert.match(sysNotice.text, /передано сообщений: 2/);
-  const firstUserBubble = histAfter1.messages.find((m) => m.role === "user");
-  assert.equal(firstUserBubble.text, "напомни кодовое слово?");
-  assert.equal(firstUserBubble.num, 1, "technical transfer message must not shift user message numbering");
+  const histAfter1 = await apiCall(`/app/api/sessions/history?key=${encodeURIComponent(oldSess.key)}`);
+  const postTransferUser = histAfter1.messages.find((m) => m.role === "user" && m.text === "напомни кодовое слово?");
+  assert.ok(postTransferUser);
+  assert.equal(postTransferUser.num, 3, "numbering must continue seamlessly across transfer (2 -> 3)");
+
+  // MCP read_chat / search_messages see a completely continuous 1..4 conversation with zero transfer artifacts
+  const agentMsgs = app.db.getAgentMessagesForSession(oldSess.key);
+  assert.deepEqual(agentMsgs.map((m) => m.num), [1, 2, 3, 4]);
+  assert.ok(agentMsgs.every((m) => m.role === "user" || m.role === "assistant"));
 
   // 4. Second message in same session does NOT re-inject transferred history
   await apiCall("/app/api/sessions/send", {
-    sessionKey: movedSess.key,
+    sessionKey: oldSess.key,
     message: "второй ход без повтора истории",
   });
-  for (let i = 0; i < 40 && app.chatOrchestrator.getActiveRun(movedSess.key); i++) {
+  for (let i = 0; i < 40 && app.chatOrchestrator.getActiveRun(oldSess.key); i++) {
     await new Promise((r) => setTimeout(r, 25));
   }
   assert.equal(enginePrompts.length, 2);
   assert.doesNotMatch(enginePrompts[1].text, /<transferred_dialog_history/);
 
-  // 5. Multi-hop transfer (oldSess -> movedSess -> thirdSess) carries combined history (4 messages total)
+  // 5. Second in-place transfer on the SAME dialog (agy -> codex) carries full combined history 1..6
   const trHop2 = await apiCall("/app/api/sessions/transfer", {
-    sourceKey: movedSess.key,
+    sourceKey: oldSess.key,
     nodeId: "nd1",
     engine: "codex",
     model: "gpt-5.4",
     thinkingLevel: "medium",
   });
+  assert.equal(trHop2.inPlace, true);
+  assert.equal(trHop2.session.key, oldSess.key);
+  assert.equal(app.db.listSessionsForOwner(owner).length, 1);
   await apiCall("/app/api/sessions/send", {
-    sessionKey: trHop2.session.key,
-    message: "третий чат в цепочке",
+    sessionKey: oldSess.key,
+    message: "третий ход после второго переезда",
   });
-  for (let i = 0; i < 40 && app.chatOrchestrator.getActiveRun(trHop2.session.key); i++) {
+  for (let i = 0; i < 40 && app.chatOrchestrator.getActiveRun(oldSess.key); i++) {
     await new Promise((r) => setTimeout(r, 25));
   }
   assert.equal(enginePrompts.length, 3);
+  assert.equal(enginePrompts[2].engine, "codex");
   assert.match(enginePrompts[2].text, /ШТЕЙН/);
   assert.match(enginePrompts[2].text, /напомни кодовое слово\?/);
+  assert.deepEqual(app.db.getAgentMessagesForSession(oldSess.key).map((m) => m.num), [1, 2, 3, 4, 5, 6, 7, 8]);
 
-  // 6. Telegram unavailable node shows "переместить в новую" button and callback transfers into a new forum topic
+  // 6. Telegram unavailable node shows "переместить в новую" button and callback transfers the SAME session in-place
+  const tgOfflineSess = app.db.createSession(owner, {
+    nodeId: "nd9",
+    engine: "codex",
+    title: "чат в тг на nd9",
+    model: "gpt-5.4",
+    thinkingLevel: "medium",
+    tgThreadId: 555,
+    tgMirrorEnabled: true,
+  });
   tgCalls.length = 0;
   await app.telegramPoller.processUpdate({
     update_id: 1,
     message: {
       message_id: 77,
-      message_thread_id: 321,
+      message_thread_id: 555,
       from: { id: Number(owner), is_bot: false, username: "tester" },
       chat: { id: Number(owner), type: "private" },
       text: "пишу в старый топик nd9",
@@ -292,18 +317,18 @@ test("dialog transfer endpoint, deferred history injection on first message, mul
       data: mvBtn.callback_data,
       message: {
         message_id: 1001,
-        message_thread_id: 321,
+        message_thread_id: 555,
         chat: { id: Number(owner), type: "private" },
       },
     },
   });
-  const createdTopicCall = tgCalls.find((c) => c.method === "createForumTopic");
-  assert.ok(createdTopicCall, "callback should create a new forum topic");
-  const newTopicMsg = tgCalls.find(
-    (c) => c.method === "sendMessage" && Number(c.body.message_thread_id) === nextTopicId
-  );
-  assert.ok(newTopicMsg);
-  assert.match(newTopicMsg.body.text, /перенесён/);
+  const updatedTgSess = app.db.getSession(tgOfflineSess.key, owner);
+  assert.equal(updatedTgSess.nodeId, "nd1");
+  assert.equal(updatedTgSess.tgThreadId, 555, "Telegram session must keep the same topic in-place");
+  assert.equal(tgCalls.filter((c) => c.method === "createForumTopic").length, 0, "must not create a duplicate topic");
+  const editedWarn = tgCalls.find((c) => c.method === "editMessageText");
+  assert.ok(editedWarn);
+  assert.match(editedWarn.body.text, /переезд: nd9 · codex → nd1/);
 });
 
 test("UI modules expose (переместить?), (перенести диалог) modal with 4 pickers, and simple technical message rendering", async (t) => {

@@ -830,78 +830,32 @@ export function createTelegramPoller({
           sourceKey: src.key,
           nodes,
           owner,
-          body: {
-            mirrorTelegram: threadId > 0,
-          },
+          body: {},
           db,
           legacyReader,
+          chatOrchestrator,
           projectsStore,
           adminService,
           userLimits,
           agyEngine,
           codexEngine,
           claudeEngine,
-          telegramBridge: telegramBridge || {
-            async ensureTopicForSession(sessionKey, topicOwner) {
-              const sess = db.getSession(sessionKey, topicOwner);
-              if (!sess) return null;
-              const topicName = String(sess.title || "Amadeus").trim().slice(0, 56) || "Amadeus";
-              const createdTopic = await tgPost("createForumTopic", {
-                chat_id: String(topicOwner),
-                name: topicName,
-              });
-              const tid = Number(createdTopic?.result?.message_thread_id || 0);
-              if (!createdTopic?.ok || !tid) return null;
-              return db.patchSession(sessionKey, topicOwner, {
-                tgThreadId: tid,
-                telegramMirrorEnabled: true,
-                touchUpdatedAt: false,
-              });
-            },
-          },
+          telegramBridge,
           eventBus,
           resolveRequestedWorkspace: async (ws) => filterAllowedWorkspace(ws, { isAdmin, allowVm }),
         });
 
-        const prevDraft = db.getDraftState(owner, src.key);
-        if (prevDraft.text || (Array.isArray(prevDraft.attachments) && prevDraft.attachments.length)) {
-          db.setDraftState(owner, transferred.session.key, {
-            text: prevDraft.text || "",
-            attachments: prevDraft.attachments || [],
-          });
-          db.clearDraft(owner, src.key);
-        }
-
-        let targetSession = transferred.session;
-        if (targetSession.tgThreadId === null || targetSession.tgThreadId === undefined) {
-          targetSession =
-            db.patchSession(targetSession.key, owner, {
-              tgThreadId: threadId,
-              telegramMirrorEnabled: true,
-              touchUpdatedAt: false,
-            }) || targetSession;
-          eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: targetSession.key });
-        }
-
-        const targetTid = Number(targetSession.tgThreadId ?? threadId) || 0;
-        const movedIntoNewTopic = targetTid > 0 && targetTid !== threadId;
-
+        const noticeLine = `переезд: ${transferred.fromNodeId} · ${transferred.fromEngine} → ${transferred.toNodeId} · ${transferred.toEngine} · можно продолжать писать сюда`;
         if (msg?.message_id) {
           await tgPost("editMessageText", {
             chat_id: String(owner),
             message_id: msg.message_id,
-            text: movedIntoNewTopic
-              ? `диалог перенесён в новую тему (${targetSession.nodeId} · ${targetSession.engine})`
-              : `диалог перенесён (${targetSession.nodeId} · ${targetSession.engine})`,
+            text: noticeLine,
             reply_markup: { inline_keyboard: [] },
           }).catch(() => {});
+        } else {
+          await sendText(owner, threadId, noticeLine);
         }
-
-        await sendText(
-          owner,
-          targetTid,
-          `диалог «${transferred.sourceTitle}» перенесён (${targetSession.nodeId} · ${targetSession.engine}) · напиши первое сообщение, чтобы продолжить`
-        );
       } catch (err) {
         await sendText(owner, threadId, `⚠️ ${err?.message || "не удалось перенести диалог"}`);
       } finally {

@@ -2199,10 +2199,37 @@ async function performTransferDialog({ sourceKey, nodeId, engine, model, thinkin
     });
     if (state.modal?.kind === 'transfer-dialog') state.modal = null;
 
-    const srcSess = state.sessions.find((x) => x.key === srcKey);
-    if (!isLeg && srcSess && isSessionNodeUnavailable(srcSess)) {
-      clearSessionDraftLocal(srcKey);
-      syncPanesForSessionDraft(srcKey, { syncText: true, syncAttachments: true });
+    if (res?.inPlace && res?.session?.key) {
+      const targetKey = res.session.key;
+      const idx = state.sessions.findIndex((x) => x.key === targetKey);
+      if (idx >= 0) {
+        state.sessions[idx] = { ...state.sessions[idx], ...res.session, nodeUnavailable: false };
+      }
+      for (const p of panes.values()) {
+        if (p.rightView === 'chat' && p.activeKey === targetKey) {
+          if (res.session.thinkingLevel) p.thinking = res.session.thinkingLevel;
+          if (res.transferMessage?.entryId && !p.messages.some((m) => m.entryId === res.transferMessage.entryId)) {
+            p.messages.push(res.transferMessage);
+            paneView(p)?.scrollToBottom('scroll-messages');
+          }
+        }
+      }
+      draw();
+      await refreshSessions();
+      if (state.rightView !== 'chat' || state.activeKey !== targetKey) {
+        await selectSession(targetKey);
+      }
+      draw();
+      setTimeout(() => {
+        frame.focus('composer');
+        const compEl = frame.getNode('composer')?.el;
+        if (compEl && typeof compEl.setSelectionRange === 'function') {
+          const len = compEl.value.length;
+          compEl.setSelectionRange(len, len);
+        }
+      }, 0);
+      showNotice(res.transferMessage?.text || 'переезд выполнен');
+      return;
     }
 
     const newKey = res?.session?.key;
@@ -2233,7 +2260,7 @@ async function performTransferDialog({ sourceKey, nodeId, engine, model, thinkin
         }
       }, 0);
     }
-    showNotice('диалог перенесён — напиши сообщение, чтобы продолжить');
+    showNotice(res.transferMessage?.text || 'переезд выполнен');
   } catch (err) {
     if (state.modal?.kind === 'transfer-dialog') state.modal.busy = false;
     draw();
@@ -11157,7 +11184,7 @@ function updatePaneFromEvent(pane, eventName, p) {
     }
     return;
   }
-  if (eventName === 'chat' && p.state === 'transfer_notice' && p.entryId) { const hit = pane.messages.find((m) => m.entryId === p.entryId); if (hit && typeof p.text === 'string') { hit.text = p.text; draw(); } return; } if (eventName === 'chat' && p.state === 'question_answer' && p.message?.entryId) {
+  if (eventName === 'chat' && p.state === 'transfer_notice' && (p.entryId || p.message?.entryId)) { const eid = p.entryId || p.message.entryId; const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages'); const hit = pane.messages.find((m) => m.entryId === eid); if (hit) { if (typeof p.text === 'string') { hit.text = p.text; draw(); } } else if (p.message) { pane.messages.push(p.message); draw(); if (stickBottom) paneView(pane)?.scrollToBottom('scroll-messages'); } return; } if (eventName === 'chat' && p.state === 'question_answer' && p.message?.entryId) {
     const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
     let added = false;
     if (p.preMessage?.entryId && !pane.messages.some((m) => m.entryId === p.preMessage.entryId)) {
