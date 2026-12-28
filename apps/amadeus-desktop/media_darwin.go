@@ -7,7 +7,9 @@ package main
 #include <stdlib.h>
 int amaAllowMediaCapture(const char *scheme, const char *host, int captureType);
 int amaInstallDarwinMediaPermissions(void);
+int amaWailsContextPresent(void);
 int amaWailsContextHandlesMediaPermission(void);
+int amaTestInstallMediaPermissionOnDummy(void);
 */
 import "C"
 
@@ -29,6 +31,14 @@ func darwinInstallMediaPermissions() bool {
 	return C.amaInstallDarwinMediaPermissions() != 0
 }
 
+func darwinWailsContextPresent() bool {
+	return C.amaWailsContextPresent() != 0
+}
+
 func darwinWailsContextHandlesMediaPermission() bool {
 	return C.amaWailsContextHandlesMediaPermission() != 0
+}
+
+func darwinTestInstallMediaPermissionOnDummy() bool {
+	return C.amaTestInstallMediaPermissionOnDummy() != 0
 }

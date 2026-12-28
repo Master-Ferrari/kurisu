@@ -28,7 +28,16 @@ func TestDarwinMediaCaptureDecision(t *testing.T) {
 	}
 }
 
+func TestDarwinMediaPermissionInstallMechanism(t *testing.T) {
+	if !darwinTestInstallMediaPermissionOnDummy() {
+		t.Fatal("failed to install WKUIDelegate media capture method onto ObjC target class")
+	}
+}
+
 func TestDarwinWailsContextMediaPermissionInstalled(t *testing.T) {
+	if !darwinWailsContextPresent() {
+		t.Skip("WailsContext is only linked in desktop/production Wails builds")
+	}
 	if !darwinInstallMediaPermissions() {
 		t.Fatal("darwinInstallMediaPermissions() returned false")
 	}

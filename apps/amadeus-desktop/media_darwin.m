@@ -53,39 +53,71 @@ int amaAllowMediaCapture(const char *scheme, const char *host, int captureType) 
 }
 @end
 
-#endif
+@interface AmaDummyMediaTarget : NSObject
+@end
 
-int amaInstallDarwinMediaPermissions(void) {
-#if defined(__MAC_12_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_12_0
+@implementation AmaDummyMediaTarget
+@end
+
+static int installOnClass(Class targetClass) {
     if (@available(macOS 12.0, *)) {
-        Class wailsClass = objc_getClass("WailsContext");
-        if (!wailsClass) {
+        if (!targetClass) {
             return 0;
         }
         SEL sel = @selector(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:);
-        if (class_getInstanceMethod(wailsClass, sel) != NULL) {
+        if (class_getInstanceMethod(targetClass, sel) != NULL) {
             return 1;
         }
         Method m = class_getInstanceMethod([AmaMediaPermissionMixin class], sel);
         if (!m) {
             return 0;
         }
-        return class_addMethod(wailsClass, sel, method_getImplementation(m), method_getTypeEncoding(m)) ? 1 : 0;
+        return class_addMethod(targetClass, sel, method_getImplementation(m), method_getTypeEncoding(m)) ? 1 : 0;
     }
-#endif
     return 0;
+}
+
+static int classHandlesMediaPermission(Class targetClass) {
+    if (@available(macOS 12.0, *)) {
+        if (!targetClass) {
+            return 0;
+        }
+        SEL sel = @selector(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:);
+        return class_getInstanceMethod(targetClass, sel) != NULL ? 1 : 0;
+    }
+    return 0;
+}
+
+#endif
+
+int amaInstallDarwinMediaPermissions(void) {
+#if defined(__MAC_12_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_12_0
+    return installOnClass(objc_getClass("WailsContext"));
+#else
+    return 0;
+#endif
+}
+
+int amaWailsContextPresent(void) {
+    return objc_getClass("WailsContext") != Nil ? 1 : 0;
 }
 
 int amaWailsContextHandlesMediaPermission(void) {
 #if defined(__MAC_12_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_12_0
-    if (@available(macOS 12.0, *)) {
-        Class wailsClass = objc_getClass("WailsContext");
-        if (!wailsClass) {
-            return 0;
-        }
-        SEL sel = @selector(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:);
-        return class_getInstanceMethod(wailsClass, sel) != NULL ? 1 : 0;
-    }
-#endif
+    return classHandlesMediaPermission(objc_getClass("WailsContext"));
+#else
     return 0;
+#endif
+}
+
+int amaTestInstallMediaPermissionOnDummy(void) {
+#if defined(__MAC_12_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_12_0
+    Class cls = [AmaDummyMediaTarget class];
+    if (!installOnClass(cls)) {
+        return 0;
+    }
+    return classHandlesMediaPermission(cls);
+#else
+    return 0;
+#endif
 }
