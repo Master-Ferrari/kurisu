@@ -46,6 +46,69 @@ export function formatDownloadProgressNotice(ev) {
   return '';
 }
 
+export function getDownloadNoticeKey(ev) {
+  if (!ev || typeof ev !== 'object') return '';
+  const id = ev.id !== undefined && ev.id !== null ? String(ev.id).trim() : '';
+  if (id) return `download:${id}`;
+  const name = String(ev.name || '').trim();
+  return name ? `download:name:${name}` : 'download:active';
+}
+
+export function createDownloadNoticeHandler(showNotice, { nowFn = Date.now } = {}) {
+  const recentTerminalByName = new Map();
+  let lastErrorRecord = null;
+  const TERMINAL_TTL_MS = 10000;
+
+  const prune = (now) => {
+    for (const [k, rec] of recentTerminalByName) {
+      if (now - rec.ts > TERMINAL_TTL_MS) recentTerminalByName.delete(k);
+    }
+    if (lastErrorRecord && now - lastErrorRecord.ts > TERMINAL_TTL_MS) {
+      lastErrorRecord = null;
+    }
+  };
+
+  const handleEvent = (ev) => {
+    const msg = formatDownloadProgressNotice(ev);
+    if (!msg) return;
+    const stage = String(ev?.stage || '');
+    const key = getDownloadNoticeKey(ev);
+    const isProgress = stage === 'downloading';
+    const ttl = isProgress ? 6000 : stage === 'error' ? 5000 : 4000;
+    if (!isProgress) {
+      const now = nowFn();
+      prune(now);
+      const cleanName = String(ev?.name || '').trim();
+      const rec = { key, stage, ts: now };
+      if (cleanName) recentTerminalByName.set(cleanName, rec);
+      if (stage === 'error') lastErrorRecord = rec;
+    }
+    showNotice?.(msg, ttl, { key, ...(isProgress ? { silent: true } : {}) });
+  };
+
+  const consumeTerminalKey = (name, stage) => {
+    const now = nowFn();
+    prune(now);
+    const clean = String(name || '').trim();
+    if (clean) {
+      const rec = recentTerminalByName.get(clean);
+      if (rec && (!stage || rec.stage === stage)) {
+        recentTerminalByName.delete(clean);
+        if (lastErrorRecord && lastErrorRecord.key === rec.key) lastErrorRecord = null;
+        return rec.key;
+      }
+    }
+    if (stage === 'error' && lastErrorRecord) {
+      const key = lastErrorRecord.key;
+      lastErrorRecord = null;
+      return key;
+    }
+    return '';
+  };
+
+  return { handleEvent, consumeTerminalKey };
+}
+
 export function bytesToBase64(bytes) {
   const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let binary = '';
@@ -78,13 +141,14 @@ export async function saveBlobNative(blob, filename, { native = null, android = 
       return { handled: true, cancelled: true };
     }
     const label = started.name || safeName;
-    showNotice?.(`сохранение: ${label}…`, 5000);
+    const key = `download:${started.id}`;
+    showNotice?.(`сохранение: ${label}…`, 5000, { key, silent: true });
     try {
       await streamBlobBase64(blob, 768 * 1024, async (b64) => {
         await native.writeSaveBlobChunk(started.id, b64);
       });
       const res = await native.finishSaveBlob(started.id);
-      showNotice?.(`сохранено: ${res?.name || label}`, 4000);
+      showNotice?.(`сохранено: ${res?.name || label}`, 4000, { key });
       return { handled: true, saved: true, name: res?.name || label, path: res?.path || '' };
     } catch (err) {
       try {
@@ -99,7 +163,7 @@ export async function saveBlobNative(blob, filename, { native = null, android = 
     if (!(id > 0)) {
       throw new Error('не удалось начать сохранение файла');
     }
-    showNotice?.(`скачивание: ${safeName}…`, 4000);
+    showNotice?.(`скачивание: ${safeName}…`, 4000, { key: `download:${id}`, silent: true });
     try {
       const completed = await streamBlobBase64(blob, 512 * 1024, (b64) => {
         return Boolean(android.writeBlobChunk(id, b64));
@@ -140,6 +204,7 @@ export async function downloadFileSmart(
     android = null,
     ownerFiles = null,
     showNotice = null,
+    consumeDownloadNoticeKey = null,
     triggerAnchor = defaultTriggerAnchor,
     fetchImpl = typeof fetch === 'function' ? fetch : null,
     locationHref = typeof location !== 'undefined' ? location.href : 'https://localhost/',
@@ -163,20 +228,21 @@ export async function downloadFileSmart(
         return { handled: true, cancelled: true };
       }
       const label = started.name || filename;
-      showNotice?.(`скачивание: ${label}…`, 6000);
+      const key = `download:${started.id}`;
+      showNotice?.(`скачивание: ${label}…`, 6000, { key, silent: true });
       try {
         const blob = await ownerFiles.read(file);
         await streamBlobBase64(blob, 768 * 1024, async (b64) => {
           await native.writeSaveBlobChunk(started.id, b64);
         });
         const res = await native.finishSaveBlob(started.id);
-        showNotice?.(`сохранено: ${res?.name || label}`, 4000);
+        showNotice?.(`сохранено: ${res?.name || label}`, 4000, { key });
         return { handled: true, saved: true, name: res?.name || label, path: res?.path || '' };
       } catch (err) {
         try {
           await native.abortSaveBlob?.(started.id);
         } catch {}
-        showNotice?.(String(err?.message || err), 5000);
+        showNotice?.(String(err?.message || err), 5000, { key });
         return { handled: true, error: true };
       }
     }
@@ -214,7 +280,8 @@ export async function downloadFileSmart(
         return { handled: true, cancelled: true };
       }
       const label = started.name || filename;
-      showNotice?.(`сохранение: ${label}…`, 5000);
+      const key = `download:${started.id}`;
+      showNotice?.(`сохранение: ${label}…`, 5000, { key, silent: true });
       try {
         const resp = await fetchImpl(rawUrl);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -223,13 +290,13 @@ export async function downloadFileSmart(
           await native.writeSaveBlobChunk(started.id, b64);
         });
         const res = await native.finishSaveBlob(started.id);
-        showNotice?.(`сохранено: ${res?.name || label}`, 4000);
+        showNotice?.(`сохранено: ${res?.name || label}`, 4000, { key });
         return { handled: true, saved: true, name: res?.name || label, path: res?.path || '' };
       } catch (err) {
         try {
           await native.abortSaveBlob?.(started.id);
         } catch {}
-        showNotice?.(`ошибка скачивания: ${err?.message || err}`, 5000);
+        showNotice?.(`ошибка скачивания: ${err?.message || err}`, 5000, { key });
         return { handled: true, error: true };
       }
     }
@@ -258,11 +325,18 @@ export async function downloadFileSmart(
       if (res?.cancelled) {
         return { handled: true, cancelled: true };
       }
-      showNotice?.(`сохранено: ${res?.name || filename}`, 4000);
-      return { handled: true, saved: true, name: res?.name || filename, path: res?.path || '' };
+      const finalName = res?.name || filename;
+      const doneKey = consumeDownloadNoticeKey?.(finalName, 'done') || '';
+      if (!doneKey) {
+        showNotice?.(`сохранено: ${finalName}`, 4000);
+      }
+      return { handled: true, saved: true, name: finalName, path: res?.path || '' };
     } catch (err) {
-      const msg = typeof err === 'string' ? err : err?.message || 'ошибка скачивания';
-      showNotice?.(`ошибка скачивания: ${msg}`, 5000);
+      const errKey = consumeDownloadNoticeKey?.(filename, 'error') || '';
+      if (!errKey) {
+        const msg = typeof err === 'string' ? err : err?.message || 'ошибка скачивания';
+        showNotice?.(`ошибка скачивания: ${msg}`, 5000);
+      }
       return { handled: true, error: true };
     }
   }

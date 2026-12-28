@@ -86,6 +86,16 @@ describe("notices link protocol", () => {
         link: { url: "amadeus://settings/theme" },
       }
     );
+    assert.deepEqual(
+      parseShowNoticeArgs("загрузка a.zip: 12%", 10000, { key: "download:42", silent: true }),
+      {
+        text: "загрузка a.zip: 12%",
+        ms: 10000,
+        link: null,
+        key: "download:42",
+        silent: true,
+      }
+    );
   });
 
   it("parses and dispatches web and internal amadeus links", async () => {
@@ -220,6 +230,59 @@ describe("notices store helpers", () => {
     assert.equal(formatNoticeTime(new Date(2026, 5, 15, 9, 4, 3).getTime(), base), "09:04");
     assert.equal(formatNoticeTime(new Date(2026, 5, 14, 23, 59, 0).getTime(), base), "14.06");
     assert.equal(formatNoticeTime(0, base), "--:--");
+  });
+
+  it("updates existing notice in place by key without spawning per-percent duplicates", () => {
+    let list = [];
+    const r0 = recordNotice(list, "загрузка archive.zip…", { now: 1000, key: "upload:1" });
+    list = r0.list;
+    const firstId = r0.entry.id;
+
+    for (let pct = 1; pct <= 99; pct++) {
+      const r = recordNotice(list, `загрузка archive.zip: ${pct}%`, {
+        now: 1000 + pct * 10,
+        key: "upload:1",
+        silent: true,
+      });
+      list = r.list;
+      assert.equal(r.entry.id, firstId);
+    }
+    assert.equal(list.length, 1);
+    assert.equal(list[0].text, "загрузка archive.zip: 99%");
+    assert.equal(countUnreadNotices(list), 1);
+
+    // Separate notice arrives while transfer is still in progress
+    list = recordNotice(list, "ответ готов", { now: 2500 }).list;
+    assert.equal(list.length, 2);
+
+    // User reads notices; subsequent silent progress ticks do not re-mark unread or jump order
+    list = markAllNoticesRead(list).list;
+    assert.equal(countUnreadNotices(list), 0);
+    const tick = recordNotice(list, "загрузка archive.zip: 100%", {
+      now: 2600,
+      key: "upload:1",
+      silent: true,
+    });
+    list = tick.list;
+    assert.equal(list.length, 2);
+    assert.equal(list[0].text, "ответ готов");
+    assert.equal(list[1].id, firstId);
+    assert.equal(list[1].text, "загрузка archive.zip: 100%");
+    assert.equal(countUnreadNotices(list), 0);
+
+    // Final non-silent completion updates the same entry, lifts it to the top, and marks unread
+    const done = recordNotice(list, "загружено: archive.zip", { now: 2700, key: "upload:1" });
+    list = done.list;
+    assert.equal(list.length, 2);
+    assert.equal(list[0].id, firstId);
+    assert.equal(list[0].text, "загружено: archive.zip");
+    assert.equal(countUnreadNotices(list), 1);
+
+    // Key survives persistence round-trip
+    const storage = makeMemoryStorage();
+    saveNoticeHistory(list, storage);
+    const loaded = loadNoticeHistory(storage);
+    assert.equal(loaded[0].key, "upload:1");
   });
 });
 

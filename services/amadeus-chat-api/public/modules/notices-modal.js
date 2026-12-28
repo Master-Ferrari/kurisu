@@ -9,6 +9,12 @@ function normalizeNoticeText(raw) {
   return String(raw ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
 }
 
+function normalizeNoticeKey(raw) {
+  if (raw === undefined || raw === null) return '';
+  const cleaned = String(raw).replace(/[\x00-\x1f\x7f]/g, '').trim();
+  return cleaned ? cleaned.slice(0, 160) : '';
+}
+
 function decodeURIComponentSafe(value) {
   try {
     return decodeURIComponent(value);
@@ -187,10 +193,14 @@ export function parseShowNoticeArgs(msg, msOrOpts = DEFAULT_NOTICE_MS, maybeOpts
         : null
     : null;
   const link = normalizeNoticeLink(linkSource, opts?.label || '');
+  const key = normalizeNoticeKey(opts?.key ?? opts?.replaceKey);
+  const silent = Boolean(opts?.silent);
   return {
     text: String(rawText ?? ''),
     ms,
     link,
+    ...(key ? { key } : {}),
+    ...(silent ? { silent: true } : {}),
   };
 }
 
@@ -216,11 +226,13 @@ export function loadNoticeHistory(storage = globalThis?.localStorage) {
       }
       usedIds.add(id);
       const link = normalizeNoticeLink(item.link);
+      const key = normalizeNoticeKey(item.key);
       out.push({
         id,
         text,
         ts: Number.isFinite(ts) && ts > 0 ? ts : 0,
         unread: Boolean(item.unread),
+        ...(key ? { key } : {}),
         ...(link ? { link } : {}),
       });
       if (out.length >= MAX_NOTICES) break;
@@ -242,10 +254,44 @@ export function saveNoticeHistory(list, storage = globalThis?.localStorage) {
   }
 }
 
-export function recordNotice(list, msg, { now = Date.now(), max = MAX_NOTICES, markRead = false, link = null } = {}) {
+export function recordNotice(
+  list,
+  msg,
+  { now = Date.now(), max = MAX_NOTICES, markRead = false, link = undefined, key = '', silent = false } = {}
+) {
   const prev = Array.isArray(list) ? list : [];
   const text = normalizeNoticeText(msg);
   if (!text) return { list: prev, entry: null };
+  const ts = Number.isFinite(Number(now)) && Number(now) > 0 ? Number(now) : Date.now();
+  const limit = Math.max(1, Number(max) || MAX_NOTICES);
+  const normKey = normalizeNoticeKey(key);
+
+  if (normKey) {
+    const existingIdx = prev.findIndex((item) => item && item.key === normKey);
+    if (existingIdx >= 0) {
+      const existing = prev[existingIdx];
+      const normLink = link === undefined ? normalizeNoticeLink(existing.link) : normalizeNoticeLink(link);
+      const unread = markRead ? false : existing.unread ? true : !silent;
+      const entry = {
+        id: existing.id,
+        text,
+        ts,
+        unread,
+        key: normKey,
+        ...(normLink ? { link: normLink } : {}),
+      };
+      if (silent || existingIdx === 0) {
+        const next = prev.slice(0, limit);
+        if (existingIdx < next.length) {
+          next[existingIdx] = entry;
+          return { list: next, entry };
+        }
+      }
+      const next = [entry, ...prev.slice(0, existingIdx), ...prev.slice(existingIdx + 1)].slice(0, limit);
+      return { list: next, entry };
+    }
+  }
+
   let maxId = 0;
   for (const item of prev) {
     const id = Number(item?.id || 0);
@@ -255,11 +301,11 @@ export function recordNotice(list, msg, { now = Date.now(), max = MAX_NOTICES, m
   const entry = {
     id: maxId + 1,
     text,
-    ts: Number.isFinite(Number(now)) && Number(now) > 0 ? Number(now) : Date.now(),
+    ts,
     unread: !markRead,
+    ...(normKey ? { key: normKey } : {}),
     ...(normLink ? { link: normLink } : {}),
   };
-  const limit = Math.max(1, Number(max) || MAX_NOTICES);
   return { list: [entry, ...prev].slice(0, limit), entry };
 }
 

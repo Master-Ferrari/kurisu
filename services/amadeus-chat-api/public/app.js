@@ -1,6 +1,6 @@
 import { createWebPane } from './modules/web-artifacts.js';
 import { createOwnerFiles, ownerRoots } from './modules/owner-files.js';
-import { downloadFileSmart, formatDownloadProgressNotice } from './modules/native-download.js';
+import { createDownloadNoticeHandler, downloadFileSmart } from './modules/native-download.js?v=1.1.0';
 import { createSnapshotsPane } from './modules/snapshots-pane.js';
 import { actionButton } from './modules/ui-actions.js';
 import { applyPluginComposer, composerHeaderBox, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
@@ -149,7 +149,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.111';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.112';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -171,7 +171,7 @@ import {
   recordNotice,
   removeNoticeById,
   saveNoticeHistory,
-} from './modules/notices-modal.js?v=1.4.2';
+} from './modules/notices-modal.js?v=1.4.3';
 import { createClientLogs } from './modules/client-logs.js';
 import { createPluginRuntime } from './modules/plugin-runtime.js?v=notices1';
 import {
@@ -1012,11 +1012,10 @@ function notifyPcApproval(prompt) {
 
 const ownerFiles = createOwnerFiles(api, getNative);
 
+const downloadNotices = createDownloadNoticeHandler(showNotice);
+
 function handleNativeDownloadEvent(ev) {
-  const msg = formatDownloadProgressNotice(ev);
-  if (!msg) return;
-  const ttl = ev?.stage === 'downloading' ? 6000 : ev?.stage === 'error' ? 5000 : 4000;
-  showNotice(msg, ttl);
+  downloadNotices.handleEvent(ev);
 }
 
 window.__amadeusDownloadEvent = handleNativeDownloadEvent;
@@ -1027,6 +1026,7 @@ async function downloadMediaFile(file) {
     android: window.AmadeusAndroid || null,
     ownerFiles,
     showNotice,
+    consumeDownloadNoticeKey: downloadNotices.consumeTerminalKey,
   });
 }
 
@@ -1403,12 +1403,12 @@ function updateResizeHandlesVisibility() {
 }
 
 function showNotice(msg, msOrOpts = 3600, maybeOpts = null) {
-  const { text, ms, link } = parseShowNoticeArgs(msg, msOrOpts, maybeOpts);
+  const { text, ms, link, key, silent } = parseShowNoticeArgs(msg, msOrOpts, maybeOpts);
   state.notice = text;
   clearTimeout(state.noticeTimer);
   if (text) {
     const modalOpen = state.modal?.kind === 'notices';
-    const { list, entry } = recordNotice(state.notices, text, { markRead: modalOpen, link });
+    const { list, entry } = recordNotice(state.notices, text, { markRead: modalOpen, link, key, silent });
     if (entry) {
       state.notices = list;
       saveNoticeHistory(state.notices);
@@ -9228,26 +9228,48 @@ async function handleIncomingFiles(files, target = 'chat') {
     const storage = state.storage;
     const dir = storage.currentRel || '.';
     const wsId = String(storage.currentRoot || '').startsWith('ws:') ? String(storage.currentRoot).slice(3) : '';
+    const totalFiles = files.length;
+    const uploadKey = `upload:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
     let okCount = 0;
-    for (const f of files) {
-      showNotice(`загрузка ${f.name || 'файла'}…`, 10000);
+    let failCount = 0;
+    for (let idx = 0; idx < totalFiles; idx++) {
+      const f = files[idx];
+      const fileLabel = f.name || 'файла';
+      const prefix = totalFiles > 1 ? `загрузка (${idx + 1}/${totalFiles}) ${fileLabel}` : `загрузка ${fileLabel}`;
+      let lastPct = -1;
+      showNotice(`${prefix}…`, 10000, { key: uploadKey, silent: idx > 0 });
       try {
         await uploadFileChunked(f, {
           targetDir: dir,
           wsId,
           recordArtifact: true,
           onProgress: (pct) => {
-            showNotice(`загрузка ${f.name || 'файла'}: ${pct}%`, 10000);
+            const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+            if (p === lastPct) return;
+            lastPct = p;
+            showNotice(`${prefix}: ${p}%`, 10000, { key: uploadKey, silent: true });
           },
         });
         okCount++;
       } catch (err) {
-        showNotice(`ошибка загрузки ${f.name}: ${err.message}`, 6000);
+        failCount++;
+        showNotice(
+          `ошибка загрузки ${fileLabel}: ${err.message}`,
+          6000,
+          totalFiles === 1 ? { key: uploadKey } : null
+        );
       }
     }
     if (okCount > 0) {
-      showNotice(`загружено файлов: ${okCount}`);
+      const doneMsg = totalFiles === 1
+        ? `загружено: ${files[0].name || 'файл'}`
+        : failCount > 0
+          ? `загружено файлов: ${okCount} из ${totalFiles}`
+          : `загружено файлов: ${okCount}`;
+      showNotice(doneMsg, 4000, { key: uploadKey });
       await loadStorageDir(dir, '', null, storage);
+    } else if (totalFiles > 1 && failCount > 0) {
+      showNotice(`ошибка загрузки файлов: ${failCount}`, 6000, { key: uploadKey });
     }
     return;
   }

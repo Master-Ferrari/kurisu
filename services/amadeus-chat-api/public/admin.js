@@ -16,7 +16,7 @@ import {
   nodeChartEngines,
   poolDisplayLabel,
 } from '/app/modules/limit-chart.js?v=1.0.2';
-import { formatDownloadProgressNotice, saveBlobNative } from '/app/modules/native-download.js';
+import { formatDownloadProgressNotice, saveBlobNative } from '/app/modules/native-download.js?v=1.1.0';
 import { ROUTING_TAB_ID, createRoutingState, buildRoutingTabItems } from '/app/modules/admin-routing.js';
 
 function loadAdminPref(key, fallback) {

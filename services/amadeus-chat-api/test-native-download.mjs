@@ -2,10 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   bytesToBase64,
+  createDownloadNoticeHandler,
   downloadFileSmart,
   formatDownloadProgressNotice,
+  getDownloadNoticeKey,
   saveBlobNative,
 } from "./public/modules/native-download.js";
+import { parseShowNoticeArgs, recordNotice } from "./public/modules/notices-modal.js";
 
 test("formatDownloadProgressNotice formats downloading, done, cancelled and error states", () => {
   assert.equal(
@@ -196,4 +199,77 @@ test("downloadFileSmart falls back to anchor download in plain web browser", asy
   assert.equal(res.saved, true);
   assert.deepEqual(anchors, [{ url: "/app/api/media/xyz?download=1", name: "doc.txt" }]);
   assert.deepEqual(notices, ["скачивание: doc.txt"]);
+});
+
+test("createDownloadNoticeHandler collapses progress ticks and terminal SaveDownloadURL into one notice", async () => {
+  assert.equal(getDownloadNoticeKey({ id: "abc", name: "a.bin" }), "download:abc");
+  assert.equal(getDownloadNoticeKey({ name: "a.bin" }), "download:name:a.bin");
+
+  let list = [];
+  const showNotice = (msg, msOrOpts, maybeOpts) => {
+    const { text, link, key, silent } = parseShowNoticeArgs(msg, msOrOpts, maybeOpts);
+    list = recordNotice(list, text, { link, key, silent }).list;
+  };
+  const handler = createDownloadNoticeHandler(showNotice);
+
+  // Simulate Desktop SaveDownloadURL emitting 0..100% progress + done, then resolving
+  const native = {
+    async saveDownloadUrl() {
+      for (let pct = 0; pct <= 100; pct += 10) {
+        handler.handleEvent({
+          id: "dl-1",
+          name: "big.zip",
+          stage: "downloading",
+          downloaded: pct * 1024,
+          total: 100 * 1024,
+          percent: pct,
+        });
+      }
+      handler.handleEvent({
+        id: "dl-1",
+        name: "big.zip",
+        stage: "done",
+        downloaded: 100 * 1024,
+        total: 100 * 1024,
+        percent: 100,
+      });
+      return { saved: true, name: "big.zip", path: "C:\\Downloads\\big.zip" };
+    },
+  };
+
+  await downloadFileSmart(
+    { name: "big.zip", downloadUrl: "/app/api/media/big?download=1" },
+    {
+      native,
+      showNotice,
+      consumeDownloadNoticeKey: handler.consumeTerminalKey,
+    },
+  );
+
+  assert.equal(list.length, 1);
+  assert.equal(list[0].text, "сохранено: big.zip");
+
+  // Parallel second download gets its own single notice
+  handler.handleEvent({ id: "dl-2", name: "other.bin", stage: "downloading", downloaded: 10, total: 100, percent: 10 });
+  handler.handleEvent({ id: "dl-2", name: "other.bin", stage: "downloading", downloaded: 50, total: 100, percent: 50 });
+  handler.handleEvent({ id: "dl-2", name: "other.bin", stage: "done", location: "Downloads/Amadeus" });
+  assert.equal(list.length, 2);
+  assert.equal(list[0].text, "сохранено в Downloads/Amadeus: other.bin");
+  assert.equal(list[1].text, "сохранено: big.zip");
+});
+
+test("saveBlobNative reuses one notice key across start and completion", async () => {
+  let list = [];
+  const showNotice = (msg, msOrOpts, maybeOpts) => {
+    const { text, link, key, silent } = parseShowNoticeArgs(msg, msOrOpts, maybeOpts);
+    list = recordNotice(list, text, { link, key, silent }).list;
+  };
+  const native = {
+    async beginSaveBlob(name) { return { id: "blob-7", name }; },
+    async writeSaveBlobChunk() {},
+    async finishSaveBlob() { return { saved: true, name: "out.txt", path: "C:\\out.txt" }; },
+  };
+  await saveBlobNative(new Blob(["hello"]), "out.txt", { native, showNotice });
+  assert.equal(list.length, 1);
+  assert.equal(list[0].text, "сохранено: out.txt");
 });

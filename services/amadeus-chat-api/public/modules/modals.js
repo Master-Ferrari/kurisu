@@ -40,7 +40,7 @@ import { buildLimitsModal } from './limits.js?v=1.0.11';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.12';
 import { buildDiffsModal, buildExecsModal } from './diffs-modal.js?v=3.0.7';
 import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
-import { buildNoticesModal } from './notices-modal.js?v=1.4.2';
+import { buildNoticesModal } from './notices-modal.js?v=1.4.3';
 import {
   buildProjectsOrConvModal,
   routeHint,
@@ -1530,7 +1530,6 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         name: filename,
         downloadUrl: `/app/api/desktop-installer?platform=${encodeURIComponent(plat)}`,
       });
-      showNotice(`загрузка ${filename} начата…`);
     };
     const runSelfUpdate = async () => {
       if (!canSelfUpdate || state.selfUpdate?.busy) return;
