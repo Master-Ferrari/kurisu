@@ -35,8 +35,6 @@ export function createRoutingState() {
     snapshot: [],
     dirty: false,
     selectedRuleId: '',
-    fixedNodeId: '',
-    fixedEngine: '',
     testMode: false,
     overrides: {},
   };
@@ -120,18 +118,18 @@ export function buildRoutingTabItems({
   const multiNode = nodes.length > 1;
   const overrides = rt.testMode ? rt.overrides : null;
   const evaluation = evaluateRouting(rt.config, rt.snapshot, {
-    fixedNodeId: rt.fixedNodeId,
-    fixedEngine: rt.fixedEngine,
     overrides,
     // Deterministic midpoint in live preview for weighted split rules
     random: () => 0.35,
   });
 
   const traceById = new Map(evaluation.trace.map((t) => [t.ruleId, t]));
-  const narrow = cols < 66;
-  const div1 = narrow ? 3 : 2;
-  const div2 = div1 + 2;
-  const dividers = [div1, div2];
+  const narrow = cols < 64;
+  const boxH = Math.max(6, boxBottomY - boxTopY + 1);
+  const div1 = 2;
+  const showTestBar = Boolean(rt.testMode) && boxH >= 8;
+  const divBottom = showTestBar ? boxH - 3 : -1;
+  const dividers = showTestBar ? [div1, divBottom] : [div1];
 
   items.push({
     id: 'box-main',
@@ -139,12 +137,12 @@ export function buildRoutingTabItems({
     x: 0,
     y: boxTopY,
     width: cols,
-    height: Math.max(6, boxBottomY - boxTopY + 1),
+    height: boxH,
     color: PALETTE.muted,
     dividers,
   });
 
-  // --- Row 1: Toolbar (result + client auto filters on left, actions on right) ---
+  // --- Row 1: Single clean toolbar (live limits on left, actions on right) ---
   const addStep = () => {
     const rules = rt.config.rules;
     const id = makeRuleId(rules);
@@ -174,17 +172,18 @@ export function buildRoutingTabItems({
     draw();
   };
 
+  const modeBtnText = rt.testMode ? '[живые данные]' : '[тест]';
   const rightBtns = [
     action('rt-add', 0, 0, narrow ? '[+]' : '[+ шаг]', addStep, {
       disabled: rt.saving || rt.config.rules.length >= 32,
       label: 'добавить шаг роутинга',
     }),
-    action('rt-test', 0, 0, rt.testMode ? '[● тест]' : '[тест]', () => {
+    action('rt-test', 0, 0, modeBtnText, () => {
       rt.testMode = !rt.testMode;
       draw();
     }, {
       color: rt.testMode ? PALETTE.positive : PALETTE.muted,
-      label: 'режим проверки с ручными лимитами',
+      label: rt.testMode ? 'вернуться к живым данным' : 'проверить на тестовых лимитах',
     }),
     ...(rt.dirty
       ? [action('rt-reset', 0, 0, '[отмена]', resetDraft, { disabled: rt.saving, label: 'отменить изменения' })]
@@ -195,202 +194,60 @@ export function buildRoutingTabItems({
       label: 'сохранить схему роутинга',
     }),
   ];
-  const actionsLeftX = rightActions(items, cols - 2, boxTopY + (narrow ? 2 : 1), rightBtns);
+  const actionsLeftX = rightActions(items, cols - 2, boxTopY + 1, rightBtns);
 
-  const selectedLabel = evaluation.selected
-    ? formatCandidateTag(evaluation.selected, nodes, multiNode) + (evaluation.fallback ? ' · фолбэк' : '')
-    : 'нет доступных';
-  const resultColor = evaluation.selected
-    ? (evaluation.fallback ? PALETTE.amber : PALETTE.positive)
-    : (PALETTE.negative || PALETTE.amber);
-
-  // Client filter menus (simulate node=auto/specific + engine=auto/specific)
-  const nodeFilterLbl = rt.fixedNodeId
-    ? (nodes.find((n) => n.id === rt.fixedNodeId)?.name || rt.fixedNodeId)
-    : 'авто';
-  const engFilterLbl = rt.fixedEngine ? engineShortName(rt.fixedEngine, true) : 'авто';
-  const nodeMenuText = `[нода:${fitText(nodeFilterLbl, 10, true)}]`;
-  const engMenuText = `[движок:${engFilterLbl}]`;
-  const resText = `итог: ${selectedLabel}`;
-  const row1Max = Math.max(12, (narrow ? cols - 2 : actionsLeftX - 2) - 2);
-  let rx = 2;
-  const resW = Math.min(textWidth(resText), row1Max);
-  items.push({
-    id: 'rt-result',
-    type: 'rich',
-    x: rx,
-    y: boxTopY + 1,
-    width: resW,
-    runs: [
-      { text: 'итог: ', color: PALETTE.muted },
-      { text: fitText(selectedLabel, Math.max(4, resW - 6), true), color: resultColor },
-    ],
-  });
-  rx += resW + 2;
-
-  if (!narrow && rx + textWidth(nodeMenuText) + 1 + textWidth(engMenuText) <= actionsLeftX - 2) {
-    items.push(
-      {
-        id: 'rt-filter-node',
-        type: 'menu',
-        compact: true,
-        x: rx,
-        y: boxTopY + 1,
-        width: textWidth(nodeMenuText),
-        text: nodeMenuText,
-        color: rt.fixedNodeId ? PALETTE.positive : PALETTE.muted,
-        label: 'симуляция выбора ноды',
-        options: [
-          {
-            text: (!rt.fixedNodeId ? '● ' : '  ') + 'авто',
-            onActivate: () => { rt.fixedNodeId = ''; draw(); },
-          },
-          ...nodes.map((n) => ({
-            text: (rt.fixedNodeId === n.id ? '● ' : '  ') + (n.name || n.id) + (n.online ? '' : ' · офлайн'),
-            onActivate: () => { rt.fixedNodeId = n.id; draw(); },
-          })),
-        ],
-      },
-      {
-        id: 'rt-filter-eng',
-        type: 'menu',
-        compact: true,
-        x: rx + textWidth(nodeMenuText) + 1,
-        y: boxTopY + 1,
-        width: textWidth(engMenuText),
-        text: engMenuText,
-        color: rt.fixedEngine ? PALETTE.positive : PALETTE.muted,
-        label: 'симуляция выбора движка',
-        options: [
-          {
-            text: (!rt.fixedEngine ? '● ' : '  ') + 'авто',
-            onActivate: () => { rt.fixedEngine = ''; draw(); },
-          },
-          ...ROUTING_ENGINES.map((e) => ({
-            text: (rt.fixedEngine === e ? '● ' : '  ') + e,
-            onActivate: () => { rt.fixedEngine = e; draw(); },
-          })),
-        ],
-      },
-    );
-  }
-
-  // --- Row 2: Live limits strip OR interactive test % override strip ---
-  const stripY = boxTopY + div1 + 1;
-  if (rt.testMode) {
-    const clearBtn = action('rt-test-clear', 0, 0, '[живые]', () => {
-      rt.overrides = {};
-      draw();
-    }, {
-      disabled: !Object.keys(rt.overrides || {}).length,
-      label: 'сбросить тестовые лимиты на живые',
-    });
-    const stripRight = rightActions(items, cols - 2, stripY, [clearBtn]);
-    let tx = 2;
-    items.push(caption('rt-test-lbl', tx, stripY, 6, 'тест:', PALETTE.amber));
-    tx += 6;
-    const snaps = evaluation.effectiveSnapshot;
-    if (!snaps.length) {
-      items.push(caption('rt-test-empty', tx, stripY, Math.max(8, stripRight - tx - 1), 'нет нод для проверки', PALETTE.dim));
-    } else {
-      for (const c of snaps) {
-        const key = `${c.nodeId}:${c.engine}`;
-        const hasOv = Object.prototype.hasOwnProperty.call(rt.overrides || {}, key);
-        const pctLabel = !c.online
-          ? 'офлайн'
-          : c.remainingPercent === null || c.remainingPercent === undefined
-            ? '—'
-            : `${Math.round(c.remainingPercent)}%`;
-        const chipBase = multiNode
-          ? `${c.nodeName || c.nodeId}:${engineShortName(c.engine, true)} ${pctLabel}`
-          : `${engineShortName(c.engine, true)} ${pctLabel}`;
-        const chipText = `[${chipBase}]`;
-        const chipW = textWidth(chipText);
-        if (tx + chipW > stripRight - 1) break;
-        items.push({
-          id: `rt-ov-${c.nodeId}-${c.engine}`,
-          type: 'menu',
-          compact: true,
-          x: tx,
-          y: stripY,
-          width: chipW,
-          text: chipText,
-          color: hasOv ? PALETTE.positive : PALETTE.muted,
-          label: `тестовый лимит ${c.nodeId} ${c.engine}`,
-          options: [
-            {
-              text: (!hasOv ? '● ' : '  ') + 'живое значение',
-              onActivate: () => {
-                delete rt.overrides[key];
-                draw();
-              },
-            },
-            ...TEST_PCT_STEPS.map((val) => ({
-              text: (hasOv && c.online && c.remainingPercent === val ? '● ' : '  ') + `${val}%`,
-              onActivate: () => {
-                rt.overrides = { ...(rt.overrides || {}), [key]: { online: true, remainingPercent: val } };
-                draw();
-              },
-            })),
-            {
-              text: (hasOv && !c.online ? '● ' : '  ') + 'офлайн',
-              onActivate: () => {
-                rt.overrides = { ...(rt.overrides || {}), [key]: { online: false, remainingPercent: 0 } };
-                draw();
-              },
-            },
-          ],
-        });
-        tx += chipW + 1;
-      }
-    }
+  const leftAvailW = Math.max(4, actionsLeftX - 4);
+  if (rt.error) {
+    items.push(caption('rt-err', 2, boxTopY + 1, leftAvailW, fitText(rt.error, leftAvailW, true), PALETTE.amber));
+  } else if (rt.loading && !rt.loaded) {
+    items.push(caption('rt-load', 2, boxTopY + 1, leftAvailW, fitText('загрузка…', leftAvailW, true), PALETTE.muted));
+  } else if (rt.testMode) {
+    items.push(caption('rt-mode-hint', 2, boxTopY + 1, leftAvailW, fitText('режим теста', leftAvailW, true), PALETTE.amber));
+  } else if (!evaluation.effectiveSnapshot.length) {
+    items.push(caption('rt-nosnap', 2, boxTopY + 1, leftAvailW, fitText('нет нод с движками', leftAvailW, true), PALETTE.muted));
   } else {
-    const refBtn = action('rt-refresh', 0, 0, '[↻]', onRefresh, {
-      disabled: rt.loading,
-      label: 'обновить живые лимиты',
-    });
-    const stripRight = rightActions(items, cols - 2, stripY, [refBtn]);
-    const availW = Math.max(8, stripRight - 3);
-    if (rt.error) {
-      items.push(caption('rt-err', 2, stripY, availW, fitText(rt.error, availW, true), PALETTE.amber));
-    } else if (rt.loading && !rt.loaded) {
-      items.push(caption('rt-load', 2, stripY, availW, 'загрузка схемы и лимитов…', PALETTE.muted));
-    } else if (!evaluation.effectiveSnapshot.length) {
-      items.push(caption('rt-nosnap', 2, stripY, availW, 'нет подключённых нод с движками', PALETTE.muted));
-    } else {
-      const byNode = new Map();
-      for (const c of evaluation.effectiveSnapshot) {
-        if (!byNode.has(c.nodeId)) {
-          byNode.set(c.nodeId, { name: c.nodeName || c.nodeId, online: c.online, items: [] });
-        }
-        byNode.get(c.nodeId).items.push(c);
+    const showRef = leftAvailW >= 20;
+    const stripMaxW = showRef ? leftAvailW - 4 : leftAvailW;
+    const byNode = new Map();
+    for (const c of evaluation.effectiveSnapshot) {
+      if (!byNode.has(c.nodeId)) {
+        byNode.set(c.nodeId, { name: c.nodeName || c.nodeId, online: c.online, items: [] });
       }
-      const runs = [];
-      let firstNode = true;
-      for (const [, info] of byNode) {
-        if (!firstNode) runs.push({ text: '  │  ', color: PALETTE.line });
-        firstNode = false;
-        runs.push({ text: `${info.name}: `, color: info.online ? PALETTE.muted : PALETTE.dim });
-        if (!info.online) {
-          runs.push({ text: 'не в сети', color: PALETTE.dim });
-          continue;
-        }
-        info.items.forEach((c, idx) => {
-          if (idx > 0) runs.push({ text: ' · ', color: PALETTE.dim });
-          const pctStr = c.remainingPercent === null || c.remainingPercent === undefined
-            ? '—'
-            : `${Math.round(c.remainingPercent)}%`;
-          runs.push({ text: `${engineShortName(c.engine, narrow)} `, color: PALETTE.foreground });
-          runs.push({ text: pctStr, color: pctColor(c.remainingPercent, PALETTE) });
-        });
+      byNode.get(c.nodeId).items.push(c);
+    }
+    const runs = [];
+    let firstNode = true;
+    for (const [, info] of byNode) {
+      if (!firstNode) runs.push({ text: '  │  ', color: PALETTE.line });
+      firstNode = false;
+      runs.push({ text: `${info.name}: `, color: info.online ? PALETTE.muted : PALETTE.dim });
+      if (!info.online) {
+        runs.push({ text: 'не в сети', color: PALETTE.dim });
+        continue;
       }
-      items.push({ id: 'rt-live-strip', type: 'rich', x: 2, y: stripY, width: availW, runs });
+      info.items.forEach((c, idx) => {
+        if (idx > 0) runs.push({ text: ' · ', color: PALETTE.dim });
+        const pctStr = c.remainingPercent === null || c.remainingPercent === undefined
+          ? '—'
+          : `${Math.round(c.remainingPercent)}%`;
+        runs.push({ text: `${engineShortName(c.engine, narrow || stripMaxW < 36)} `, color: PALETTE.foreground });
+        runs.push({ text: pctStr, color: pctColor(c.remainingPercent, PALETTE) });
+      });
+    }
+    items.push({ id: 'rt-live-strip', type: 'rich', x: 2, y: boxTopY + 1, width: stripMaxW, runs });
+    if (showRef) {
+      const usedW = Math.min(stripMaxW, runs.reduce((acc, r) => acc + textWidth(r.text), 0));
+      items.push(action('rt-refresh', 2 + usedW + 1, boxTopY + 1, '[↻]', onRefresh, {
+        disabled: rt.loading,
+        label: 'обновить живые лимиты',
+      }));
     }
   }
 
   // --- Main scrollable 1Б scheme ---
-  const scrollY = boxTopY + div2 + 1;
-  const scrollH = Math.max(3, boxBottomY - scrollY);
+  const scrollY = boxTopY + div1 + 1;
+  const scrollEndY = showTestBar ? boxTopY + divBottom : boxBottomY;
+  const scrollH = Math.max(3, scrollEndY - scrollY);
   const scrollW = Math.max(20, cols - 2);
   const cardW = Math.max(30, Math.min(scrollW - 2, 74));
   const cardX = Math.max(1, Math.floor((scrollW - 1 - cardW) / 2));
@@ -417,7 +274,7 @@ export function buildRoutingTabItems({
       const isSkipped = tr?.status === 'skipped';
       const isDisabled = !rule.enabled || tr?.status === 'disabled';
 
-      // Border and text color encode live routing state right inside the scheme (no separate inspector!)
+      // Border and text color encode live routing state right inside the scheme
       const borderColor = isSelected
         ? PALETTE.foreground
         : isMatched
@@ -801,7 +658,7 @@ export function buildRoutingTabItems({
         });
       }
 
-      // Bottom border (with flush controls on selected card!)
+      // Bottom border (with flush controls on selected card)
       const botY = cy + cardH - 1;
       canvasItems.push({
         id: `rt-c-${rule.id}-bot`,
@@ -879,7 +736,7 @@ export function buildRoutingTabItems({
 
       cy += cardH;
 
-      // Flush single-row transition: "иначе" on left, seamless stem-arrow ▼ at split column!
+      // Flush single-row transition: "иначе" on left, seamless stem-arrow ▼ at split column
       if (!isLast) {
         const passedHere = tr && (tr.status === 'miss' || tr.status === 'no_target' || tr.status === 'disabled');
         const arrowColor = passedHere
@@ -930,4 +787,74 @@ export function buildRoutingTabItems({
     label: 'схема роутинга',
     items: canvasItems,
   });
+
+  // --- Bottom test controls strip (ONLY visible while testMode is active) ---
+  if (showTestBar) {
+    const testY = boxBottomY - 1;
+    const hasOverrides = Object.keys(rt.overrides || {}).length > 0;
+    const clearBtns = hasOverrides
+      ? [action('rt-test-clear', 0, 0, '[сброс]', () => {
+          rt.overrides = {};
+          draw();
+        }, { label: 'сбросить тестовые значения' })]
+      : [];
+    const stripRight = clearBtns.length ? rightActions(items, cols - 2, testY, clearBtns) : cols - 1;
+    let tx = 2;
+    const snaps = evaluation.effectiveSnapshot;
+    if (!snaps.length) {
+      items.push(caption('rt-test-empty', tx, testY, Math.max(8, stripRight - tx - 1), 'нет нод для проверки', PALETTE.dim));
+    } else {
+      for (const c of snaps) {
+        const key = `${c.nodeId}:${c.engine}`;
+        const hasOv = Object.prototype.hasOwnProperty.call(rt.overrides || {}, key);
+        const pctLabel = !c.online
+          ? 'офлайн'
+          : c.remainingPercent === null || c.remainingPercent === undefined
+            ? '—'
+            : `${Math.round(c.remainingPercent)}%`;
+        const chipBase = multiNode
+          ? `${c.nodeName || c.nodeId}:${engineShortName(c.engine, true)} ${pctLabel}`
+          : `${engineShortName(c.engine, true)} ${pctLabel}`;
+        const chipText = `[${chipBase}]`;
+        const chipW = textWidth(chipText);
+        if (tx + chipW > stripRight - 1) break;
+        items.push({
+          id: `rt-ov-${c.nodeId}-${c.engine}`,
+          type: 'menu',
+          compact: true,
+          openUp: true,
+          x: tx,
+          y: testY,
+          width: chipW,
+          text: chipText,
+          color: hasOv ? PALETTE.positive : PALETTE.muted,
+          label: `тестовый лимит ${c.nodeId} ${c.engine}`,
+          options: [
+            {
+              text: (!hasOv ? '● ' : '  ') + 'живое значение',
+              onActivate: () => {
+                delete rt.overrides[key];
+                draw();
+              },
+            },
+            ...TEST_PCT_STEPS.map((val) => ({
+              text: (hasOv && c.online && c.remainingPercent === val ? '● ' : '  ') + `${val}%`,
+              onActivate: () => {
+                rt.overrides = { ...(rt.overrides || {}), [key]: { online: true, remainingPercent: val } };
+                draw();
+              },
+            })),
+            {
+              text: (hasOv && !c.online ? '● ' : '  ') + 'офлайн',
+              onActivate: () => {
+                rt.overrides = { ...(rt.overrides || {}), [key]: { online: false, remainingPercent: 0 } };
+                draw();
+              },
+            },
+          ],
+        });
+        tx += chipW + 1;
+      }
+    }
+  }
 }

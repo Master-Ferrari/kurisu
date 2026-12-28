@@ -3350,8 +3350,9 @@ export class FrameMono {
       entry = null;
     }
     const children = item.items ?? [];
-    const viewportCols = isHoriz ? item.width : item.width - 1;
-    const viewportRows = isHoriz ? item.height - 1 : item.height;
+    const hideRail = item.railPosition === 'none';
+    const viewportCols = isHoriz || hideRail ? item.width : item.width - 1;
+    const viewportRows = isHoriz && !hideRail ? item.height - 1 : item.height;
     let columns = viewportCols;
     let rows = viewportRows;
     if (isHoriz) {
@@ -3787,6 +3788,7 @@ export class FrameMono {
 
   drawScrollbar(entry) {
     const { item } = entry;
+    if (item.railPosition === 'none') return;
     const { max, start, length } = this.scrollbarMetrics(entry);
     if (!max) return;
     const thumbColor = entry.railHover || entry.drag ? (this.palette.amber ?? this.palette.light ?? this.palette.positive) : this.palette.foreground;
@@ -3995,6 +3997,10 @@ export class FrameMono {
 
   updateScrollbar(entry, repaint = true) {
     const { rail, item } = entry;
+    if (item.railPosition === 'none') {
+      rail.hidden = true;
+      return;
+    }
     const m = this.scrollbarMetrics(entry);
     if (entry.horizontal) {
       const railTop = item.railPosition === 'top';
@@ -5072,8 +5078,9 @@ export class FrameMono {
     const sy = height / (this.rows * this.cellHeight);
     for (const { item, el, view, horizontal } of this.nodes.values()) {
       if (view && !item.isOverlay) {
-        const clipW = horizontal ? item.width : item.type === 'scroll' ? item.width - 1 : item.width;
-        const clipH = horizontal ? item.height - 1 : item.height;
+        const hideRail = item.railPosition === 'none';
+        const clipW = horizontal || hideRail ? item.width : item.type === 'scroll' ? item.width - 1 : item.width;
+        const clipH = horizontal && !hideRail ? item.height - 1 : item.height;
         const viewY = horizontal && item.railPosition === 'top' ? item.y + 1 : item.y;
         context.save();
         context.beginPath();
@@ -5104,7 +5111,7 @@ export class FrameMono {
         const lines = view.snapshot().split('\n');
         if (horizontal) {
           const left = Math.floor(el.scrollLeft / this.cellWidth);
-          const visH = item.height - 1;
+          const visH = item.railPosition === 'none' ? item.height : item.height - 1;
           const viewY = item.railPosition === 'top' ? item.y + 1 : item.y;
           for (let row = 0; row < visH; row++) {
             const lineGlyphs = glyphs((lines[row] ?? '').padEnd(view.columns, ' '));

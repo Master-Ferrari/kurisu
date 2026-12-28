@@ -364,6 +364,42 @@ test("admin-routing 1B UI and client modals render auto controls cleanly", async
   const arrows = scroll.items.filter((i) => i.text === "▼");
   assert.equal(arrows.length, 2, "3 rules should have 2 seamless ▼ transitions");
 
+  // Default live mode: no "итог", no node/engine auto filters, single [тест] button, no test controls visible
+  assert.equal(items.find((i) => i.id === "rt-result"), undefined);
+  assert.equal(items.find((i) => i.id === "rt-filter-node"), undefined);
+  assert.equal(items.find((i) => i.id === "rt-filter-eng"), undefined);
+  assert.equal(items.find((i) => i.id === "rt-test")?.text, "[тест]");
+  assert.equal(items.some((i) => String(i.id || "").startsWith("rt-ov-")), false);
+
+  // Toggle test mode -> single button switches to [живые данные] and test controls appear at bottom
+  items.find((i) => i.id === "rt-test").onActivate();
+  const itemsTest = [];
+  buildRoutingTabItems({
+    items: itemsTest,
+    state,
+    PALETTE,
+    boxTopY: 3,
+    boxBottomY: 36,
+    cols: 96,
+    draw: () => {},
+    onSave: () => {},
+    onRefresh: () => {},
+    action,
+    caption,
+    rightActions,
+  });
+  assert.equal(itemsTest.find((i) => i.id === "rt-test")?.text, "[живые данные]");
+  const ovItems = itemsTest.filter((i) => String(i.id || "").startsWith("rt-ov-"));
+  assert.equal(ovItems.length, 3);
+  const testScroll = itemsTest.find((i) => i.id === "scroll-routing");
+  for (const ov of ovItems) {
+    assert.equal(ov.y, 35, "test controls sit on the bottom row of box-main");
+    assert.ok(ov.y >= testScroll.y + testScroll.height, "test controls are below scroll-routing");
+  }
+  // Toggle back to live data -> test controls disappear again
+  itemsTest.find((i) => i.id === "rt-test").onActivate();
+  assert.equal(rt.testMode, false);
+
   // Click step 2 to expand in-place editing
   const step2Btn = scroll.items.find((i) => i.id === "rt-c-r_claude_low-cond");
   assert.ok(step2Btn);

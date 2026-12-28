@@ -517,22 +517,18 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
     assert.ok(buildMainItems().at(-1).items.some(i => i.id === "nr-reset"));
     state.modal = null;
   }
-  // Overflowing tabs produce a horizontal scroll strip on the main island top border with edge buttons
-  // Register-node button sits 1 cell right of the last tab and shrinks: [зарегистрировать ноду] -> [+ нода] -> [+]
+  // Overflowing tabs produce a horizontal scroll strip on the main island top border with edge buttons (without a scrollbar rail)
+  // Register buttons stay fixed as [+ноду] and [+среда]
   Object.assign(state, { cols: 108, rows: 32, me: { admin: true, owner: "a" }, authed: true, authChecking: false,
     users: [{ id: "a", allowed: true }], managed: [node], tab: null, modal: null });
   const regFullItems = buildMainItems();
   const lastTabR = regFullItems.find(i => i.id === "tab-r-nd1");
   const regFull = regFullItems.find(i => i.id === "btn-reg-node");
-  assert.equal(regFull.text, "[зарегистрировать ноду]");
+  const regWs = regFullItems.find(i => i.id === "btn-reg-ws");
+  assert.equal(regFull.text, "[+ноду]");
+  assert.equal(regWs.text, "[+среда]");
   assert.equal(regFull.x, lastTabR.x + 2);
-  state.cols = 48;
-  const regMid = buildMainItems().find(i => i.id === "btn-reg-node");
-  assert.equal(regMid.text, "[+ нода]");
-  state.managed = [node, { id: "nd2", owner: "a", online: true, engines: ["agy"] }];
-  state.cols = 42;
-  const regShort = buildMainItems().find(i => i.id === "btn-reg-node");
-  assert.equal(regShort.text, "[+]");
+  assert.ok(regFullItems.some(i => i.id === "tab-__routing__" && i.text === " роутинг авто "));
 
   const manyNodes = Array.from({ length: 14 }, (_, idx) => ({ id: "nd" + (idx + 1), owner: "a", online: true, engines: ["agy"] }));
   Object.assign(state, { cols: 108, rows: 32, me: { admin: true, owner: "a" }, authed: true, authChecking: false,
@@ -541,9 +537,10 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
   const overflowItems = buildMainItems();
   const tabScroll = overflowItems.find(i => i.id === "scroll-tabs");
   const mainBox = overflowItems.find(i => i.id === "box-main");
-  assert.ok(tabScroll && tabScroll.axis === "x");
-  assert.equal(tabScroll.items.find(i => i.id === "btn-reg-node")?.text, "[+]");
-  assert.equal(tabScroll.y + tabScroll.height - 1, mainBox.y);
+  assert.ok(tabScroll && tabScroll.axis === "x" && tabScroll.railPosition === "none" && tabScroll.height === 2);
+  assert.equal(tabScroll.items.find(i => i.id === "btn-reg-node")?.text, "[+ноду]");
+  assert.equal(tabScroll.items.find(i => i.id === "btn-reg-ws")?.text, "[+среда]");
+  assert.equal(tabScroll.y + tabScroll.height, mainBox.y);
   assert.ok(overflowItems.some(i => i.id === "tabs-left") && overflowItems.some(i => i.id === "tabs-right"));
   // Summary and settings islands sit below the users island; users island stays vertically pinned across tabs
   const sumBox = overflowItems.find(i => i.id === "box-summary");

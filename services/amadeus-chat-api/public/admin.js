@@ -5629,7 +5629,7 @@ function buildChromeTabs(items, tabTopY, boxTopY) {
     ...state.managed.map(n => ({ id: n.id, title: n.name || n.id })),
     ...getManagedWorkspaces().map(w => ({ id: w.id, title: w.name || w.id })),
   ];
-  if (state.me.admin) tabs.unshift({ id: null, title: 'CORE' }, { id: ROUTING_TAB_ID, title: 'роутинг' });
+  if (state.me.admin) tabs.unshift({ id: null, title: 'CORE' }, { id: ROUTING_TAB_ID, title: 'роутинг авто' });
 
   const tabSpecs = [];
   let cur = 0;
@@ -5643,20 +5643,8 @@ function buildChromeTabs(items, tabTopY, boxTopY) {
   const showReg = Boolean(state.me.admin);
   const regRelX = cur + (tabSpecs.length ? 1 : 0);
   const availNoScroll = Math.max(8, cols - 4);
-  const regPairs = [
-    ['[зарегистрировать ноду]', '[+ среда]'],
-    ['[+ нода]', '[+ среда]'],
-    ['[+ нода]', '[+ ср]'],
-    ['[+]', '[+с]'],
-  ];
-  const pickedRegPair = showReg
-    ? (regPairs.find(([nV, wV]) => regRelX + textWidth(nV) + 1 + textWidth(wV) <= availNoScroll) || (regRelX + textWidth('[+]') <= availNoScroll ? ['[+]', ''] : regPairs[regPairs.length - 1]))
-    : ['', ''];
-  const regVariants = [pickedRegPair[0]];
-  const wsRegText = pickedRegPair[1];
-  const regText = showReg
-    ? (regVariants.find(v => regRelX + textWidth(v) <= availNoScroll) || regVariants[regVariants.length - 1])
-    : '';
+  const regText = showReg ? '[+ноду]' : '';
+  const wsRegText = showReg ? '[+среда]' : '';
   const regW = showReg ? textWidth(regText) : 0;
   const wsRegW = showReg ? textWidth(wsRegText) : 0;
   const wsRegRelX = regRelX + regW + 1;
@@ -5755,10 +5743,11 @@ function buildChromeTabs(items, tabTopY, boxTopY) {
     id: 'scroll-tabs',
     type: 'scroll',
     axis: 'x',
+    railPosition: 'none',
     x: 5,
     y: tabTopY,
     width: Math.max(8, cols - 10),
-    height: 3,
+    height: 2,
     contentCols: totalStripW,
     label: 'вкладки нод',
     items: tabScrollItems,
