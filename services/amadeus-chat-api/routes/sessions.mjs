@@ -2,7 +2,7 @@ import path from "node:path";
 import { isLegacySessionKey, LEGACY_CAPABILITIES } from "../legacy-reader.mjs";
 import { isSelfChatKeyForOwner, selfChatKeyForOwner } from "../self-chat.mjs";
 import { findOnlinePc } from "../pc-workspace-proxy.mjs";
-import { createDialog, transferDialog, cancelTransferDialog, VALID_THINKING } from "../create-dialog.mjs";
+import { createDialog, resolveDialogRoute, transferDialog, cancelTransferDialog, VALID_THINKING } from "../create-dialog.mjs";
 import { filterAllowedWorkspace, normalizeSessionMcps, normalizeWorkspaceSpec, normalizeWsRelPath, resolveDefaultUserBase } from "../sandbox.mjs";
 import { createDraftAttachmentHelper } from "../draft-attachments.mjs";
 import { readJsonBody, sendJson } from "./helpers.mjs";
@@ -324,6 +324,15 @@ export async function handleSessionRoutes({
       collapsedProjects: projectsStore.getCollapsedProjects(owner),
       seq: eventBus.currentSeq(owner),
     });
+    return true;
+  }
+
+  if (req.method === "POST" && pathname === "/app/api/sessions/preview-route") {
+    const body = await readJsonBody(req);
+    const { nodeId, engine } = resolveDialogRoute({
+      nodes, owner, body, projectsStore, adminService, routing, nodeLimitHistory,
+    });
+    sendJson(res, 200, { nodeId, engine });
     return true;
   }
 

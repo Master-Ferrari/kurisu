@@ -51,10 +51,7 @@ async function resolveDialogModel(engine, model, caller, projectModel, engines, 
   return preferredModelId(engine, models);
 }
 
-export async function createDialog({
-  nodes, owner, body, caller = null, db, projectsStore, adminService, userLimits = null, agyEngine, codexEngine, claudeEngine = null,
-  telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys, routing = null, nodeLimitHistory = null,
-}) {
+export function resolveDialogRoute({ nodes, owner, body, caller = null, projectsStore, adminService, routing, nodeLimitHistory }) {
   const projectId = String((body.projectId === undefined ? caller?.projectId : body.projectId) || "").trim();
   const project = projectId ? projectsStore.getForOwner(projectId, owner) : null;
   if (caller && projectId && !project) throw new Error("Проект не найден");
@@ -88,6 +85,9 @@ export async function createDialog({
       nodes,
       nodeLimitHistory,
       fixedNodeId,
+      // Keep weighted choices stable while rechecking access and quotas at creation.
+      random: Number.isFinite(body.routeRoll) && body.routeRoll >= 0 && body.routeRoll < 1
+        ? () => body.routeRoll : Math.random,
       fixedEngine,
     });
     if (routeRes?.selected) {
@@ -153,6 +153,16 @@ export async function createDialog({
     throw Object.assign(new Error("нет доступа к движку codex"), { status: 403 });
   }
 
+  return { nodeId, engine, project, baseDefs };
+}
+
+export async function createDialog({
+  nodes, owner, body, caller = null, db, projectsStore, adminService, userLimits = null, agyEngine, codexEngine, claudeEngine = null,
+  telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys, routing = null, nodeLimitHistory = null,
+}) {
+  const { nodeId, engine, project, baseDefs } = resolveDialogRoute({
+    nodes, owner, body, caller, projectsStore, adminService, routing, nodeLimitHistory,
+  });
   if (nodes) {
     const adapter = nodes.resolve({ owner, nodeId, engine });
     if (engine === "agy") agyEngine = adapter;

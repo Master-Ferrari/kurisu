@@ -43,10 +43,12 @@ import { buildSubagentsModal } from './subagents-modal.js?v=1.0.2';
 import { buildNoticesModal } from './notices-modal.js?v=1.4.2';
 import {
   buildProjectsOrConvModal,
+  routeHint,
+  previewRoll,
   getUnreadProjectSessions,
   PERMISSION_MODES,
   permissionModeOf,
-} from './projects-modals.js?v=3.0.24';
+} from './projects-modals.js?v=3.0.25';
 export { getUnreadProjectSessions };
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.5';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.10';
@@ -1959,7 +1961,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     }, false, { allowAuto: true });
     const engineLabel = engine === 'auto' ? '[движок:авто]' : engine === 'agy' ? '[движок:agy]' : engine === 'claude' ? '[движок:cld]' : '[движок:cdx]';
     const hint = unavailable ? (!state.nodes ? 'загрузка нод…' : isAutoNode ? 'нет подходящих нод в сети' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
-      : isAutoNode || isAutoEngine ? 'маршрут выберется по схеме роутинга'
+      : isAutoNode || isAutoEngine ? routeHint(ctx, m, nodeId, engine, fieldWidth)
       : engine === 'agy' ? 'agy не поддерживает откат сообщений'
       : engine === 'claude' ? 'claude не поддерживает откат сообщений' : '';
     const readIntroWords = m.readIntroWords !== false;
@@ -2002,6 +2004,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       const projId = m.projectId || '';
       const extraOpts = {
         nodeId, model: effectiveModel,
+        routeRoll: isAutoNode || isAutoEngine ? previewRoll(m) : undefined,
         thinkingLevel: curThink,
         workspace: m.workspace ? { ...m.workspace } : { mode: 'none' },
         mcps: Array.isArray(m.mcps) ? m.mcps.map((x) => ({ ...x })) : [],

@@ -279,6 +279,14 @@ test("routing store persists config and HTTP API + auto dialog/transfer routing 
   assert.equal(getRes.data.evaluation.selected?.engine, "codex");
 
   // Create dialog with nodeId='auto', engine='auto' -> routes to codex (since agy=0% and claude=20% < 30%)
+  const preview = await reqJson("/app/api/sessions/preview-route", {
+    method: "POST", body: { nodeId: "auto", engine: "auto", routeRoll: 0.25 },
+  });
+  assert.deepEqual(preview.data, { nodeId: "nd1", engine: "codex" });
+  const pinned = await reqJson("/app/api/sessions/preview-route", {
+    method: "POST", body: { nodeId: "auto", engine: "claude" },
+  });
+  assert.deepEqual(pinned.data, { nodeId: "nd1", engine: "claude" });
   const c1 = await reqJson("/app/api/sessions", {
     method: "POST",
     body: { title: "auto-test-1", nodeId: "auto", engine: "auto", mirrorTelegram: false },
@@ -490,6 +498,25 @@ test("admin-routing 1B UI and client modals render auto controls cleanly", async
   assert.equal(npEng?.text, "[движок:авто]");
   assert.equal(npModel?.text, "[модель:авто]");
   assert.equal(npModel?.disabled, true);
+  const requests = [];
+  const renderHint = () => buildModalOverlay({
+    state: clientState, draw: () => {},
+    api: async (url, opts) => {
+      assert.equal(url, "/app/api/sessions/preview-route");
+      const body = JSON.parse(opts.body);
+      requests.push(body);
+      return { nodeId: body.nodeId === "auto" ? "nd5" : body.nodeId, engine: "codex" };
+    },
+  }).items.find((i) => i.id === "np-hint").text;
+  assert.equal(renderHint(), "выбор маршрута…");
+  await new Promise(setImmediate);
+  assert.equal(renderHint(), "будет выбран codex · nd5");
+  clientState.modal.nodeId = "nd6";
+  renderHint();
+  await new Promise(setImmediate);
+  assert.equal(renderHint(), "будет выбран codex · nd6");
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].routeRoll, requests[1].routeRoll);
   assert.ok(npNode.options.some((o) => o.text.includes("авто")));
   assert.ok(npEng.options.some((o) => o.text.includes("авто")));
 });

@@ -149,7 +149,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.110';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.111';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -8453,6 +8453,7 @@ async function createProject(title, engine = 'codex', projectId = '', extraOpts 
     const payload = {
       title,
       nodeId: extraOpts.nodeId === 'auto' ? 'auto' : defaultNodeId(extraOpts.nodeId),
+      routeRoll: extraOpts.routeRoll,
       engine,
       ...(projectId ? { projectId } : {}),
       ...(extraOpts.model ? { model: extraOpts.model } : {}),

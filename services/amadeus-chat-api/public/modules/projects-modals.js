@@ -126,7 +126,39 @@ function modalFooterPair(w, h, cancel, ok, dotId = 'm-act-dot') {
   return res;
 }
 
+const previews = new WeakMap();
+
+export function routeHint({ state, api, draw }, m, nodeId, engine, width) {
+  if (!api) return 'прогноз недоступен';
+  let entry = previews.get(m);
+  if (!entry || entry.nodeId !== nodeId || entry.engine !== engine || entry.nodes !== state.nodes) {
+    const routeRoll = entry?.routeRoll ?? Math.random();
+    entry = { nodeId, engine, nodes: state.nodes, routeRoll, hint: 'выбор маршрута…' };
+    previews.set(m, entry);
+    api('/app/api/sessions/preview-route', {
+      method: 'POST',
+      body: JSON.stringify({ nodeId, engine, routeRoll, projectId: m.projectId || '' }),
+    }).then((route) => {
+      const node = state.nodes?.find((n) => n.id === route.nodeId);
+      if (!node?.online || !route.engine) return 'нет подходящих нод в сети';
+      const prefix = 'будет выбран ' + route.engine + ' · ';
+      const name = String(node.name || node.id).toLowerCase();
+      return prefix + (textWidth(prefix + name) <= width ? name : node.id);
+    }, () => 'прогноз недоступен').then((hint) => {
+      if (previews.get(m) !== entry) return;
+      entry.hint = hint;
+      draw();
+    });
+  }
+  return entry.hint;
+}
+
+export function previewRoll(m) {
+  return previews.get(m)?.routeRoll;
+}
+
 function buildDialogDefaultsSection({
+  api,
   state,
   m,
   draw,
@@ -251,13 +283,13 @@ function buildDialogDefaultsSection({
     isAutoEngine || state.nodeModels?.[modelsNodeId] || (modelsNodeId === 'nd1' && state.models?.length)
   );
   const hint = isAutoNode
-    ? (nodes.length && !nodes.some((n) => n.online) ? 'нет нод в сети' : 'маршрут выберется по схеме роутинга')
+    ? (nodes.length && !nodes.some((n) => n.online) ? 'нет нод в сети' : routeHint({ state, api, draw }, m, nodeId, engine, fieldWidth))
     : node && !node.online
       ? 'нода недоступна'
       : node && !hasModelsForNode
         ? 'загрузка моделей…'
         : isAutoEngine
-          ? 'движок выберется по схеме роутинга'
+          ? routeHint({ state, api, draw }, m, nodeId, engine, fieldWidth)
           : engine === 'agy'
             ? 'agy не поддерживает откат сообщений'
             : engine === 'claude'
@@ -1119,6 +1151,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
     const inputY = 2;
     const nameDividerY = inputY + 1;
     const defaultsSec = buildDialogDefaultsSection({
+      api: ctx.api,
       state,
       m,
       draw,
@@ -1345,6 +1378,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
     const topDividerY = 1 + hintTopLines.length;
 
     const defaultsSec = buildDialogDefaultsSection({
+      api: ctx.api,
       state,
       m,
       draw,
