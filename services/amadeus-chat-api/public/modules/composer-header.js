@@ -24,7 +24,7 @@ export function paneComposer(pane, session, self, legacy, editing, levels, nodeU
   }
   if (self || legacy || !session || editing) {
     return { kind: 'static', title: self ? 'самочат' : legacy ? 'архив' : 'чат',
-      placeholder: editing || !pane.activeKey ? 'ввод недоступен' : self ? 'написать' : 'ответить Kurisu',
+      placeholder: editing || !pane.activeKey ? 'ввод недоступен' : self ? 'написать' : 'написать Kurisu',
       transferable: Boolean(legacy && !editing) };
   }
   if (nodeUnavailable) {
@@ -33,7 +33,7 @@ export function paneComposer(pane, session, self, legacy, editing, levels, nodeU
   const model = sessionModelId(session, pane);
   const effort = selectedEffort(levels, pane.thinking);
   return { kind: 'llm', title: shortName(model) + ' · ' + (levels.length ? effort : '—'),
-    placeholder: 'ответить Kurisu', model, effort, levels };
+    placeholder: 'написать Kurisu', model, effort, levels };
 }
 
 export function composerHeaderBox(box, attachRows = 0) {

@@ -173,6 +173,7 @@ test("composer menus open up, fit narrow frames and target the original session"
   const pane = { rightView: "chat", activeKey: "first", models, thinking: "persistent" };
   const session = { key: "first", model: models[0].id };
   const header = paneComposer(pane, session, false, false, false, models[0].thinkingOptions);
+  assert.equal(header.placeholder, "написать Kurisu");
   const calls = [];
   const menus = width => composerMenus(header, session, models, { width, x: 4, y: 9 }, (...args) => calls.push(args));
   const { FrameMono } = await import("./public/framemono/index.js");
