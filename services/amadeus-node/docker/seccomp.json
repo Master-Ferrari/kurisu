@@ -61,6 +61,9 @@
 	"syscalls": [
         { "names": ["mount", "umount2", "pivot_root"], "action": "SCMP_ACT_ALLOW" },
         { "names": ["clone"], "action": "SCMP_ACT_ALLOW", "args": [{ "index": 0, "value": 805437457, "op": "SCMP_CMP_EQ" }] },
+        { "names": ["clone"], "action": "SCMP_ACT_ALLOW", "args": [{ "index": 0, "value": 939655185, "op": "SCMP_CMP_EQ" }] },
+        { "names": ["clone"], "action": "SCMP_ACT_ALLOW", "args": [{ "index": 0, "value": 1879179281, "op": "SCMP_CMP_EQ" }] },
+        { "names": ["clone"], "action": "SCMP_ACT_ALLOW", "args": [{ "index": 0, "value": 2013397009, "op": "SCMP_CMP_EQ" }] },
         { "names": ["unshare"], "action": "SCMP_ACT_ALLOW", "args": [{ "index": 0, "value": 268435456, "op": "SCMP_CMP_EQ" }] },
 		{
 			"names": [

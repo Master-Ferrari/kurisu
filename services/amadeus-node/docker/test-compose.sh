@@ -100,6 +100,7 @@ bash amadeus logs --tail=5 >/dev/null
   test ! -e "$AMADEUS_CODEX_BIN"
   bash /usr/local/bin/amadeus-login codex install
   # Exercise registration with installed binaries without performing an OAuth login.
+  mkdir -p "$HOME/.codex"
   touch "$HOME/.enabled-agy" "$HOME/.enabled-codex"
 '
 
@@ -178,6 +179,40 @@ await new Promise((resolve, reject) => {
     params: { clientInfo: { name: "amadeus-ci", version: "1.0.0" }, capabilities: { experimentalApi: true } },
   }) + "\n");
 });
+
+// Verify Codex's nested Linux bwrap sandbox runs inside amadeus-bwrap under our seccomp profile
+// for both read-only and workspace-write modes while keeping ~/.codex read-only to agent commands.
+for (const [label, extraArgs, script] of [
+  [
+    "read-only",
+    [],
+    "echo OK_RO && ! touch /repo/ro-denied 2>/dev/null",
+  ],
+  [
+    "workspace-write",
+    ["-c", "sandbox_mode=workspace-write"],
+    "echo nested-ok > /repo/codex-sandbox-ok && ! touch \"$HOME/.codex/pwn\" 2>/dev/null",
+  ],
+]) {
+  const nestedSpec = buildSandboxSpawn({
+    owner: "22222",
+    userBase: "/workspaces",
+    binPath: process.env.AMADEUS_CODEX_BIN,
+    binArgs: ["sandbox", ...extraArgs, "--", "/bin/sh", "-c", script],
+    authHomeSubdirs: [".codex"],
+  });
+  const nr = spawnSync(nestedSpec.command, nestedSpec.args, {
+    encoding: "utf8",
+    timeout: 20000,
+    env: { ...process.env, NO_COLOR: "1" },
+  });
+  if (!nestedSpec.sandboxed || nr.status !== 0) {
+    throw Error(`codex nested sandbox (${label}) failed: status=${nr.status} stdout=${nr.stdout} stderr=${nr.stderr}`);
+  }
+}
+if (fs.readFileSync("/workspaces/22222/codex-sandbox-ok", "utf8").trim() !== "nested-ok") {
+  throw Error("codex nested sandbox did not write to /repo");
+}
 JS
 
 node test-core.mjs &
