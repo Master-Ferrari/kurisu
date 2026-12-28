@@ -88,28 +88,45 @@ test('fitButtonText truncates text inside parentheses and brackets while keeping
   assert.ok(textWidth(wideFitted) <= 10);
 });
 
-test('FrameMono paints pressed labels and bold text once with the bold font', async () => {
+test('FrameMono thickens pressed and bold glyphs horizontally without changing font or baseline', async () => {
   const { FrameMono, Grid } = await import('./public/framemono/index.js');
-  const fm = makeFakeFrameMono(FrameMono, Grid, 10, 1);
+  const fm = makeFakeFrameMono(FrameMono, Grid, 14, 1);
   Object.assign(fm, { cellWidth: 10, cellHeight: 18, fontSize: 15, fontFamily: 'monospace' });
   fm.items = [
-    { id: 'reload', type: 'button', x: 0, y: 0, text: '[UI]' },
-    { id: 'title', type: 'text', x: 5, y: 0, text: 'Я', bold: true },
-    { id: 'plain', type: 'text', x: 7, y: 0, text: 'I' },
+    { id: 'reload', type: 'button', x: 0, y: 0, text: '[UI7!]' },
+    { id: 'title', type: 'text', x: 7, y: 0, text: 'Я' },
+    { id: 'plain', type: 'text', x: 9, y: 0, text: 'I' },
+    { id: 'emoji', type: 'text', x: 11, y: 0, text: '🚀', bold: true },
   ];
   const fills = [];
   fm.canvas = { style: {} };
   fm.context = {
     setTransform() {}, fillRect() {},
-    fillText(g) { fills.push([g, this.font.startsWith('bold ')]); },
+    fillText(g, x, y, width) { fills.push({ g, x, y, width, font: this.font, alpha: this.globalAlpha }); },
     strokeText() { assert.fail('a separate outline can leave gaps in hinted letters'); },
   };
-  fm.pressed = { id: 'reload' };
-  fm.layoutCells();
-  fm.paintCanvas();
-  assert.deepEqual(fills, [
-    ['(', true], ['U', true], ['I', true], [')', true], ['Я', true], ['I', false],
-  ]);
+  function paint(bold) {
+    fm.pressed = bold ? { id: 'reload' } : null;
+    fm.items[1].bold = bold;
+    fm.layoutCells();
+    fm.paintCanvas();
+    return fills.splice(0);
+  }
+  for (const dpr of [1, 1.25, 2]) {
+    fm.dpr = dpr;
+    const plain = paint(false);
+    const bold = paint(true);
+    assert.equal(plain.map(f => f.g).join(''), '(UI7!)ЯI🚀');
+    for (const glyph of plain.slice(0, 7)) {
+      assert.deepEqual(bold.shift(), glyph);
+      const extra = bold.shift();
+      assert.deepEqual(extra, { ...glyph, x: extra.x, alpha: extra.alpha });
+      assert.ok(extra.alpha > 0 && extra.alpha <= glyph.alpha);
+      const dx = (extra.x - glyph.x) * dpr;
+      assert.ok(dx > 0 && Math.abs(dx - Math.round(dx)) < 1e-6);
+    }
+    assert.deepEqual(bold, plain.slice(7));
+  }
 });
 
 test('FrameMono renders truncated buttons, closed menus, dropdown options, and button marquee inside parentheses', async () => {

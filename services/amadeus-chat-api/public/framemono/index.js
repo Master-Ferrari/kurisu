@@ -4839,7 +4839,14 @@ export class FrameMono {
       this._perfRecord('dirtyRowPaints');
     }
 
-    c.setTransform(this.dpr ?? 1, 0, 0, this.dpr ?? 1, 0, 0);
+    const dpr = this.dpr ?? 1;
+    // Synthetic bold changes hinting and cap height. Reuse the regular glyph
+    // at a whole-pixel offset, fading the extra ink at small sizes.
+    const weightPx = this.fontSize * dpr / 20;
+    const offsetPx = Math.max(1, Math.round(weightPx));
+    const boldOffset = offsetPx / dpr;
+    const boldAlpha = Math.min(1, weightPx / offsetPx);
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.globalAlpha = 1;
     c.fillStyle = p.background;
     if (!useDirtyRows) {
@@ -4976,11 +4983,7 @@ export class FrameMono {
           c.fillStyle = color;
           curFill = color;
         }
-        // A separate stroke can miss the hinted fill on tall letters at small sizes.
-        const wantFont =
-          isBoldGlyph || cell.italic
-            ? `${cell.italic ? 'italic ' : ''}${isBoldGlyph ? 'bold ' : ''}${baseFont}`
-            : baseFont;
+        const wantFont = cell.italic ? `italic ${baseFont}` : baseFont;
         if (curFont !== wantFont) {
           c.font = wantFont;
           curFont = wantFont;
@@ -5006,10 +5009,17 @@ export class FrameMono {
           drawShadeRun(c, (first - startCol) * cw, py, x - first + 1, cw, ch, color, this.boxGap);
         } else if (STATUS_GLYPHS.has(g)) {
           drawStatusGlyph(c, g, px, py, cw, ch, color, isBoldGlyph);
-        } else if (!isNativeGlyph) {
-          c.fillText(g, px + cell.width * 0.5 * cw, midY);
         } else {
-          c.fillText(g, px, midY, cell.width * cw);
+          const width = cell.width * cw;
+          const tx = isNativeGlyph ? px : px + width * 0.5;
+          if (isNativeGlyph) c.fillText(g, tx, midY, width);
+          else c.fillText(g, tx, midY);
+          if (isBoldGlyph && (isNativeGlyph || !/[\p{Emoji_Presentation}\ufe0f]/u.test(g))) {
+            c.globalAlpha = alpha * boldAlpha;
+            if (isNativeGlyph) c.fillText(g, tx + boldOffset, midY, width);
+            else c.fillText(g, tx + boldOffset, midY);
+            c.globalAlpha = alpha;
+          }
         }
 
         if (cell.strike || cell.underline) {
