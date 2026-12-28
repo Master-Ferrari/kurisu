@@ -50,7 +50,7 @@ test("project-menu removes extra vertical blank rows and wraps cleanly", async (
 
       // Top section: no blank row above, no blank row between wrapped rows, no blank row before div1
       assert.equal(ren.y, 1, `ren.y at ${cols}x${rows}`);
-      assert.equal(introBtn.text, "[вступительное слово]");
+      assert.equal(introBtn.text, "[вступительный промпт]");
       const topYs = [...new Set([ren.y, def.y, introBtn.y])].sort((a, b) => a - b);
       for (let i = 1; i < topYs.length; i++) {
         assert.equal(topYs[i] - topYs[i - 1], 1, `no blank row between top rows at ${cols}x${rows}`);
@@ -192,7 +192,7 @@ test("project-defaults and project-create match new-dialog grid and support node
           assert.match(find("pd-think").text, /^\[усердие:/);
           assert.match(find("pd-ws").text, /^\[среда:/);
           assert.match(find("pd-mcp").text, /^\[мсп/);
-          if (cols >= 60) assert.equal(find("pd-intro").text, `[читать вступительное слово проекта: ${state.modal.readIntroWords !== false ? "вкл" : "выкл"}]`);
+          if (cols >= 60) assert.equal(find("pd-intro").text, `[читать вступительный промпт проекта: ${state.modal.readIntroWords !== false ? "вкл" : "выкл"}]`);
           for (const id of [...(count === 2 ? ["pd-node"] : []), "pd-engine", "pd-model", "pd-think"]) {
             assert.ok(find(id).y > topDiv && find(id).y < modelDiv, `${id} in top section at ${cols}x${rows}`);
           }

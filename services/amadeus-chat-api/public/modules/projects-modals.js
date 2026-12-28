@@ -242,7 +242,7 @@ function buildDialogDefaultsSection({
 
   const readIntroWords = m.readIntroWords !== false;
   const introState = readIntroWords ? 'вкл' : 'выкл';
-  const introText = `[читать вступительное слово проекта: ${introState}]`;
+  const introText = `[читать вступительный промпт проекта: ${introState}]`;
   const introLabel = textWidth(introText) <= fieldWidth
     ? introText
     : fitButton(`[вступление: ${introState}]`);
@@ -385,7 +385,7 @@ function buildDialogDefaultsSection({
       x: 3,
       y: introY,
       text: introLabel,
-      label: `читать вступительное слово проекта: ${introState}`,
+      label: `читать вступительный промпт проекта: ${introState}`,
       onActivate: () => {
         m.readIntroWords = !readIntroWords;
         draw();
@@ -537,7 +537,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
 
     const renTxt = '[переименовать]';
     const defTxt = '[настроить стандартный чат]';
-    const introTxt = '[вступительное слово]';
+    const introTxt = '[вступительный промпт]';
     const readTxt = '[прочесть]';
     const disTxt = '[расформировать]';
     const delTxt = '[удалить вместе с чатами]';
@@ -636,7 +636,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           x: topLayout.pos[2].x,
           y: 1 + topLayout.pos[2].row,
           text: introTxt,
-          label: 'настроить вступительное слово проекта',
+          label: 'настроить вступительный промпт проекта',
           onActivate: () => openProjectIntroModal(state, draw, frame, { proj }),
         },
         {
@@ -720,8 +720,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
 
     const emptyNotice =
       subchatMode === 'copy'
-        ? 'у чатов вступительное слово отключено — подчаты копируют настройку чатов, поэтому промпт не отправляется.'
-        : 'вступительное слово отключено для чатов и подчатов.';
+        ? 'у чатов вступительный промпт отключён — подчаты копируют настройку чатов, поэтому промпт не отправляется.'
+        : 'вступительный промпт отключён для чатов и подчатов.';
     const emptyLines = noFields ? wrapWords(emptyNotice, Math.max(12, w - 6)) : [];
 
     const h = noFields
@@ -788,7 +788,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
         text: isForCreate ? '[применить]' : m.busy ? '[сохранение…]' : '[сохранить]',
         intent: 'success',
         disabled: Boolean(m.busy) || (!isForCreate && !isChanged),
-        label: isForCreate ? 'применить вступительное слово' : 'сохранить вступительное слово',
+        label: isForCreate ? 'применить вступительный промпт' : 'сохранить вступительный промпт',
         onActivate: save,
       },
       'pi-act-dot'
@@ -813,8 +813,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
     }
 
     const titleText = isForCreate
-      ? 'вступительное слово · новый проект'
-      : `вступительное слово · ${proj.name}`;
+      ? 'вступительный промпт · новый проект'
+      : `вступительный промпт · ${proj.name}`;
 
     const items = [
       {
@@ -837,7 +837,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
         y: chatBtnY,
         width: textWidth(chatBtnTxt),
         text: chatBtnTxt,
-        label: 'вступительное слово для чатов',
+        label: 'вступительный промпт для чатов',
         disabled: Boolean(m.busy),
         options: INTRO_CHAT_MODES.map((opt) => ({
           text: (opt.id === chatMode ? '● ' : '  ') + opt.label,
@@ -855,7 +855,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
         y: subBtnY,
         width: textWidth(subBtnTxt),
         text: subBtnTxt,
-        label: 'вступительное слово для подчатов',
+        label: 'вступительный промпт для подчатов',
         disabled: Boolean(m.busy),
         options: INTRO_SUBCHAT_MODES.map((opt) => ({
           text: (opt.id === subchatMode ? '● ' : '  ') + (opt.menuLabel || opt.label),
@@ -929,8 +929,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           height: inputH,
           noUnderline: true,
           enterNewline: true,
-          placeholder: 'добавить вступительное слово для чатов…',
-          label: 'вступительное слово для чатов',
+          placeholder: 'добавить вступительный промпт для чатов…',
+          label: 'вступительный промпт для чатов',
           value: m.introWords || '',
           onInput: (value) => {
             m.introWords = value;
@@ -955,8 +955,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           height: inputH,
           noUnderline: true,
           enterNewline: true,
-          placeholder: 'добавить вступительное слово для подчатов…',
-          label: 'вступительное слово для подчатов',
+          placeholder: 'добавить вступительный промпт для подчатов…',
+          label: 'вступительный промпт для подчатов',
           value: m.subchatIntroWords || '',
           onInput: (value) => {
             m.subchatIntroWords = value;
@@ -984,8 +984,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           height: topInputH,
           noUnderline: true,
           enterNewline: true,
-          placeholder: 'добавить вступительное слово для чатов…',
-          label: 'вступительное слово для чатов',
+          placeholder: 'добавить вступительный промпт для чатов…',
+          label: 'вступительный промпт для чатов',
           value: m.introWords || '',
           onInput: (value) => {
             m.introWords = value;
@@ -1010,8 +1010,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           height: botInputH,
           noUnderline: true,
           enterNewline: true,
-          placeholder: 'добавить вступительное слово для подчатов…',
-          label: 'вступительное слово для подчатов',
+          placeholder: 'добавить вступительный промпт для подчатов…',
+          label: 'вступительный промпт для подчатов',
           value: m.subchatIntroWords || '',
           onInput: (value) => {
             m.subchatIntroWords = value;
@@ -1042,8 +1042,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           height: inputH,
           noUnderline: true,
           enterNewline: true,
-          placeholder: 'добавить вступительное слово для чатов…',
-          label: 'вступительное слово для чатов',
+          placeholder: 'добавить вступительный промпт для чатов…',
+          label: 'вступительный промпт для чатов',
           value: m.introWords || '',
           onInput: (value) => {
             m.introWords = value;
@@ -1073,8 +1073,8 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           height: inputH,
           noUnderline: true,
           enterNewline: true,
-          placeholder: 'добавить вступительное слово для подчатов…',
-          label: 'вступительное слово для подчатов',
+          placeholder: 'добавить вступительный промпт для подчатов…',
+          label: 'вступительный промпт для подчатов',
           value: m.subchatIntroWords || '',
           onInput: (value) => {
             m.subchatIntroWords = value;
@@ -1105,7 +1105,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
       y,
       width: w,
       height: h,
-      label: 'вступительное слово проекта',
+      label: 'вступительный промпт проекта',
       onDismiss: dismiss,
       items,
     };
@@ -1177,7 +1177,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
 
     const introDividerY = defaultsSec.endY + 1;
     const introY = introDividerY + 1;
-    const introBtnTxt = '[вступительное слово]';
+    const introBtnTxt = '[вступительный промпт]';
     const introInfo = introSummaryText(m);
     const fieldW = w - 6;
     const introInfoInline = textWidth(introBtnTxt) + 2 + textWidth(introInfo) <= fieldW;
@@ -1234,7 +1234,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
           x: 3,
           y: introY,
           text: introBtnTxt,
-          label: 'настроить вступительное слово проекта',
+          label: 'настроить вступительный промпт проекта',
           disabled: Boolean(m.busy),
           onActivate: () => openProjectIntroModal(state, draw, frame, { forProjectCreate: m }),
         },

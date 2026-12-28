@@ -149,7 +149,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.109';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.110';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -7773,7 +7773,7 @@ async function saveProjectSettings(projectId, patch) {
     if (Array.isArray(res.projects)) state.projects = res.projects;
     else await refreshSessions();
     draw();
-    showNotice(patch.defaults ? 'настройки стандартного чата сохранены' : 'вступительные слова сохранены');
+    showNotice(patch.defaults ? 'настройки стандартного чата сохранены' : 'вступительный промпт сохранён');
     return true;
   } catch (err) {
     showNotice('ошибка сохранения настроек: ' + err.message);

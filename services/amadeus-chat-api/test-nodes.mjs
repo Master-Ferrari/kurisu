@@ -136,8 +136,8 @@ test("node menu precedes engine, narrows models and blocks offline creation", as
           if (count === 2) assert.equal(find("np-node").text, "[нода:nd1]");
           assert.match(find("np-engine").text, /^\[движок:(cdx|agy)\]$/);
           assert.match(find("np-model").text, /^\[модель:/);
-          if (cols >= 60) assert.equal(find("np-intro").text, "[читать вступительное слово проекта: вкл]");
-          assert.equal(find("np-intro").label, "читать вступительное слово проекта: вкл");
+          if (cols >= 60) assert.equal(find("np-intro").text, "[читать вступительный промпт проекта: вкл]");
+          assert.equal(find("np-intro").label, "читать вступительный промпт проекта: вкл");
           for (const id of [...(count === 2 ? ["np-node"] : []), "np-engine", "np-model", "np-think"]) {
             assert.ok(find(id).y > nameDividerY && find(id).y < modelDividerY, id);
           }

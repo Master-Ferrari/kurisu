@@ -46,7 +46,7 @@ import {
   getUnreadProjectSessions,
   PERMISSION_MODES,
   permissionModeOf,
-} from './projects-modals.js?v=3.0.23';
+} from './projects-modals.js?v=3.0.24';
 export { getUnreadProjectSessions };
 import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.5';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.10';
@@ -1964,7 +1964,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       : engine === 'claude' ? 'claude не поддерживает откат сообщений' : '';
     const readIntroWords = m.readIntroWords !== false;
     const introState = readIntroWords ? 'вкл' : 'выкл';
-    const introText = `[читать вступительное слово проекта: ${introState}]`;
+    const introText = `[читать вступительный промпт проекта: ${introState}]`;
     const introLabel = textWidth(introText) <= fieldWidth ? introText
       : fitButton(`[вступление: ${introState}]`);
 
@@ -2142,7 +2142,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         x: 3,
         y: introY,
         text: introLabel,
-        label: `читать вступительное слово проекта: ${introState}`,
+        label: `читать вступительный промпт проекта: ${introState}`,
         onActivate: () => {
           m.readIntroWords = !readIntroWords;
           draw();
