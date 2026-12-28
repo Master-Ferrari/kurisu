@@ -157,6 +157,8 @@ jobs:
           wails build -clean -platform darwin/${{ matrix.goarch }} -o Amadeus
           APP_SRC=$(find build/bin -maxdepth 1 -name '*.app' | head -n 1)
           if [ -z "$APP_SRC" ]; then echo "No .app bundle found"; exit 1; fi
+          plutil -lint "$APP_SRC/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$APP_SRC/Contents/Info.plist"
           rm -rf build/dmg-stage
           mkdir -p build/dmg-stage
           ditto "$APP_SRC" "build/dmg-stage/Amadeus.app"
