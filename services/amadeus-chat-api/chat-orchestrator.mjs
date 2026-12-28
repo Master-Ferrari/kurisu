@@ -732,6 +732,10 @@ export function createChatOrchestrator(opts) {
 
   function available(session, running) {
     if (opts.nodes?.updates?.blocked(session.nodeId)) return false;
+    if (session.nodeId && session.owner != null && opts.nodes?.inspect) {
+      const node = opts.nodes.inspect(String(session.owner), session.nodeId);
+      if (node && !node.online) return false;
+    }
     const limits = opts.nodes?.access?.concurrency(session.nodeId, session.engine);
     const ceiling = session.engine === "agy"
       ? opts.nodes?.agyCeiling?.(session.nodeId) ?? (agyEngine?.reserveTurn ? agyEngine.maxConcurrency || 1 : Infinity)
@@ -798,7 +802,10 @@ export function createChatOrchestrator(opts) {
     });
   }
   opts.nodes?.updates?.bind(pool, notifyNodeQueued);
-  opts.nodes?.onLinkChange?.(notifyNodeQueued);
+  opts.nodes?.onLinkChange?.((nodeId) => {
+    pool.dispatch();
+    notifyNodeQueued(nodeId);
+  });
 
   const chatWaits = createChatWaits({
     db,
@@ -832,8 +839,9 @@ export function createChatOrchestrator(opts) {
 
     const shouldQueueForDrain = draining || updating;
     const shouldQueueForAgy = isAgy && session.nodeId === "nd1" && Boolean(agyEngine.reserveTurn);
+    const hasPendingQueued = queuedTurns.getPending(session.key, owner).length > 0;
 
-    if (!shouldQueueForDrain && !shouldQueueForAgy) {
+    if (!shouldQueueForDrain && !shouldQueueForAgy && !hasPendingQueued) {
       if (activeRuns.has(session.key)) {
         throw Object.assign(new Error("В этом диалоге уже выполняется ход"), { status: 409 });
       }

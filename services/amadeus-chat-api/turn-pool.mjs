@@ -36,7 +36,7 @@ export function createTurnPool(available) {
   }
 
   function claim(session) {
-    if (running.has(session.key) || !available(session, running.values())) return null;
+    if (running.has(session.key) || isPending(session.key) || !available(session, running.values())) return null;
     return acquire(session);
   }
 
