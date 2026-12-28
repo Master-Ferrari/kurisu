@@ -211,7 +211,7 @@ async function normalizeIncomingDefaults(raw, owner, workspaces = null) {
   if (typeof raw.nodeId === "string") out.nodeId = raw.nodeId.trim().slice(0, 60);
   if (typeof raw.engine === "string") {
     const eng = raw.engine.trim().toLowerCase();
-    if (eng === "" || eng === "openclaw" || eng === "codex" || eng === "agy" || eng === "claude") {
+    if (eng === "" || eng === "auto" || eng === "openclaw" || eng === "codex" || eng === "agy" || eng === "claude") {
       out.engine = eng === "openclaw" ? "codex" : eng;
     }
   }

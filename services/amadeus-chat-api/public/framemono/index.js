@@ -85,7 +85,7 @@ const BOX_GLYPHS = new Set([
   '╭', '╮', '╯', '╰',
   '├', '┤', '┬', '┴', '┼',
   '═', '║',
-  '−', '□', '❐', '⛶', '×', '↗', '↻', '⌕', '‖', '▸', '▾', '▴', '■', '🔒', '🔓',
+  '−', '□', '❐', '⛶', '×', '↗', '↻', '⌕', '‖', '▸', '▾', '▴', '▼', '■', '🔒', '🔓',
 ]);
 
 const INPUT_GLYPHS = ['░', ...STATUS_GLYPHS, ...[...BOX_GLYPHS].filter(g => g >= '─' && g <= '╿')];
@@ -408,6 +408,25 @@ function drawBoxGlyph(c, g, px, py, cw, ch, color, alpha, gapLevel, bold = false
         c.lineWidth = Math.max(0.75, cw * 0.08);
         c.stroke();
       }
+      filled = true;
+      break;
+    }
+    case '▼': {
+      // Seamless stem-connected downward arrow joining ┬ / ┼ above into the border below.
+      const hw = Math.max(2.6, Math.min(cw * 0.34, ch * 0.21)) * (bold ? 1.15 : 1);
+      const headH = Math.max(3.5, Math.min(ch * 0.44, hw * 1.6));
+      const tipY = y1;
+      const baseY = Math.max(cy - 1, tipY - headH);
+      c.moveTo(cx, y0);
+      c.lineTo(cx, baseY + 0.5);
+      c.stroke();
+      c.beginPath();
+      c.fillStyle = color;
+      c.moveTo(cx - hw, baseY);
+      c.lineTo(cx + hw, baseY);
+      c.lineTo(cx, tipY);
+      c.closePath();
+      c.fill();
       filled = true;
       break;
     }

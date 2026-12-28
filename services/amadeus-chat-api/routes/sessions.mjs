@@ -60,6 +60,8 @@ export async function handleSessionRoutes({
   claudeEngine = null,
   adminService,
   userLimits = null,
+  routing = null,
+  nodeLimitHistory = null,
   selfChat,
   projectsStore,
   mediaStore,
@@ -329,7 +331,7 @@ export async function handleSessionRoutes({
     const body = await readJsonBody(req);
     const created = await createDialog({
       nodes, owner, body, db, projectsStore, adminService, userLimits, agyEngine, codexEngine, claudeEngine,
-      telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys,
+      telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys, routing, nodeLimitHistory,
     });
     sendJson(res, 200, { ok: true, ...created, session: await enrichSessionWithModels(created.session) });
     return true;
@@ -357,6 +359,8 @@ export async function handleSessionRoutes({
       eventBus,
       resolveRequestedWorkspace,
       legacyBranchKeys,
+      routing,
+      nodeLimitHistory,
     });
 
     const targetKey = transferred.session.key;

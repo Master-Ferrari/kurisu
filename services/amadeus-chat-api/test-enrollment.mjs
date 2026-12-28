@@ -6,6 +6,11 @@ import {
   nodeChartEngines,
   poolDisplayLabel,
 } from "./public/modules/limit-chart.js";
+import {
+  ROUTING_TAB_ID,
+  createRoutingState,
+  buildRoutingTabItems,
+} from "./public/modules/admin-routing.js";
 import { createTurnPool, hasRoom, roomKind } from "./turn-pool.mjs";
 import { AgyProcessQueue } from "./agy-process-queue.mjs";
 import assert from "node:assert/strict";
@@ -368,7 +373,7 @@ test("Core reservations can run five concurrent AGY slots with distinct locks", 
 test("admin tabs keep engine grants out of Core and support node-only managers", () => {
   const source = fs.readFileSync(new URL("./public/admin.js", import.meta.url), "utf8");
   const context = {
-    textWidth, fitText, wrapWords: (t) => [String(t)], NODE_STATS_USER_COLORS, buildSharedLimitChartPlot, nodeChartEngines, poolDisplayLabel, CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
+    textWidth, fitText, wrapWords: (t) => [String(t)], NODE_STATS_USER_COLORS, buildSharedLimitChartPlot, nodeChartEngines, poolDisplayLabel, ROUTING_TAB_ID, createRoutingState, buildRoutingTabItems, CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
     MONO_FONTS: [{}], THEMES: [{ palette: { green: "green", muted: "muted", line: "line", foreground: "fg", background: "bg", dim: "dim", light: "light", amber: "amber" } }],
     FONT_FAMILY_PREF_KEY: "", FONT_SIZE_PREF_KEY: "", THEME_PREF_KEY: "",
     FrameMono: class { mount() { return this; } render() {} setMetricsAndGrid() {} getNode() {} },
@@ -521,11 +526,11 @@ test("admin tabs keep engine grants out of Core and support node-only managers",
   const regFull = regFullItems.find(i => i.id === "btn-reg-node");
   assert.equal(regFull.text, "[зарегистрировать ноду]");
   assert.equal(regFull.x, lastTabR.x + 2);
-  state.cols = 36;
+  state.cols = 48;
   const regMid = buildMainItems().find(i => i.id === "btn-reg-node");
   assert.equal(regMid.text, "[+ нода]");
   state.managed = [node, { id: "nd2", owner: "a", online: true, engines: ["agy"] }];
-  state.cols = 30;
+  state.cols = 42;
   const regShort = buildMainItems().find(i => i.id === "btn-reg-node");
   assert.equal(regShort.text, "[+]");
 
@@ -879,7 +884,7 @@ test("node weekly user attribution computes per-user % share, rising curves, and
 test("admin node tab renders per-user weekly % columns and rising user lines on chart", () => {
   const source = fs.readFileSync(new URL("./public/admin.js", import.meta.url), "utf8");
   const context = {
-    textWidth, fitText, wrapWords: (t) => [String(t)], NODE_STATS_USER_COLORS, buildSharedLimitChartPlot, nodeChartEngines, poolDisplayLabel, CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
+    textWidth, fitText, wrapWords: (t) => [String(t)], NODE_STATS_USER_COLORS, buildSharedLimitChartPlot, nodeChartEngines, poolDisplayLabel, ROUTING_TAB_ID, createRoutingState, buildRoutingTabItems, CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
     MONO_FONTS: [{}], THEMES: [{ palette: { green: "green", muted: "muted", line: "line", foreground: "fg", background: "bg", dim: "dim", light: "light", amber: "amber" } }],
     FONT_FAMILY_PREF_KEY: "", FONT_SIZE_PREF_KEY: "", THEME_PREF_KEY: "",
     FrameMono: class { mount() { return this; } render() {} setMetricsAndGrid() {} getNode() {} },
@@ -1318,7 +1323,7 @@ test("admin node modals: owner picker counts, header refresh, revoke/issue token
   // Verify admin UI rendering for node-owners and nodes modals
   const source = fs.readFileSync(new URL("./public/admin.js", import.meta.url), "utf8");
   const context = {
-    textWidth, fitText, wrapWords: (v) => [String(v)], CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
+    textWidth, fitText, wrapWords: (v) => [String(v)], ROUTING_TAB_ID, createRoutingState, buildRoutingTabItems, CELL_W: 10, CELL_H: 15, FONT_SIZE: 14, DEFAULT_FONT_SIZE: 14, FONT_SIZES: [14, 15, 16],
     MONO_FONTS: [{}], THEMES: [{ palette: { green: "green", muted: "muted", line: "line", foreground: "fg", background: "bg", dim: "dim", light: "light", amber: "amber" } }],
     FONT_FAMILY_PREF_KEY: "", FONT_SIZE_PREF_KEY: "", THEME_PREF_KEY: "",
     FrameMono: class { mount() { return this; } render() {} setMetricsAndGrid() {} getNode() {} },
@@ -1451,6 +1456,9 @@ test("admin settings button opens FrameMono hub-settings modal without native HT
     textWidth,
     fitText,
     wrapWords,
+    ROUTING_TAB_ID,
+    createRoutingState,
+    buildRoutingTabItems,
     CELL_W: 10,
     CELL_H: 15,
     FONT_SIZE: 14,

@@ -99,10 +99,11 @@ test("node menu precedes engine, narrows models and blocks offline creation", as
     state.modal = { kind: "new-project", nodeId: "nd1", engine: "codex" };
     assert.match(item("np-node").text, /nd1/);
     state.nodes[1].name = "лёд";
-    assert.match(item("np-node").options[1].text, /лёд/);
-    item("np-node").options[1].onActivate();
+    const iceOpt = item("np-node").options.find((o) => /лёд/.test(o.text));
+    assert.ok(iceOpt);
+    iceOpt.onActivate();
     assert.match(item("np-node").text, /лёд/);
-    assert.equal(item("np-engine").options.length, 1);
+    assert.equal(item("np-engine").options.filter((o) => !/авто/.test(o.text)).length, 1);
     assert.match(item("np-model").text, /remote/);
     assert.ok(item("np-node").y < item("np-engine").y ||
       item("np-node").x + item("np-node").width <= item("np-engine").x);

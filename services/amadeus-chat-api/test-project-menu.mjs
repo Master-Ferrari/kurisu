@@ -248,7 +248,7 @@ test("project-defaults and project-create match new-dialog grid and support node
   };
   const pdInitial = buildModalOverlay(pdCtx);
   assert.equal(pdInitial.items.find((i) => i.id === "pd-save").disabled, true);
-  pdInitial.items.find((i) => i.id === "pd-node").options[1].onActivate();
+  pdInitial.items.find((i) => i.id === "pd-node").options.find((o) => o.text.includes("sky")).onActivate();
   pdInitial.items.find((i) => i.id === "pd-intro").onActivate();
   const pdAfter = buildModalOverlay(pdCtx);
   assert.equal(pdAfter.items.find((i) => i.id === "pd-save").disabled, false);
@@ -288,7 +288,7 @@ test("project-defaults and project-create match new-dialog grid and support node
   const pcOverlay = buildModalOverlay(pcCtx);
   const pcBox = pcOverlay.items.find((i) => i.id === "pc-box");
   assert.equal(pcBox.dividers.length, 3);
-  pcOverlay.items.find((i) => i.id === "pc-node").options[1].onActivate();
+  pcOverlay.items.find((i) => i.id === "pc-node").options.find((o) => o.text.includes("sky")).onActivate();
   pcOverlay.items.find((i) => i.id === "pc-intro").onActivate();
   const pcOverlay2 = buildModalOverlay(pcCtx);
   assert.ok(pcOverlay2.items.find((i) => i.id === "pc-intro-btn").y > pcOverlay2.items.find((i) => i.id === "pc-box").dividers[2]);

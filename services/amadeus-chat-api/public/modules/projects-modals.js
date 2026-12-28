@@ -146,21 +146,45 @@ function buildDialogDefaultsSection({
   const fitButton = (text, width = fieldWidth) => `[${fitText(text.slice(1, -1), width - 2, true)}]`;
 
   const nodes = state.nodes || [];
-  const node =
-    nodes.find((n) => n.id === m.nodeId) ||
-    nodes.find((n) => n.online && n.mine) ||
-    nodes.find((n) => n.online) ||
-    nodes.find((n) => n.mine) ||
-    nodes[0];
-  const nodeId = node?.id || m.nodeId || 'nd1';
-  const models = state.nodeModels?.[nodeId] || (nodeId === 'nd1' ? state.models : null) || state.models || [];
+  const isAutoNode = m.nodeId === 'auto';
+  const node = isAutoNode
+    ? null
+    : (
+        nodes.find((n) => n.id === m.nodeId) ||
+        nodes.find((n) => n.online && n.mine) ||
+        nodes.find((n) => n.online) ||
+        nodes.find((n) => n.mine) ||
+        nodes[0]
+      );
+  const nodeId = isAutoNode ? 'auto' : (node?.id || m.nodeId || 'nd1');
   const canCodex = node?.engines ? node.engines.includes('codex') : state.me?.codexEnabled !== false;
   const canAgy = node?.engines ? node.engines.includes('agy') : Boolean(state.me?.agyEnabled);
   const canClaude = node?.engines ? node.engines.includes('claude') : Boolean(state.me?.claudeEnabled);
-  const availableEngines = node?.engines?.length
-    ? node.engines.filter((e) => e === 'codex' || e === 'agy' || e === 'claude')
-    : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
-  const engine = availableEngines.includes(m.engine) ? m.engine : (availableEngines[0] || 'codex');
+  const availableEngines = isAutoNode
+    ? (() => {
+        const onlineNodes = nodes.filter((n) => n.online && n.engines?.length);
+        const pool = onlineNodes.length ? onlineNodes : nodes;
+        const set = new Set();
+        for (const n of pool) {
+          for (const e of (n.engines || [])) {
+            if (e === 'codex' || e === 'agy' || e === 'claude') set.add(e);
+          }
+        }
+        const arr = ['codex', 'agy', 'claude'].filter((e) => set.has(e));
+        return arr.length ? arr : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
+      })()
+    : node?.engines?.length
+      ? node.engines.filter((e) => e === 'codex' || e === 'agy' || e === 'claude')
+      : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
+  const isAutoEngine = m.engine === 'auto';
+  const engine = isAutoEngine ? 'auto' : (availableEngines.includes(m.engine) ? m.engine : (availableEngines[0] || 'codex'));
+  const modelsNode = isAutoNode
+    ? (nodes.find((n) => n.online && (isAutoEngine || n.engines?.includes(engine))) || nodes.find((n) => n.online) || nodes[0])
+    : node;
+  const modelsNodeId = modelsNode?.id || 'nd1';
+  const models = isAutoEngine
+    ? []
+    : (state.nodeModels?.[modelsNodeId] || (modelsNodeId === 'nd1' ? state.models : null) || state.models || []);
 
   const picker = typeof nodeMenu === 'function'
     ? nodeMenu(nodes, nodeId, (id) => {
@@ -168,15 +192,30 @@ function buildDialogDefaultsSection({
         m.model = '';
         m.thinkingLevel = '';
         draw();
-      })
+      }, false, { allowAuto: true })
     : null;
-  const engineLabel = engine === 'agy' ? '[движок:agy]' : engine === 'claude' ? '[движок:cld]' : '[движок:cdx]';
+  const engineLabel = engine === 'auto' ? '[движок:авто]' : engine === 'agy' ? '[движок:agy]' : engine === 'claude' ? '[движок:cld]' : '[движок:cdx]';
 
-  const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
-    modelPicker(models, engine, m, draw);
+  const autoThinkLevels = ['', 'low', 'medium', 'high', 'xhigh'];
+  const pickedModel = isAutoEngine
+    ? {
+        effectiveModel: '',
+        modelName: 'авто',
+        curThink: m.thinkingLevel || '',
+        modelOptions: [],
+        thinkOptions: autoThinkLevels.map((lv) => ({
+          text: ((m.thinkingLevel || '') === lv ? '● ' : '  ') + (lv || 'авто'),
+          onActivate: () => {
+            m.thinkingLevel = lv;
+            draw();
+          },
+        })),
+      }
+    : modelPicker(models, engine, m, draw);
+  const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } = pickedModel;
   const modelLbl = fitButton(`[модель:${modelName}]`, leftWidth);
   const modelMenuW = textWidth(modelLbl);
-  const thinkLbl = fitButton(`[усердие:${curThink}]`, rightWidth);
+  const thinkLbl = fitButton(`[усердие:${curThink || 'авто'}]`, rightWidth);
   const thinkMenuW = textWidth(thinkLbl);
 
   const ws = m.workspace || { mode: 'none' };
@@ -209,17 +248,21 @@ function buildDialogDefaultsSection({
     : fitButton(`[вступление: ${introState}]`);
 
   const hasModelsForNode = Boolean(
-    state.nodeModels?.[nodeId] || (nodeId === 'nd1' && state.models?.length)
+    isAutoEngine || state.nodeModels?.[modelsNodeId] || (modelsNodeId === 'nd1' && state.models?.length)
   );
-  const hint = node && !node.online
-    ? 'нода недоступна'
-    : node && !hasModelsForNode
-      ? 'загрузка моделей…'
-      : engine === 'agy'
-        ? 'agy не поддерживает откат сообщений'
-        : engine === 'claude'
-          ? 'claude не поддерживает откат сообщений'
-          : '';
+  const hint = isAutoNode
+    ? (nodes.length && !nodes.some((n) => n.online) ? 'нет нод в сети' : 'маршрут выберется по схеме роутинга')
+    : node && !node.online
+      ? 'нода недоступна'
+      : node && !hasModelsForNode
+        ? 'загрузка моделей…'
+        : isAutoEngine
+          ? 'движок выберется по схеме роутинга'
+          : engine === 'agy'
+            ? 'agy не поддерживает откат сообщений'
+            : engine === 'claude'
+              ? 'claude не поддерживает откат сообщений'
+              : '';
 
   const splitNode = picker && !paired;
   const engineX = picker ? secondX : 3;
@@ -252,15 +295,26 @@ function buildDialogDefaultsSection({
       width: textWidth(engineLabel),
       text: engineLabel,
       label: 'движок диалога',
-      options: availableEngines.map((e) => ({
-        text: (engine === e ? '● ' : '  ') + (e === 'agy' ? 'agy' : e === 'claude' ? 'cld' : 'cdx'),
-        onActivate: () => {
-          m.engine = e;
-          m.model = '';
-          m.thinkingLevel = '';
-          draw();
+      options: [
+        {
+          text: (engine === 'auto' ? '● ' : '  ') + 'авто',
+          onActivate: () => {
+            m.engine = 'auto';
+            m.model = '';
+            m.thinkingLevel = '';
+            draw();
+          },
         },
-      })),
+        ...availableEngines.map((e) => ({
+          text: (engine === e ? '● ' : '  ') + (e === 'agy' ? 'agy' : e === 'claude' ? 'cld' : 'cdx'),
+          onActivate: () => {
+            m.engine = e;
+            m.model = '';
+            m.thinkingLevel = '';
+            draw();
+          },
+        })),
+      ],
     },
     {
       id: `${prefix}-model`,
@@ -271,6 +325,7 @@ function buildDialogDefaultsSection({
       width: modelMenuW,
       text: modelLbl,
       label: 'модель диалога',
+      disabled: Boolean(isAutoEngine),
       options: modelOptions,
     },
     {
@@ -453,10 +508,10 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
               kind: 'project-defaults',
               isUngrouped: true,
               projectId: '',
-              nodeId: pickDefaultNodeId(defs.nodeId),
+              nodeId: defs.nodeId === 'auto' ? 'auto' : pickDefaultNodeId(defs.nodeId),
               workspace: defs.workspace ? { ...defs.workspace } : { mode: 'none' },
               mcps: cloneMcpList(defs.mcps),
-              engine: defs.engine === 'agy' || (!defs.engine && defs.model?.startsWith('agy/')) ? 'agy' : defs.engine === 'claude' || (!defs.engine && /^(?:claude|anthropic)\//.test(defs.model || '')) ? 'claude' : 'codex',
+              engine: defs.engine === 'auto' ? 'auto' : defs.engine === 'agy' || (!defs.engine && defs.model?.startsWith('agy/')) ? 'agy' : defs.engine === 'claude' || (!defs.engine && /^(?:claude|anthropic)\//.test(defs.model || '')) ? 'claude' : 'codex',
               model: defs.model || '',
               thinkingLevel: defs.thinkingLevel || '',
               mirrorTelegram: defs.mirrorTelegram !== undefined ? Boolean(defs.mirrorTelegram) : true,
@@ -560,10 +615,10 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
             state.modal = {
               kind: 'project-defaults',
               projectId: proj.id,
-              nodeId: pickDefaultNodeId(proj.defaults?.nodeId),
+              nodeId: proj.defaults?.nodeId === 'auto' ? 'auto' : pickDefaultNodeId(proj.defaults?.nodeId),
               workspace: proj.defaults?.workspace ? { ...proj.defaults.workspace } : { mode: 'none' },
               mcps: cloneMcpList(proj.defaults?.mcps),
-              engine: proj.defaults?.engine === 'agy' || (!proj.defaults?.engine && proj.defaults?.model?.startsWith('agy/')) ? 'agy' : proj.defaults?.engine === 'claude' || (!proj.defaults?.engine && /^(?:claude|anthropic)\//.test(proj.defaults?.model || '')) ? 'claude' : 'codex',
+              engine: proj.defaults?.engine === 'auto' ? 'auto' : proj.defaults?.engine === 'agy' || (!proj.defaults?.engine && proj.defaults?.model?.startsWith('agy/')) ? 'agy' : proj.defaults?.engine === 'claude' || (!proj.defaults?.engine && /^(?:claude|anthropic)\//.test(proj.defaults?.model || '')) ? 'claude' : 'codex',
               model: proj.defaults?.model || '',
               thinkingLevel: proj.defaults?.thinkingLevel || '',
               mirrorTelegram: proj.defaults?.mirrorTelegram !== undefined ? Boolean(proj.defaults.mirrorTelegram) : true,
@@ -1338,7 +1393,7 @@ export function buildProjectsOrConvModal(ctx, m, modalCloseBtn, nodeMenu = null)
       (init.nodeId || nodeId) === nodeId &&
       sameWorkspace(init.workspace, ws) &&
       sameMcpSelection(init.mcps, mcps, state.me?.devices) &&
-      (init.engine === 'agy' ? 'agy' : init.engine === 'claude' ? 'claude' : 'codex') === engine &&
+      (init.engine === 'auto' ? 'auto' : init.engine === 'agy' ? 'agy' : init.engine === 'claude' ? 'claude' : 'codex') === engine &&
       (init.model || '') === effectiveModel &&
       init.thinkingLevel === curThink &&
       Boolean(init.mirrorTelegram !== undefined ? init.mirrorTelegram : true) === curMirrorTg &&

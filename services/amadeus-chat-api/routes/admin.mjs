@@ -192,6 +192,7 @@ export async function handleAdminRoutes({
   accessRequests = null,
   chatOrchestrator = null,
   nodeLimitHistory = null,
+  routing = null,
   safeRestart = null,
   notifyCoreAdmin = null,
   botToken,
@@ -867,6 +868,49 @@ export async function handleAdminRoutes({
       const body = await readJsonBody(req);
       const userDefaults = adminService.updateUserDefaults(body || {});
       sendJson(res, 200, { ok: true, userDefaults });
+      return true;
+    }
+    if (req.method === "GET" && pathname === "/admin/api/routing") {
+      if (!routing) {
+        sendJson(res, 503, { error: "роутинг недоступен" });
+        return true;
+      }
+      const config = routing.getConfig();
+      const snapshot = routing.buildSnapshot({
+        owner,
+        nodes,
+        nodeLimitHistory,
+        includeAllNodes: true,
+      });
+      const evaluation = routing.resolveRoute({
+        owner,
+        nodes,
+        nodeLimitHistory,
+        includeAllNodes: true,
+      });
+      sendJson(res, 200, { ok: true, config, snapshot, evaluation });
+      return true;
+    }
+    if (req.method === "POST" && pathname === "/admin/api/routing") {
+      if (!routing) {
+        sendJson(res, 503, { error: "роутинг недоступен" });
+        return true;
+      }
+      const body = (await readJsonBody(req, 128 * 1024)) || {};
+      const config = routing.updateConfig(body.config || body);
+      const snapshot = routing.buildSnapshot({
+        owner,
+        nodes,
+        nodeLimitHistory,
+        includeAllNodes: true,
+      });
+      const evaluation = routing.resolveRoute({
+        owner,
+        nodes,
+        nodeLimitHistory,
+        includeAllNodes: true,
+      });
+      sendJson(res, 200, { ok: true, config, snapshot, evaluation });
       return true;
     }
     if (req.method === "POST" && pathname === "/admin/api/users/upsert") {

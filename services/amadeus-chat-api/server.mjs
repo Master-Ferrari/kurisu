@@ -34,6 +34,7 @@ import { createPluginMcps } from "./plugin-mcp.mjs";
 import { createClientsRegistry } from "./clients-registry.mjs";
 import { createPluginsRegistry } from "./plugins-registry.mjs";
 import { createProjectsStore } from "./projects.mjs";
+import { createRoutingStore } from "./routing.mjs";
 import { createConsoleSessions } from "./routes/console.mjs";
 import { ownerFileRequest } from "./routes/owner-files.mjs";
 import { handleAdminRoutes } from "./routes/admin.mjs";
@@ -129,6 +130,7 @@ export function createChatApiServer({
   accessRequestsPath = null,
   selfChatPath = null,
   projectsPath = null,
+  routingPath = null,
   pluginsDir = null,
   clientsDir = null,
   artifactsPath = null,
@@ -264,6 +266,7 @@ export function createChatApiServer({
   });
   const selfChat = createSelfChatStore({ filePath: selfChatPath });
   const projectsStore = createProjectsStore({ filePath: projectsPath });
+  const routing = createRoutingStore({ filePath: routingPath, clock });
   const pluginsRegistry = createPluginsRegistry({
     pluginsDir,
     clock,
@@ -670,6 +673,8 @@ export function createChatApiServer({
           claudeEngine,
           adminService,
           userLimits,
+          routing,
+          nodeLimitHistory,
           projectsStore,
           pluginsRegistry,
           clientsRegistry,
@@ -719,6 +724,7 @@ export function createChatApiServer({
           accessRequests,
           chatOrchestrator,
           nodeLimitHistory,
+          routing,
           safeRestart,
           notifyCoreAdmin,
           botToken,
@@ -892,6 +898,8 @@ export function createChatApiServer({
           claudeEngine,
           adminService,
           userLimits,
+          routing,
+          nodeLimitHistory,
           selfChat,
           projectsStore,
           mediaStore,
@@ -1020,7 +1028,7 @@ export function createChatApiServer({
   };
   server.on("close", shutdown);
 
-  return { server, nodes, workspaces, nodeLimitHistory, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, clientsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
+  return { server, nodes, workspaces, nodeLimitHistory, routing, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, clientsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -1069,6 +1077,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     accessRequestsPath: path.join(dataDir, "access-requests.json"),
     selfChatPath: path.join(dataDir, "self-chat.json"),
     projectsPath: path.join(dataDir, "projects.json"),
+    routingPath: path.join(dataDir, "routing.json"),
     pluginsDir: path.join(dataDir, "plugins"),
     clientsDir: path.join(dataDir, "clients"),
     artifactsPath: path.join(dataDir, "artifacts.json"),

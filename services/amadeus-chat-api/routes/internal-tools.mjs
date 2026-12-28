@@ -296,6 +296,8 @@ export async function handleInternalToolsRoutes({
   claudeEngine = null,
   adminService,
   userLimits = null,
+  routing = null,
+  nodeLimitHistory = null,
   projectsStore,
   pluginsRegistry = null,
   clientsRegistry = null,
@@ -1717,6 +1719,7 @@ export async function handleInternalToolsRoutes({
         ({ session: created } = await createDialog({
           owner: scope.owner, body: { title, projectId, engine, model }, caller: callerSession,
           nodes, db, projectsStore, adminService, userLimits, agyEngine, codexEngine, claudeEngine, telegramBridge, eventBus,
+          routing, nodeLimitHistory,
         }));
       } catch (err) {
         sendJson(res, 200, { ok: false, error: err.message });

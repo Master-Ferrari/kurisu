@@ -438,16 +438,27 @@ export function buildChatSettingsCardItems(
   return { width: w, height: h, items };
 }
 
-function nodeMenu(nodes, nodeId, onSelect, short = false) {
+function nodeMenu(nodes, nodeId, onSelect, short = false, opts = {}) {
   if (nodes.length < 2) return null;
-  const label = nodes.find(n => n.id === nodeId)?.name || nodeId;
+  const allowAuto = Boolean(opts?.allowAuto);
+  const isAuto = allowAuto && nodeId === 'auto';
+  const label = isAuto ? 'авто' : (nodes.find(n => n.id === nodeId)?.name || nodeId);
   const text = short ? '[' + label + ']' : '[нода:' + label + ']';
-  return {
-    type: 'menu', compact: true, text, width: textWidth(text), color: PALETTE.muted,
-    options: nodes.map(n => ({
+  const options = [
+    ...(allowAuto
+      ? [{
+          text: (isAuto ? '● ' : '  ') + 'авто',
+          onActivate: () => { if (nodeId !== 'auto') return onSelect('auto'); },
+        }]
+      : []),
+    ...nodes.map(n => ({
       text: (n.id === nodeId ? '● ' : '  ') + (n.name || n.id) + (n.online ? '' : ' · недоступна'),
       onActivate: () => { if (n.id !== nodeId) return onSelect(n.id); },
     })),
+  ];
+  return {
+    type: 'menu', compact: true, text, width: textWidth(text), color: PALETTE.muted,
+    options,
   };
 }
 
@@ -1831,17 +1842,42 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
   if (m.kind === 'new-project') {
     const nodes = state.nodes || [];
-    const node = nodes.find(n => n.id === m.nodeId) || nodes.find(n => n.online && n.mine) || nodes.find(n => n.online) || nodes.find(n => n.mine) || nodes[0];
-    const nodeId = node?.id || 'nd1';
-    const models = nodeId === 'nd1' ? state.models : state.nodeModels?.[nodeId] || [];
+    const isAutoNode = m.nodeId === 'auto';
+    const node = isAutoNode
+      ? null
+      : (nodes.find(n => n.id === m.nodeId) || nodes.find(n => n.online && n.mine) || nodes.find(n => n.online) || nodes.find(n => n.mine) || nodes[0]);
+    const nodeId = isAutoNode ? 'auto' : (node?.id || 'nd1');
     const canCodex = node?.engines.includes('codex') ?? (state.me?.codexEnabled !== false);
     const canAgy = node?.engines.includes('agy') ?? Boolean(state.me?.agyEnabled);
     const canClaude = node?.engines.includes('claude') ?? Boolean(state.me?.claudeEnabled);
-    const allowedEngines = node?.engines?.length
-      ? node.engines.filter((e) => e === 'codex' || e === 'agy' || e === 'claude')
-      : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
-    const unavailable = !node?.online || (nodeId !== 'nd1' && !state.nodeModels?.[nodeId]);
-    const engine = allowedEngines.includes(m.engine) ? m.engine : (allowedEngines[0] || 'codex');
+    const allowedEngines = isAutoNode
+      ? (() => {
+          const onlineNodes = nodes.filter(n => n.online && n.engines?.length);
+          const pool = onlineNodes.length ? onlineNodes : nodes;
+          const set = new Set();
+          for (const n of pool) {
+            for (const e of (n.engines || [])) {
+              if (e === 'codex' || e === 'agy' || e === 'claude') set.add(e);
+            }
+          }
+          const arr = ['codex', 'agy', 'claude'].filter(e => set.has(e));
+          return arr.length ? arr : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
+        })()
+      : node?.engines?.length
+        ? node.engines.filter((e) => e === 'codex' || e === 'agy' || e === 'claude')
+        : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
+    const isAutoEngine = m.engine === 'auto';
+    const engine = isAutoEngine ? 'auto' : (allowedEngines.includes(m.engine) ? m.engine : (allowedEngines[0] || 'codex'));
+    const modelsNode = isAutoNode
+      ? (nodes.find(n => n.online && (isAutoEngine || n.engines?.includes(engine))) || nodes.find(n => n.online) || nodes[0])
+      : node;
+    const modelsNodeId = modelsNode?.id || 'nd1';
+    const models = isAutoEngine
+      ? []
+      : (modelsNodeId === 'nd1' ? state.models : state.nodeModels?.[modelsNodeId] || state.models || []);
+    const unavailable = isAutoNode
+      ? (nodes.length > 0 && !nodes.some(n => n.online && (isAutoEngine || n.engines?.includes(engine))))
+      : (!node?.online || (!isAutoEngine && nodeId !== 'nd1' && !state.nodeModels?.[nodeId]));
     const w = Math.min(state.cols - 4, 66);
 
     // Keep the same grid when the selected workspace, model or node changes.
@@ -1880,11 +1916,23 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const mcps = Array.isArray(m.mcps) ? m.mcps : [];
     const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText), rightWidth);
 
-    const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
-      modelPicker(models, engine, m, draw);
+    const autoThinkLevels = ['', 'low', 'medium', 'high', 'xhigh'];
+    const pickedModel = isAutoEngine
+      ? {
+          effectiveModel: '',
+          modelName: 'авто',
+          curThink: m.thinkingLevel || '',
+          modelOptions: [],
+          thinkOptions: autoThinkLevels.map(lv => ({
+            text: ((m.thinkingLevel || '') === lv ? '● ' : '  ') + (lv || 'авто'),
+            onActivate: () => { m.thinkingLevel = lv; draw(); },
+          })),
+        }
+      : modelPicker(models, engine, m, draw);
+    const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } = pickedModel;
     const modelLbl = fitButton(`[модель:${modelName}]`, leftWidth);
     const modelMenuW = textWidth(modelLbl);
-    const thinkLbl = fitButton(`[усердие:${curThink}]`, rightWidth);
+    const thinkLbl = fitButton(`[усердие:${curThink || 'авто'}]`, rightWidth);
     const thinkMenuW = textWidth(thinkLbl);
 
     const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
@@ -1908,9 +1956,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       m.model = '';
       m.thinkingLevel = '';
       draw();
-    });
-    const engineLabel = engine === 'agy' ? '[движок:agy]' : engine === 'claude' ? '[движок:cld]' : '[движок:cdx]';
-    const hint = unavailable ? (!state.nodes ? 'загрузка нод…' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
+    }, false, { allowAuto: true });
+    const engineLabel = engine === 'auto' ? '[движок:авто]' : engine === 'agy' ? '[движок:agy]' : engine === 'claude' ? '[движок:cld]' : '[движок:cdx]';
+    const hint = unavailable ? (!state.nodes ? 'загрузка нод…' : isAutoNode ? 'нет подходящих нод в сети' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
+      : isAutoNode || isAutoEngine ? 'маршрут выберется по схеме роутинга'
       : engine === 'agy' ? 'agy не поддерживает откат сообщений'
       : engine === 'claude' ? 'claude не поддерживает откат сообщений' : '';
     const readIntroWords = m.readIntroWords !== false;
@@ -2002,15 +2051,26 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     modalItems.push({
       id: 'np-engine', type: 'menu', compact: true, x: engineX, y: engineY,
       width: textWidth(engineLabel), text: engineLabel, label: 'движок диалога',
-      options: allowedEngines.map(e => ({
-        text: (engine === e ? '● ' : '  ') + (e === 'agy' ? 'agy' : e === 'claude' ? 'cld' : 'cdx'),
-        onActivate: () => {
-          m.engine = e;
-          m.model = '';
-          m.thinkingLevel = '';
-          draw();
+      options: [
+        {
+          text: (engine === 'auto' ? '● ' : '  ') + 'авто',
+          onActivate: () => {
+            m.engine = 'auto';
+            m.model = '';
+            m.thinkingLevel = '';
+            draw();
+          },
         },
-      })),
+        ...allowedEngines.map(e => ({
+          text: (engine === e ? '● ' : '  ') + (e === 'agy' ? 'agy' : e === 'claude' ? 'cld' : 'cdx'),
+          onActivate: () => {
+            m.engine = e;
+            m.model = '';
+            m.thinkingLevel = '';
+            draw();
+          },
+        })),
+      ],
     });
     modalItems.push(
       {
@@ -2022,6 +2082,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         width: modelMenuW,
         text: modelLbl,
         label: 'модель диалога',
+        disabled: Boolean(isAutoEngine),
         options: modelOptions,
       },
       {
@@ -2121,26 +2182,54 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
   if (m.kind === 'transfer-dialog') {
     const nodes = Array.isArray(state.nodes) ? state.nodes.filter(Boolean) : [];
-    const node =
-      nodes.find((n) => n.id === m.nodeId) ||
-      nodes.find((n) => n.online && n.mine) ||
-      nodes.find((n) => n.online) ||
-      nodes.find((n) => n.mine) ||
-      nodes[0] ||
-      null;
-    const nodeId = node?.id || m.nodeId || 'nd1';
-    const models = state.nodeModels?.[nodeId] || (nodeId === 'nd1' ? state.models : null) || [];
+    const isAutoNode = m.nodeId === 'auto';
+    const node = isAutoNode
+      ? null
+      : (
+          nodes.find((n) => n.id === m.nodeId) ||
+          nodes.find((n) => n.online && n.mine) ||
+          nodes.find((n) => n.online) ||
+          nodes.find((n) => n.mine) ||
+          nodes[0] ||
+          null
+        );
+    const nodeId = isAutoNode ? 'auto' : (node?.id || m.nodeId || 'nd1');
     const canCodex = node?.engines?.includes('codex') ?? (state.me?.codexEnabled !== false);
     const canAgy = node?.engines?.includes('agy') ?? Boolean(state.me?.agyEnabled);
     const canClaude = node?.engines?.includes('claude') ?? Boolean(state.me?.claudeEnabled);
-    const allowedEngines = node?.engines?.length
-      ? node.engines.filter((e) => e === 'codex' || e === 'agy' || e === 'claude')
-      : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
+    const allowedEngines = isAutoNode
+      ? (() => {
+          const onlineNodes = nodes.filter(n => n.online && n.engines?.length);
+          const pool = onlineNodes.length ? onlineNodes : nodes;
+          const set = new Set();
+          for (const n of pool) {
+            for (const e of (n.engines || [])) {
+              if (e === 'codex' || e === 'agy' || e === 'claude') set.add(e);
+            }
+          }
+          const arr = ['codex', 'agy', 'claude'].filter(e => set.has(e));
+          return arr.length ? arr : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
+        })()
+      : node?.engines?.length
+        ? node.engines.filter((e) => e === 'codex' || e === 'agy' || e === 'claude')
+        : [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
+    const isAutoEngine = m.engine === 'auto';
+    const engine = isAutoEngine ? 'auto' : (allowedEngines.includes(m.engine) ? m.engine : (allowedEngines[0] || 'codex'));
+    const modelsNode = isAutoNode
+      ? (nodes.find(n => n.online && (isAutoEngine || n.engines?.includes(engine))) || nodes.find(n => n.online) || nodes[0])
+      : node;
+    const modelsNodeId = modelsNode?.id || 'nd1';
+    const models = isAutoEngine
+      ? []
+      : (state.nodeModels?.[modelsNodeId] || (modelsNodeId === 'nd1' ? state.models : null) || state.models || []);
     const hasNodeCatalog = Boolean(
-      Array.isArray(state.nodeModels?.[nodeId]) || (nodeId === 'nd1' && Array.isArray(state.models) && state.models.length)
+      isAutoEngine ||
+      Array.isArray(state.nodeModels?.[modelsNodeId]) ||
+      (modelsNodeId === 'nd1' && Array.isArray(state.models) && state.models.length)
     );
-    const unavailable = (nodes.length > 0 && !node?.online) || (Boolean(node?.online) && !hasNodeCatalog);
-    const engine = allowedEngines.includes(m.engine) ? m.engine : (allowedEngines[0] || 'codex');
+    const unavailable = isAutoNode
+      ? (nodes.length > 0 && !nodes.some(n => n.online && (isAutoEngine || n.engines?.includes(engine))))
+      : ((nodes.length > 0 && !node?.online) || (Boolean(node?.online) && !hasNodeCatalog));
 
     const w = Math.max(24, Math.min(state.cols - 4, 54));
     const fieldWidth = Math.max(16, w - 6);
@@ -2150,29 +2239,53 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const rightWidth = paired ? Math.max(10, w - 3 - secondX) : fieldWidth;
     const fitButton = (text, width = fieldWidth) => `[${fitText(text.slice(1, -1), Math.max(4, width - 2), true)}]`;
 
-    const nodeName = node?.name || nodeId;
+    const nodeName = isAutoNode ? 'авто' : (node?.name || nodeId);
     const nodeBtnText = fitButton(`[нода:${nodeName}]`, leftWidth);
-    const nodeOptions = (nodes.length ? nodes : [{ id: nodeId, name: nodeName, online: true }]).map((n) => ({
-      text: (n.id === nodeId ? '● ' : '  ') + (n.name || n.id) + (n.online ? '' : ' · недоступна'),
-      onActivate: () => {
-        if (n.id === nodeId) return;
-        m.nodeId = n.id;
-        m.model = '';
-        m.thinkingLevel = '';
-        draw();
+    const nodeOptions = [
+      {
+        text: (isAutoNode ? '● ' : '  ') + 'авто',
+        onActivate: () => {
+          if (m.nodeId === 'auto') return;
+          m.nodeId = 'auto';
+          m.model = '';
+          m.thinkingLevel = '';
+          draw();
+        },
       },
-    }));
+      ...(nodes.length ? nodes : [{ id: nodeId === 'auto' ? 'nd1' : nodeId, name: nodeName, online: true }]).map((n) => ({
+        text: (!isAutoNode && n.id === nodeId ? '● ' : '  ') + (n.name || n.id) + (n.online ? '' : ' · недоступна'),
+        onActivate: () => {
+          if (!isAutoNode && n.id === nodeId) return;
+          m.nodeId = n.id;
+          m.model = '';
+          m.thinkingLevel = '';
+          draw();
+        },
+      })),
+    ];
 
-    const engineShort = engine === 'agy' ? 'agy' : engine === 'claude' ? 'cld' : 'cdx';
+    const engineShort = engine === 'auto' ? 'авто' : engine === 'agy' ? 'agy' : engine === 'claude' ? 'cld' : 'cdx';
     const engineBtnText = fitButton(`[движок:${engineShort}]`, paired ? rightWidth : fieldWidth);
 
-    const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } =
-      modelPicker(models, engine, m, draw);
+    const autoThinkLevels = ['', 'low', 'medium', 'high', 'xhigh'];
+    const pickedModel = isAutoEngine
+      ? {
+          effectiveModel: '',
+          modelName: 'авто',
+          curThink: m.thinkingLevel || '',
+          modelOptions: [],
+          thinkOptions: autoThinkLevels.map(lv => ({
+            text: ((m.thinkingLevel || '') === lv ? '● ' : '  ') + (lv || 'авто'),
+            onActivate: () => { m.thinkingLevel = lv; draw(); },
+          })),
+        }
+      : modelPicker(models, engine, m, draw);
+    const { effectiveModel, modelName, curThink, modelOptions, thinkOptions } = pickedModel;
     const modelLbl = fitButton(`[модель:${modelName}]`, leftWidth);
-    const thinkLbl = fitButton(`[усердие:${curThink}]`, paired ? rightWidth : fieldWidth);
+    const thinkLbl = fitButton(`[усердие:${curThink || 'авто'}]`, paired ? rightWidth : fieldWidth);
 
     const hint = unavailable
-      ? (!state.nodes ? 'загрузка нод…' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
+      ? (!state.nodes ? 'загрузка нод…' : isAutoNode ? 'нет подходящих нод в сети' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
       : 'переезд сбрасывает только kv-кэш';
     const hintLines = wrapWords(hint, fieldWidth).slice(0, 3);
 
@@ -2250,15 +2363,26 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           width: textWidth(engineBtnText),
           text: engineBtnText,
           label: 'движок диалога',
-          options: allowedEngines.map((e) => ({
-            text: (engine === e ? '● ' : '  ') + (e === 'agy' ? 'agy' : e === 'claude' ? 'cld' : 'cdx'),
-            onActivate: () => {
-              m.engine = e;
-              m.model = '';
-              m.thinkingLevel = '';
-              draw();
+          options: [
+            {
+              text: (engine === 'auto' ? '● ' : '  ') + 'авто',
+              onActivate: () => {
+                m.engine = 'auto';
+                m.model = '';
+                m.thinkingLevel = '';
+                draw();
+              },
             },
-          })),
+            ...allowedEngines.map((e) => ({
+              text: (engine === e ? '● ' : '  ') + (e === 'agy' ? 'agy' : e === 'claude' ? 'cld' : 'cdx'),
+              onActivate: () => {
+                m.engine = e;
+                m.model = '';
+                m.thinkingLevel = '';
+                draw();
+              },
+            })),
+          ],
         },
         {
           id: 'tr-model',
@@ -2269,6 +2393,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           width: textWidth(modelLbl),
           text: modelLbl,
           label: 'модель диалога',
+          disabled: Boolean(isAutoEngine),
           options: modelOptions,
         },
         {

@@ -53,7 +53,7 @@ async function resolveDialogModel(engine, model, caller, projectModel, engines, 
 
 export async function createDialog({
   nodes, owner, body, caller = null, db, projectsStore, adminService, userLimits = null, agyEngine, codexEngine, claudeEngine = null,
-  telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys,
+  telegramBridge, eventBus, resolveRequestedWorkspace, legacyBranchKeys, routing = null, nodeLimitHistory = null,
 }) {
   const projectId = String((body.projectId === undefined ? caller?.projectId : body.projectId) || "").trim();
   const project = projectId ? projectsStore.getForOwner(projectId, owner) : null;
@@ -61,38 +61,62 @@ export async function createDialog({
   const baseDefs = project ? project.defaults : projectsStore.getUngroupedDefaults(owner);
 
   const explicitEngineRaw = body.engine !== undefined && body.engine !== null ? String(body.engine).trim().toLowerCase() : "";
-  if (explicitEngineRaw && !["codex", "agy", "claude", "openclaw"].includes(explicitEngineRaw)) {
+  if (explicitEngineRaw && !["auto", "codex", "agy", "claude", "openclaw"].includes(explicitEngineRaw)) {
     throw new Error("Неизвестный движок");
   }
   const rawDesiredEngine = String(body.engine || caller?.engine || body.preferredEngine || baseDefs?.engine || "").trim().toLowerCase();
+  const wantAutoEngine = explicitEngineRaw === "auto" || (!explicitEngineRaw && rawDesiredEngine === "auto");
   const desiredEngine = rawDesiredEngine === "openclaw"
     ? "codex"
     : ["codex", "agy", "claude"].includes(rawDesiredEngine)
       ? rawDesiredEngine
       : "";
 
-  const explicitNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
-  const preferredNodeId = String(caller?.nodeId || body.preferredNodeId || baseDefs?.nodeId || "").trim();
-  let nodeId = explicitNodeId || preferredNodeId || "nd1";
+  const rawExplicitNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
+  const rawPreferredNodeId = String(caller?.nodeId || body.preferredNodeId || baseDefs?.nodeId || "").trim();
+  const wantAutoNode = rawExplicitNodeId.toLowerCase() === "auto" || (!rawExplicitNodeId && rawPreferredNodeId.toLowerCase() === "auto");
+  const explicitNodeId = rawExplicitNodeId.toLowerCase() === "auto" ? "" : rawExplicitNodeId;
+  const preferredNodeId = rawPreferredNodeId.toLowerCase() === "auto" ? "" : rawPreferredNodeId;
+
+  let routedNodeId = "";
+  let routedEngine = "";
+  if ((wantAutoNode || wantAutoEngine) && routing?.resolveRoute) {
+    const fixedNodeId = wantAutoNode ? "" : (explicitNodeId || preferredNodeId);
+    const fixedEngine = wantAutoEngine ? "" : (explicitEngineRaw && explicitEngineRaw !== "auto" ? (explicitEngineRaw === "openclaw" ? "codex" : explicitEngineRaw) : desiredEngine);
+    const routeRes = routing.resolveRoute({
+      owner,
+      nodes,
+      nodeLimitHistory,
+      fixedNodeId,
+      fixedEngine,
+    });
+    if (routeRes?.selected) {
+      if (wantAutoNode || !explicitNodeId) routedNodeId = routeRes.selected.nodeId || "";
+      if (wantAutoEngine || !explicitEngineRaw) routedEngine = routeRes.selected.engine || "";
+    }
+  }
+
+  let nodeId = routedNodeId || explicitNodeId || preferredNodeId || "nd1";
   let fellBackNode = false;
-  if (!explicitNodeId && nodes?.inspect) {
+  if (!routedNodeId && !explicitNodeId && nodes?.inspect) {
     const candidateInfo = preferredNodeId ? nodes.inspect(owner, preferredNodeId) : null;
     const candidateOk = Boolean(
       candidateInfo &&
       candidateInfo.online &&
       candidateInfo.engines?.length &&
-      (!explicitEngineRaw || !desiredEngine || candidateInfo.engines.includes(desiredEngine))
+      (!explicitEngineRaw || wantAutoEngine || !desiredEngine || candidateInfo.engines.includes(desiredEngine))
     );
     if (!candidateOk) {
       const accessible = nodes.list?.(owner) || [];
       const online = accessible.filter((n) => n.online && n.engines?.length);
-      const withEngine = desiredEngine ? online.filter((n) => n.engines.includes(desiredEngine)) : [];
+      const targetEng = routedEngine || desiredEngine;
+      const withEngine = targetEng ? online.filter((n) => n.engines.includes(targetEng)) : [];
       const fallback =
         withEngine.find((n) => n.mine) ||
         withEngine[0] ||
         online.find((n) => n.mine) ||
         online[0] ||
-        (desiredEngine && accessible.find((n) => n.mine && n.engines?.includes(desiredEngine))) ||
+        (targetEng && accessible.find((n) => n.mine && n.engines?.includes(targetEng))) ||
         accessible.find((n) => n.mine) ||
         accessible[0];
       if (fallback?.id) {
@@ -112,10 +136,10 @@ export async function createDialog({
     ...(agyAllowed ? ["agy"] : []),
     ...(claudeAllowed ? ["claude"] : []),
   ];
-  let requested = desiredEngine;
+  let requested = routedEngine || desiredEngine;
   if (!requested) {
     requested = allowedOrder[0] || "codex";
-  } else if (!explicitEngineRaw && (!caller?.engine || fellBackNode) && !allowedOrder.includes(requested) && allowedOrder.length) {
+  } else if ((!explicitEngineRaw || wantAutoEngine) && (!caller?.engine || fellBackNode || wantAutoEngine) && !allowedOrder.includes(requested) && allowedOrder.length) {
     requested = allowedOrder[0];
   }
   const engine = requested === "agy" ? "agy" : requested === "claude" ? "claude" : "codex";
@@ -250,40 +274,66 @@ export async function resolveTargetRoute({
   agyEngine,
   codexEngine,
   claudeEngine = null,
+  routing = null,
+  nodeLimitHistory = null,
 }) {
   const explicitEngineRaw = body.engine !== undefined && body.engine !== null ? String(body.engine).trim().toLowerCase() : "";
-  if (explicitEngineRaw && !["codex", "agy", "claude", "openclaw"].includes(explicitEngineRaw)) {
+  if (explicitEngineRaw && !["auto", "codex", "agy", "claude", "openclaw"].includes(explicitEngineRaw)) {
     throw new Error("Неизвестный движок");
   }
   const rawDesiredEngine = String(body.engine || caller?.engine || body.preferredEngine || baseDefs?.engine || "").trim().toLowerCase();
+  const wantAutoEngine = explicitEngineRaw === "auto" || (!explicitEngineRaw && rawDesiredEngine === "auto");
   const desiredEngine = rawDesiredEngine === "openclaw"
     ? "codex"
     : ["codex", "agy", "claude"].includes(rawDesiredEngine)
       ? rawDesiredEngine
       : "";
 
-  const explicitNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
-  const preferredNodeId = String(caller?.nodeId || body.preferredNodeId || baseDefs?.nodeId || "").trim();
-  let nodeId = explicitNodeId || preferredNodeId || "nd1";
+  const rawExplicitNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
+  const rawPreferredNodeId = String(caller?.nodeId || body.preferredNodeId || baseDefs?.nodeId || "").trim();
+  const wantAutoNode = rawExplicitNodeId.toLowerCase() === "auto" || (!rawExplicitNodeId && rawPreferredNodeId.toLowerCase() === "auto");
+  const explicitNodeId = rawExplicitNodeId.toLowerCase() === "auto" ? "" : rawExplicitNodeId;
+  const preferredNodeId = rawPreferredNodeId.toLowerCase() === "auto" ? "" : rawPreferredNodeId;
+
+  let routedNodeId = "";
+  let routedEngine = "";
+  if ((wantAutoNode || wantAutoEngine) && routing?.resolveRoute) {
+    const fixedNodeId = wantAutoNode ? "" : (explicitNodeId || preferredNodeId);
+    const fixedEngine = wantAutoEngine ? "" : (explicitEngineRaw && explicitEngineRaw !== "auto" ? (explicitEngineRaw === "openclaw" ? "codex" : explicitEngineRaw) : desiredEngine);
+    const routeRes = routing.resolveRoute({
+      owner,
+      nodes,
+      nodeLimitHistory,
+      fixedNodeId,
+      fixedEngine,
+    });
+    if (routeRes?.selected) {
+      if (wantAutoNode || !explicitNodeId) routedNodeId = routeRes.selected.nodeId || "";
+      if (wantAutoEngine || !explicitEngineRaw) routedEngine = routeRes.selected.engine || "";
+    }
+  }
+
+  let nodeId = routedNodeId || explicitNodeId || preferredNodeId || "nd1";
   let fellBackNode = false;
-  if (!explicitNodeId && nodes?.inspect) {
+  if (!routedNodeId && !explicitNodeId && nodes?.inspect) {
     const candidateInfo = preferredNodeId ? nodes.inspect(owner, preferredNodeId) : null;
     const candidateOk = Boolean(
       candidateInfo &&
       candidateInfo.online &&
       candidateInfo.engines?.length &&
-      (!explicitEngineRaw || !desiredEngine || candidateInfo.engines.includes(desiredEngine))
+      (!explicitEngineRaw || wantAutoEngine || !desiredEngine || candidateInfo.engines.includes(desiredEngine))
     );
     if (!candidateOk) {
       const accessible = nodes.list?.(owner) || [];
       const online = accessible.filter((n) => n.online && n.engines?.length);
-      const withEngine = desiredEngine ? online.filter((n) => n.engines.includes(desiredEngine)) : [];
+      const targetEng = routedEngine || desiredEngine;
+      const withEngine = targetEng ? online.filter((n) => n.engines.includes(targetEng)) : [];
       const fallback =
         withEngine.find((n) => n.mine) ||
         withEngine[0] ||
         online.find((n) => n.mine) ||
         online[0] ||
-        (desiredEngine && accessible.find((n) => n.mine && n.engines?.includes(desiredEngine))) ||
+        (targetEng && accessible.find((n) => n.mine && n.engines?.includes(targetEng))) ||
         accessible.find((n) => n.mine) ||
         accessible[0];
       if (fallback?.id) {
@@ -303,10 +353,10 @@ export async function resolveTargetRoute({
     ...(agyAllowed ? ["agy"] : []),
     ...(claudeAllowed ? ["claude"] : []),
   ];
-  let requested = desiredEngine;
+  let requested = routedEngine || desiredEngine;
   if (!requested) {
     requested = allowedOrder[0] || "codex";
-  } else if (!explicitEngineRaw && (!caller?.engine || fellBackNode) && !allowedOrder.includes(requested) && allowedOrder.length) {
+  } else if ((!explicitEngineRaw || wantAutoEngine) && (!caller?.engine || fellBackNode || wantAutoEngine) && !allowedOrder.includes(requested) && allowedOrder.length) {
     requested = allowedOrder[0];
   }
   const engine = requested === "agy" ? "agy" : requested === "claude" ? "claude" : "codex";
@@ -370,6 +420,8 @@ export async function transferDialog({
   eventBus,
   resolveRequestedWorkspace,
   legacyBranchKeys,
+  routing = null,
+  nodeLimitHistory = null,
 }) {
   const srcKey = String(sourceKey || body.sourceKey || "").trim();
   if (!srcKey || srcKey.startsWith("self:")) {
@@ -437,6 +489,8 @@ export async function transferDialog({
       eventBus,
       resolveRequestedWorkspace,
       legacyBranchKeys,
+      routing,
+      nodeLimitHistory,
     });
     const toRoute = formatTransferRoute(nodes, owner, created.session.nodeId, created.session.engine);
     const transferMessage = db.appendMessage({
@@ -507,6 +561,8 @@ export async function transferDialog({
     agyEngine,
     codexEngine,
     claudeEngine,
+    routing,
+    nodeLimitHistory,
   });
 
   nodes?.checkWorkspace(resolved.nodeId, src.workspace || { mode: "none" });

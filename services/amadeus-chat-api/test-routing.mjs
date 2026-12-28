@@ -1,0 +1,421 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { registerHooks } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import {
+  defaultRoutingConfig,
+  evaluateRouting,
+  formatActionSummary,
+  formatConditionSummary,
+  normalizeRoutingConfig,
+} from "./public/modules/routing-engine.js";
+import { createRoutingStore } from "./routing.mjs";
+import { createChatApiServer } from "./server.mjs";
+import { buildRoutingTabItems, createRoutingState } from "./public/modules/admin-routing.js";
+
+function installAppResolveHook(t) {
+  const hook = registerHooks({
+    resolve(spec, ctx, next) {
+      if (spec.startsWith("/app/")) {
+        return next(new URL("./public/" + spec.slice(5), import.meta.url).href, ctx);
+      }
+      return next(spec, ctx);
+    },
+  });
+  t.after(() => hook.deregister());
+}
+
+function makeSnapshot(entries) {
+  return entries.map((e) => ({
+    nodeId: e.nodeId || "nd5",
+    nodeName: e.nodeName || e.nodeId || "nd5",
+    online: e.online !== false,
+    mine: Boolean(e.mine),
+    engine: e.engine,
+    remainingPercent: e.remainingPercent === undefined ? 50 : e.remainingPercent,
+  }));
+}
+
+test("routing-engine evaluates user's agy / claude<30% / max_limit cascade accurately", () => {
+  const cfg = defaultRoutingConfig();
+
+  // 1. agy available -> picks agy
+  const r1 = evaluateRouting(cfg, makeSnapshot([
+    { engine: "agy", remainingPercent: 80 },
+    { engine: "codex", remainingPercent: 90 },
+    { engine: "claude", remainingPercent: 95 },
+  ]));
+  assert.equal(r1.selected?.engine, "agy");
+  assert.equal(r1.fallback, false);
+  assert.equal(r1.trace[0].status, "matched");
+  assert.equal(r1.trace[1].status, "skipped");
+  assert.equal(r1.trace[2].status, "skipped");
+
+  // 2. agy exhausted (0%), claude 24% (<30%), codex 60% -> step 2 picks codex first
+  const r2 = evaluateRouting(cfg, makeSnapshot([
+    { engine: "agy", remainingPercent: 0 },
+    { engine: "codex", remainingPercent: 60 },
+    { engine: "claude", remainingPercent: 24 },
+  ]));
+  assert.equal(r2.selected?.engine, "codex");
+  assert.equal(r2.trace[0].status, "miss");
+  assert.equal(r2.trace[1].status, "matched");
+  assert.equal(r2.trace[2].status, "skipped");
+
+  // 3. agy exhausted, claude 24% (<30%), codex ALSO 0% -> step 2 falls back to claude
+  const r3 = evaluateRouting(cfg, makeSnapshot([
+    { engine: "agy", remainingPercent: 0 },
+    { engine: "codex", remainingPercent: 0 },
+    { engine: "claude", remainingPercent: 24 },
+  ]));
+  assert.equal(r3.selected?.engine, "claude");
+  assert.equal(r3.trace[1].status, "matched");
+
+  // 4. agy exhausted, claude 70% (>=30%), codex 50% -> step 3 max_limit picks claude
+  const r4 = evaluateRouting(cfg, makeSnapshot([
+    { engine: "agy", remainingPercent: 0 },
+    { engine: "codex", remainingPercent: 50 },
+    { engine: "claude", remainingPercent: 70 },
+  ]));
+  assert.equal(r4.selected?.engine, "claude");
+  assert.equal(r4.trace[1].status, "miss");
+  assert.equal(r4.trace[2].status, "matched");
+
+  // 5. agy exhausted, claude 45% (>=30%), codex 80% -> step 3 max_limit picks codex
+  const r5 = evaluateRouting(cfg, makeSnapshot([
+    { engine: "agy", remainingPercent: 0 },
+    { engine: "codex", remainingPercent: 80 },
+    { engine: "claude", remainingPercent: 45 },
+  ]));
+  assert.equal(r5.selected?.engine, "codex");
+  assert.equal(r5.trace[2].status, "matched");
+});
+
+test("routing-engine supports negate, weighted percent split, and node/engine constraints", () => {
+  const cfg = normalizeRoutingConfig({
+    rules: [
+      {
+        id: "r_neg",
+        enabled: true,
+        when: { kind: "available", negate: true, target: "agy" },
+        then: {
+          kind: "percent",
+          targets: [
+            { engine: "codex", weight: 70 },
+            { engine: "claude", weight: 30 },
+          ],
+        },
+      },
+      {
+        id: "r_agy",
+        enabled: true,
+        when: { kind: "always" },
+        then: { kind: "pick", targets: [{ engine: "agy" }] },
+      },
+    ],
+  });
+
+  const snap = makeSnapshot([
+    { nodeId: "nd5", engine: "agy", remainingPercent: 0 },
+    { nodeId: "nd5", engine: "codex", remainingPercent: 50 },
+    { nodeId: "nd5", engine: "claude", remainingPercent: 80 },
+    { nodeId: "nd6", engine: "codex", remainingPercent: 90 },
+  ]);
+
+  // roll 0.5 -> 0.5 * 100 = 50 <= 70 -> codex, and picks nd6 (90% > 50%)!
+  const pickCdx = evaluateRouting(cfg, snap, { random: () => 0.5 });
+  assert.equal(pickCdx.selected?.engine, "codex");
+  assert.equal(pickCdx.selected?.nodeId, "nd6");
+
+  // roll 0.8 -> 80 > 70 -> claude on nd5
+  const pickCld = evaluateRouting(cfg, snap, { random: () => 0.8 });
+  assert.equal(pickCld.selected?.engine, "claude");
+  assert.equal(pickCld.selected?.nodeId, "nd5");
+
+  // Fixed node nd5 + auto engine -> codex on nd5 (not nd6)
+  const fixedNode = evaluateRouting(cfg, snap, { fixedNodeId: "nd5", random: () => 0.2 });
+  assert.equal(fixedNode.selected?.nodeId, "nd5");
+  assert.equal(fixedNode.selected?.engine, "codex");
+
+  // Auto node + fixed engine codex -> picks nd6 (higher remaining %)
+  const fixedEng = evaluateRouting(cfg, snap, { fixedEngine: "codex", random: () => 0.9 });
+  assert.equal(fixedEng.selected?.engine, "codex");
+  assert.equal(fixedEng.selected?.nodeId, "nd6");
+
+  // Human-readable summaries
+  assert.equal(formatConditionSummary(cfg.rules[0].when), "agy недоступен");
+  assert.equal(formatActionSummary(cfg.rules[0].then), "70% cdx · 30% cld");
+});
+
+test("routing store persists config and HTTP API + auto dialog/transfer routing work end-to-end", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-routing-test-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const routingPath = path.join(tmpDir, "routing.json");
+  const store1 = createRoutingStore({ filePath: routingPath, clock: () => 1700000000000 });
+  store1.updateConfig({
+    rules: [
+      { id: "r1", enabled: true, when: { kind: "limit", target: "claude", op: "<", percent: 40 }, then: { kind: "pick", targets: [{ engine: "codex" }] } },
+    ],
+  });
+  const store2 = createRoutingStore({ filePath: routingPath });
+  assert.equal(store2.getConfig().rules.length, 1);
+  assert.equal(store2.getConfig().rules[0].when.percent, 40);
+
+  const internalKey = "k".repeat(40);
+  const adminOwner = "100001";
+  const guestOwner = "100002";
+
+  const makeEngine = (name, modelId) => ({
+    name,
+    isAvailable: () => true,
+    listModels: async () => [{ id: modelId, shortId: modelId, name: modelId, thinkingOptions: ["low", "medium", "high"] }],
+    getRateLimits: async () => ({ ok: true }),
+  });
+
+  const api = createChatApiServer({
+    internalKey,
+    dbPath: path.join(tmpDir, "amadeus.db"),
+    projectsPath: path.join(tmpDir, "projects.json"),
+    routingPath: path.join(tmpDir, "server-routing.json"),
+    adminMetaPath: path.join(tmpDir, "admin-users.json"),
+    adminTokensPath: path.join(tmpDir, "admin-tokens.json"),
+    initialAcl: {
+      allowed: [adminOwner, guestOwner],
+      rights: {
+        [adminOwner]: { admin: true, exec: true, agy: true, codex: true, claude: true },
+        [guestOwner]: { admin: false, exec: false, agy: true, codex: true, claude: true },
+      },
+    },
+    codexEngine: makeEngine("codex", "gpt-5.4"),
+    agyEngine: makeEngine("agy", "agy/gemini-3-pro"),
+    claudeEngine: makeEngine("claude", "claude/sonnet-4-6"),
+  });
+  await new Promise((resolve) => api.server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => api.server.close(resolve)));
+  const port = api.server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const reqJson = async (urlPath, { method = "GET", owner = adminOwner, body } = {}) => {
+    const res = await fetch(baseUrl + urlPath, {
+      method,
+      headers: {
+        "x-amadeus-internal-key": internalKey,
+        "x-amadeus-owner": owner,
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: res.status, data: await res.json() };
+  };
+
+  // Grant adminOwner access to all three engines (codex, agy, claude) on nd1
+  const grantRes = await reqJson("/admin/api/users/upsert", {
+    method: "POST",
+    body: { id: adminOwner, allowed: true, admin: true, exec: true, codex: true, agy: true, claude: true },
+  });
+  assert.equal(grantRes.status, 200);
+
+  // Non-admin rejected on /admin/api/routing
+  const denied = await reqJson("/admin/api/routing", { owner: guestOwner });
+  assert.equal(denied.status, 403);
+
+  // Record live limit samples for nd1: agy=0%, claude=20%, codex=75%
+  const now = Date.now();
+  api.nodeLimitHistory.recordSample("nd1", "agy", 0, { ts: now, resetAt: now + 3600_000 });
+  api.nodeLimitHistory.recordSample("nd1", "claude", 20, { ts: now, resetAt: now + 3600_000 });
+  api.nodeLimitHistory.recordSample("nd1", "codex", 75, { ts: now, resetAt: now + 3600_000 });
+
+  // Verify getLatestRemaining ignores expired resetAt
+  api.nodeLimitHistory.recordSample("nd9", "agy", 0, { ts: now - 10_000, resetAt: now - 1_000 });
+  assert.equal(api.nodeLimitHistory.getLatestRemaining("nd9").agy, null);
+
+  // Admin GET /admin/api/routing returns default config + live snapshot + evaluation
+  const getRes = await reqJson("/admin/api/routing");
+  assert.equal(getRes.status, 200);
+  assert.equal(getRes.data.ok, true);
+  assert.equal(getRes.data.config.rules.length, 3);
+  assert.equal(getRes.data.evaluation.selected?.engine, "codex");
+
+  // Create dialog with nodeId='auto', engine='auto' -> routes to codex (since agy=0% and claude=20% < 30%)
+  const c1 = await reqJson("/app/api/sessions", {
+    method: "POST",
+    body: { title: "auto-test-1", nodeId: "auto", engine: "auto", mirrorTelegram: false },
+  });
+  assert.equal(c1.status, 200);
+  assert.equal(c1.data.session.engine, "codex");
+  assert.equal(c1.data.session.nodeId, "nd1");
+
+  // Now bump claude to 85% (>30%, > codex 75%) -> auto routes to claude via max_limit!
+  api.nodeLimitHistory.recordSample("nd1", "claude", 85, { ts: now + 1000, resetAt: now + 3600_000 });
+  const c2 = await reqJson("/app/api/sessions", {
+    method: "POST",
+    body: { title: "auto-test-2", nodeId: "auto", engine: "auto", mirrorTelegram: false },
+  });
+  assert.equal(c2.status, 200);
+  assert.equal(c2.data.session.engine, "claude");
+
+  // Now bump agy to 50% -> auto routes to agy!
+  api.nodeLimitHistory.recordSample("nd1", "agy", 50, { ts: now + 2000, resetAt: now + 3600_000 });
+  const c3 = await reqJson("/app/api/sessions", {
+    method: "POST",
+    body: { title: "auto-test-3", nodeId: "auto", engine: "auto", mirrorTelegram: false },
+  });
+  assert.equal(c3.status, 200);
+  assert.equal(c3.data.session.engine, "agy");
+
+  // Transfer c1 with nodeId='auto', engine='auto' -> migrates to agy!
+  const tr = await reqJson("/app/api/sessions/transfer", {
+    method: "POST",
+    body: { sourceKey: c1.data.session.key, nodeId: "auto", engine: "auto" },
+  });
+  assert.equal(tr.status, 200);
+  assert.equal(tr.data.session.engine, "agy");
+
+  // Save custom routing via POST /admin/api/routing forcing claude first
+  const postRes = await reqJson("/admin/api/routing", {
+    method: "POST",
+    body: {
+      config: {
+        rules: [
+          { id: "r_force_cld", enabled: true, when: { kind: "always" }, then: { kind: "pick", targets: [{ engine: "claude" }] } },
+        ],
+      },
+    },
+  });
+  assert.equal(postRes.status, 200);
+  assert.equal(postRes.data.evaluation.selected?.engine, "claude");
+
+  // Project defaults with nodeId='auto' & engine='auto' are saved and inherited
+  const projCreate = await reqJson("/app/api/projects", {
+    method: "POST",
+    body: { name: "auto-proj", defaults: { nodeId: "auto", engine: "auto" } },
+  });
+  assert.equal(projCreate.status, 200);
+  assert.equal(projCreate.data.project.defaults.nodeId, "auto");
+  assert.equal(projCreate.data.project.defaults.engine, "auto");
+
+  const cProj = await reqJson("/app/api/sessions", {
+    method: "POST",
+    body: { title: "from-auto-proj", projectId: projCreate.data.project.id, mirrorTelegram: false },
+  });
+  assert.equal(cProj.status, 200);
+  assert.equal(cProj.data.session.engine, "claude");
+});
+
+test("admin-routing 1B UI and client modals render auto controls cleanly", async (t) => {
+  installAppResolveHook(t);
+  const { buildModalOverlay } = await import("./public/modules/modals.js");
+  const PALETTE = {
+    background: "#0b0b12",
+    foreground: "#e8e8f0",
+    muted: "#9898a8",
+    dim: "#626274",
+    line: "#343444",
+    positive: "#86efac",
+    amber: "#fbbf24",
+    negative: "#f87171",
+  };
+  const rt = createRoutingState();
+  rt.loaded = true;
+  rt.savedConfig = defaultRoutingConfig();
+  rt.config = defaultRoutingConfig();
+  rt.snapshot = makeSnapshot([
+    { nodeId: "nd5", engine: "agy", remainingPercent: 0 },
+    { nodeId: "nd5", engine: "codex", remainingPercent: 62 },
+    { nodeId: "nd5", engine: "claude", remainingPercent: 24 },
+  ]);
+
+  const items = [];
+  const state = { routing: rt, managed: [{ id: "nd5", name: "nd5", online: true, engines: ["codex", "agy", "claude"] }] };
+  const action = (id, x, y, text, onActivate, extra = {}) => ({ id, type: "button", x, y, text, onActivate, ...extra });
+  const caption = (id, x, y, width, text, color = PALETTE.muted) => ({ id, type: "text", x, y, width, text, color });
+  const rightActions = (arr, rightX, y, btns) => {
+    let x = rightX;
+    for (let i = btns.length - 1; i >= 0; i--) {
+      const w = btns[i].text.length;
+      x -= w;
+      arr.push({ ...btns[i], x, y });
+      x -= 1;
+    }
+    return x + 1;
+  };
+
+  buildRoutingTabItems({
+    items,
+    state,
+    PALETTE,
+    boxTopY: 3,
+    boxBottomY: 36,
+    cols: 96,
+    draw: () => {},
+    onSave: () => {},
+    onRefresh: () => {},
+    action,
+    caption,
+    rightActions,
+  });
+
+  const scroll = items.find((i) => i.id === "scroll-routing");
+  assert.ok(scroll, "scroll-routing should exist");
+  const arrows = scroll.items.filter((i) => i.text === "▼");
+  assert.equal(arrows.length, 2, "3 rules should have 2 seamless ▼ transitions");
+
+  // Click step 2 to expand in-place editing
+  const step2Btn = scroll.items.find((i) => i.id === "rt-c-r_claude_low-cond");
+  assert.ok(step2Btn);
+  step2Btn.onActivate();
+  assert.equal(rt.selectedRuleId, "r_claude_low");
+
+  const itemsExpanded = [];
+  buildRoutingTabItems({
+    items: itemsExpanded,
+    state,
+    PALETTE,
+    boxTopY: 3,
+    boxBottomY: 36,
+    cols: 96,
+    draw: () => {},
+    onSave: () => {},
+    onRefresh: () => {},
+    action,
+    caption,
+    rightActions,
+  });
+  const scrollExp = itemsExpanded.find((i) => i.id === "scroll-routing");
+  assert.ok(scrollExp.items.some((i) => i.id === "rt-e-r_claude_low-wkind"), "in-place condition editor should open");
+  assert.ok(scrollExp.items.some((i) => i.id === "rt-e-r_claude_low-tkind"), "in-place action editor should open");
+
+  // Client new-project modal shows [нода:авто] and [движок:авто]
+  const clientState = {
+    cols: 90,
+    rows: 32,
+    me: { codexEnabled: true, agyEnabled: true, claudeEnabled: true, devices: [] },
+    nodes: [
+      { id: "nd5", name: "nd5", online: true, mine: true, engines: ["codex", "agy", "claude"] },
+      { id: "nd6", name: "nd6", online: true, mine: false, engines: ["codex", "claude"] },
+    ],
+    models: [{ id: "gpt-5.4", shortId: "gpt-5.4", thinkingOptions: ["medium", "high"] }],
+    nodeModels: { nd5: [{ id: "gpt-5.4", shortId: "gpt-5.4", thinkingOptions: ["medium", "high"] }] },
+    projects: [],
+    modal: { kind: "new-project", nodeId: "auto", engine: "auto", title: "", projectId: "", model: "", thinkingLevel: "" },
+  };
+  const overlay = buildModalOverlay({
+    state: clientState,
+    draw: () => {},
+    createProject: async () => {},
+  }, clientState.modal);
+  assert.ok(overlay);
+  const npNode = overlay.items.find((i) => i.id === "np-node");
+  const npEng = overlay.items.find((i) => i.id === "np-engine");
+  const npModel = overlay.items.find((i) => i.id === "np-model");
+  assert.equal(npNode?.text, "[нода:авто]");
+  assert.equal(npEng?.text, "[движок:авто]");
+  assert.equal(npModel?.text, "[модель:авто]");
+  assert.equal(npModel?.disabled, true);
+  assert.ok(npNode.options.some((o) => o.text.includes("авто")));
+  assert.ok(npEng.options.some((o) => o.text.includes("авто")));
+});

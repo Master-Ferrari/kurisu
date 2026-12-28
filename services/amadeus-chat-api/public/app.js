@@ -2030,11 +2030,12 @@ function openNewDialogModal(opts = {}) {
   const canAgy = Boolean(state.me?.agyEnabled);
   const canClaude = Boolean(state.me?.claudeEnabled);
   const allowedEngs = [...(canCodex ? ['codex'] : []), ...(canAgy ? ['agy'] : []), ...(canClaude ? ['claude'] : [])];
-  const engine = allowedEngs.includes(rawEngine) ? rawEngine : (allowedEngs[0] || 'codex');
+  const engine = rawEngine === 'auto' ? 'auto' : (allowedEngs.includes(rawEngine) ? rawEngine : (allowedEngs[0] || 'codex'));
+  const rawNodePref = opts.nodeId || baseDefs.nodeId;
 
   state.modal = {
     kind: 'new-project',
-    nodeId: defaultNodeId(opts.nodeId || baseDefs.nodeId),
+    nodeId: rawNodePref === 'auto' ? 'auto' : defaultNodeId(rawNodePref),
     title: typeof opts.title === 'string' ? opts.title : '',
     projectId: proj ? proj.id : '',
     engine,
@@ -2188,7 +2189,7 @@ async function performTransferDialog({ sourceKey, nodeId, engine, model, thinkin
       method: 'POST',
       body: JSON.stringify({
         sourceKey: srcKey,
-        nodeId: defaultNodeId(nodeId),
+        nodeId: nodeId === 'auto' ? 'auto' : defaultNodeId(nodeId),
         engine,
         ...(model ? { model } : {}),
         ...(thinkingLevel ? { thinkingLevel } : {}),
@@ -8020,7 +8021,7 @@ async function createProject(title, engine = 'codex', projectId = '', extraOpts 
   try {
     const payload = {
       title,
-      nodeId: defaultNodeId(extraOpts.nodeId),
+      nodeId: extraOpts.nodeId === 'auto' ? 'auto' : defaultNodeId(extraOpts.nodeId),
       engine,
       ...(projectId ? { projectId } : {}),
       ...(extraOpts.model ? { model: extraOpts.model } : {}),
@@ -8050,12 +8051,17 @@ async function createProject(title, engine = 'codex', projectId = '', extraOpts 
     }
     await refreshSessions();
     if (res.session?.key) await selectSession(res.session.key);
+    const resolvedEng = res.session?.source === 'agy' || res.session?.engine === 'agy'
+      ? 'agy'
+      : res.session?.source === 'claude' || res.session?.engine === 'claude'
+        ? 'claude'
+        : (engine === 'claude' ? 'claude' : engine === 'agy' ? 'agy' : 'codex');
     showNotice(
-      res.session?.source === 'agy'
+      resolvedEng === 'agy'
         ? res.telegramCreated
           ? 'диалог antigravity создан и добавлен в Telegram'
           : 'диалог antigravity создан'
-        : engine === 'claude'
+        : resolvedEng === 'claude'
           ? res.telegramCreated
             ? 'диалог claude создан и добавлен в Telegram'
             : 'диалог claude создан · только в Amadeus'

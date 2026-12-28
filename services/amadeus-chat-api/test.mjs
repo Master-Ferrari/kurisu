@@ -1,4 +1,5 @@
 import "./test-nodes.mjs"; import "./test-dialog-transfer.mjs";
+import "./test-routing.mjs";
 import "./test-workspaces.mjs";
 import "./test-node-updates.mjs";
 import "./test-claude-engine.mjs";

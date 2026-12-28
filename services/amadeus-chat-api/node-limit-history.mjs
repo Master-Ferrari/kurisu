@@ -475,6 +475,32 @@ export function createNodeLimitHistory({
     return Number(row?.ts || 0);
   }
 
+  const latestPoolStmt = db.prepare(`
+    SELECT bucket_ts, remaining_percent, reset_at
+    FROM node_limit_history
+    WHERE node_id = ? AND engine = ?
+    ORDER BY bucket_ts DESC
+    LIMIT 1
+  `);
+
+  function getLatestRemaining(nodeId, now = clock()) {
+    const id = String(nodeId || "").trim();
+    const out = { codex: null, agy: null, agy_claude: null, claude: null };
+    if (!id) return out;
+    const nowMs = Number(now) || Date.now();
+    for (const pool of TRACKED_POOLS) {
+      const row = latestPoolStmt.get(id, pool);
+      if (!row) continue;
+      const bucketTs = Number(row.bucket_ts || 0);
+      const resetAt = Number(row.reset_at || 0);
+      // Ignore very stale samples (> 10d) or samples whose quota window already reset.
+      if (bucketTs > 0 && nowMs - bucketTs > 10 * DAY_MS) continue;
+      if (resetAt > 0 && resetAt <= nowMs) continue;
+      out[pool] = clampPct(row.remaining_percent);
+    }
+    return out;
+  }
+
   function readLedgerRows(id, sinceMs, untilMs) {
     if (typeof listNodeUsageLedger === "function") {
       try {
@@ -755,6 +781,7 @@ export function createNodeLimitHistory({
     record,
     recordSample,
     latestTs,
+    getLatestRemaining,
     getHistory,
     getClientHistory,
     getOwnerWeeklyShare,

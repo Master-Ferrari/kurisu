@@ -17,6 +17,7 @@ import {
   poolDisplayLabel,
 } from '/app/modules/limit-chart.js?v=1.0.2';
 import { formatDownloadProgressNotice, saveBlobNative } from '/app/modules/native-download.js';
+import { ROUTING_TAB_ID, createRoutingState, buildRoutingTabItems } from '/app/modules/admin-routing.js';
 
 function loadAdminPref(key, fallback) {
   try {
@@ -116,6 +117,7 @@ const state = {
   notice: '',
   noticeTimer: null,
   modal: null,
+  routing: createRoutingState(),
 };
 
 function computeGridSize() {
@@ -1190,6 +1192,63 @@ function openNodeStatsModal(node, panel) {
   draw();
 }
 
+async function loadRouting({ force = false } = {}) {
+  const rt = state.routing;
+  if (!state.me?.admin || rt.loading) return;
+  if (rt.loaded && !force) return;
+  rt.loading = true;
+  rt.error = '';
+  draw();
+  try {
+    const data = await api('/admin/api/routing');
+    if (data?.config) {
+      rt.savedConfig = JSON.parse(JSON.stringify(data.config));
+      if (!rt.dirty || !rt.loaded) {
+        rt.config = JSON.parse(JSON.stringify(data.config));
+        rt.dirty = false;
+      }
+    }
+    if (Array.isArray(data?.snapshot)) {
+      rt.snapshot = data.snapshot;
+    }
+    rt.loaded = true;
+  } catch (err) {
+    rt.error = err?.message || 'не удалось загрузить роутинг';
+  } finally {
+    rt.loading = false;
+    draw();
+  }
+}
+
+async function saveRouting() {
+  const rt = state.routing;
+  if (!state.me?.admin || rt.saving) return;
+  rt.saving = true;
+  rt.error = '';
+  draw();
+  try {
+    const data = await api('/admin/api/routing', {
+      method: 'POST',
+      body: JSON.stringify({ config: rt.config }),
+    });
+    if (data?.config) {
+      rt.savedConfig = JSON.parse(JSON.stringify(data.config));
+      rt.config = JSON.parse(JSON.stringify(data.config));
+    }
+    if (Array.isArray(data?.snapshot)) {
+      rt.snapshot = data.snapshot;
+    }
+    rt.dirty = false;
+    rt.loaded = true;
+    showNotice('схема роутинга сохранена');
+  } catch (err) {
+    rt.error = err?.message || 'не удалось сохранить роутинг';
+  } finally {
+    rt.saving = false;
+    draw();
+  }
+}
+
 async function selectTab(id, { refresh = false } = {}) {
   stopNodeUpdatePoll();
   state.tab = id;
@@ -1199,6 +1258,13 @@ async function selectTab(id, { refresh = false } = {}) {
     state.panel = null;
     draw();
     scrollActiveTabIntoView();
+    return;
+  }
+  if (id === ROUTING_TAB_ID) {
+    state.panel = null;
+    draw();
+    scrollActiveTabIntoView();
+    void loadRouting({ force: refresh || !state.routing.loaded });
     return;
   }
   const cached = state.panels[id];
@@ -5563,7 +5629,7 @@ function buildChromeTabs(items, tabTopY, boxTopY) {
     ...state.managed.map(n => ({ id: n.id, title: n.name || n.id })),
     ...getManagedWorkspaces().map(w => ({ id: w.id, title: w.name || w.id })),
   ];
-  if (state.me.admin) tabs.unshift({ id: null, title: 'CORE' });
+  if (state.me.admin) tabs.unshift({ id: null, title: 'CORE' }, { id: ROUTING_TAB_ID, title: 'роутинг' });
 
   const tabSpecs = [];
   let cur = 0;
@@ -5705,6 +5771,31 @@ function buildMainItems() {
   desiredChartScrollKey = '';
   desiredStatsChartScrollKey = '';
   buildHeaderBar(items);
+
+  if (state.me.admin && state.tab === ROUTING_TAB_ID) {
+    const tabTopY = 1;
+    const boxTopY = tabTopY + 2;
+    const boxBottomY = Math.max(boxTopY + 6, rows - 2);
+    buildRoutingTabItems({
+      items,
+      state,
+      PALETTE,
+      boxTopY,
+      boxBottomY,
+      cols,
+      draw,
+      onSave: saveRouting,
+      onRefresh: () => loadRouting({ force: true }),
+      action,
+      caption,
+      rightActions,
+    });
+    buildChromeTabs(items, tabTopY, boxTopY);
+    buildFooterBar(items, true);
+    const overlay = buildModalOverlay();
+    if (overlay) items.push(overlay);
+    return items;
+  }
 
   const isCore = !state.tab && state.me.admin;
   const isWsTab = !isCore && isWorkspaceTabId(state.tab);
