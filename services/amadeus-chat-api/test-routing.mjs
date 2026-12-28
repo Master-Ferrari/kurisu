@@ -455,3 +455,156 @@ test("admin-routing 1B UI and client modals render auto controls cleanly", async
   assert.ok(npNode.options.some((o) => o.text.includes("авто")));
   assert.ok(npEng.options.some((o) => o.text.includes("авто")));
 });
+
+test("Telegram poller defaults new chats to auto routing and provides /settings menu with node/engine/model/think/defaults", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-tg-settings-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const internalKey = "t".repeat(40);
+  const owner = "200001";
+  const tgCalls = [];
+  const mockFetch = async (url, opts = {}) => {
+    const method = String(url).split("/").pop();
+    const body = opts.body ? JSON.parse(opts.body) : {};
+    tgCalls.push({ method, body });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, result: { message_id: 500 + tgCalls.length } }),
+    };
+  };
+
+  const makeEngine = (name, modelId) => ({
+    name,
+    isAvailable: () => true,
+    listModels: async () => [{ id: modelId, shortId: modelId, name: modelId, thinkingOptions: ["low", "medium", "high"] }],
+    getRateLimits: async () => ({ ok: true }),
+    async runTurn({ onThreadReady }) {
+      onThreadReady({ engineThreadId: `${name}-thr-1`, engineCwd: "/repo" });
+      return { status: "complete", text: `ok-${name}` };
+    },
+  });
+
+  const app = createChatApiServer({
+    internalKey,
+    botToken: "123456:TESTTOKEN_ABCDEFGHIJKLMNO",
+    fetchImpl: mockFetch,
+    dbPath: path.join(tmpDir, "amadeus.db"),
+    projectsPath: path.join(tmpDir, "projects.json"),
+    routingPath: path.join(tmpDir, "routing.json"),
+    adminMetaPath: path.join(tmpDir, "admin-users.json"),
+    adminTokensPath: path.join(tmpDir, "admin-tokens.json"),
+    initialAcl: {
+      allowed: [owner],
+      rights: { [owner]: { admin: true, exec: true } },
+    },
+    codexEngine: makeEngine("codex", "gpt-5.4"),
+    agyEngine: makeEngine("agy", "agy/gemini-4-neon"),
+    claudeEngine: makeEngine("claude", "claude/sonnet-4-6"),
+  });
+  await new Promise((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => app.server.close(resolve)));
+  const port = app.server.address().port;
+  const reqJson = async (urlPath, body) => {
+    const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
+      method: "POST",
+      headers: {
+        "x-amadeus-internal-key": internalKey,
+        "x-amadeus-owner": owner,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    return res.json();
+  };
+
+  // Grant all 3 engines and explicitly set OLD concrete ungroupedDefaults (codex) to verify TG overrides to auto!
+  await reqJson("/admin/api/users/upsert", {
+    id: owner,
+    allowed: true,
+    admin: true,
+    exec: true,
+    codex: true,
+    agy: true,
+    claude: true,
+  });
+  await reqJson("/app/api/projects/ungrouped-defaults", { nodeId: "nd1", engine: "codex" });
+
+  // Live limits: agy=80%, codex=60%, claude=50% -> default routing rule #1 picks agy!
+  const now = Date.now();
+  app.nodeLimitHistory.recordSample("nd1", "agy", 80, { ts: now, resetAt: now + 3600_000 });
+  app.nodeLimitHistory.recordSample("nd1", "codex", 60, { ts: now, resetAt: now + 3600_000 });
+  app.nodeLimitHistory.recordSample("nd1", "claude", 50, { ts: now, resetAt: now + 3600_000 });
+
+  const mkMsg = (text, threadId = 0, id = 1) => ({
+    update_id: id,
+    message: {
+      message_id: id,
+      ...(threadId ? { message_thread_id: threadId } : {}),
+      from: { id: Number(owner), is_bot: false, username: "boss" },
+      chat: { id: Number(owner), type: "private" },
+      text,
+    },
+  });
+  const mkCb = (data, threadId = 0, messageId = 501, id = 10) => ({
+    update_id: id,
+    callback_query: {
+      id: `cb_${id}`,
+      from: { id: Number(owner), is_bot: false, username: "boss" },
+      message: {
+        message_id: messageId,
+        ...(threadId ? { message_thread_id: threadId } : {}),
+        chat: { id: Number(owner), type: "private" },
+      },
+      data,
+    },
+  });
+
+  // 1. /new in TG creates an auto-routed session -> picks agy despite ungroupedDefaults=codex!
+  await app.telegramPoller.processUpdate(mkMsg("/new", 42, 1));
+  const sess1 = app.db.findSessionByTgThread(owner, 42);
+  assert.ok(sess1);
+  assert.equal(sess1.engine, "agy");
+
+  // 2. /settings shows main inline menu with node, engine, model, think, and new-chat defaults
+  await app.telegramPoller.processUpdate(mkMsg("/settings", 42, 2));
+  const setMsg = tgCalls.filter((c) => c.method === "sendMessage").at(-1);
+  assert.match(setMsg.body.text, /настройки чата/);
+  assert.match(setMsg.body.text, /новые чаты тг: авто · авто/);
+  const flatCbs = setMsg.body.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
+  assert.deepEqual(flatCbs, [
+    "amadeus:set:node",
+    "amadeus:set:engine",
+    "amadeus:set:model",
+    "amadeus:set:think",
+    "amadeus:set:defaults",
+  ]);
+
+  // 3. Switch engine via /settings submenu -> in-place transfer to claude on same sessionKey
+  await app.telegramPoller.processUpdate(mkCb("amadeus:set:engine", 42, 502, 3));
+  const engMenu = tgCalls.filter((c) => c.method === "editMessageText").at(-1);
+  assert.ok(engMenu.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === "amadeus:set:engine:auto"));
+  assert.ok(engMenu.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === "amadeus:set:engine:claude"));
+  assert.ok(engMenu.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === "amadeus:set:main"));
+
+  await app.telegramPoller.processUpdate(mkCb("amadeus:set:engine:claude", 42, 502, 4));
+  const afterEng = app.db.findSessionByTgThread(owner, 42);
+  assert.equal(afterEng.key, sess1.key);
+  assert.equal(afterEng.engine, "claude");
+
+  // 4. Switch think level via /settings submenu -> keeps back button
+  await app.telegramPoller.processUpdate(mkCb("amadeus:set:think", 42, 502, 5));
+  await app.telegramPoller.processUpdate(mkCb("amadeus:sthink:high", 42, 502, 6));
+  assert.equal(app.db.findSessionByTgThread(owner, 42).thinkingLevel, "high");
+  const thinkEdit = tgCalls.filter((c) => c.method === "editMessageText").at(-1);
+  assert.ok(thinkEdit.body.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === "amadeus:set:main"));
+
+  // 5. Switch TG new-chat default engine to codex, then verify /new in another topic picks codex, then reset back to auto
+  await app.telegramPoller.processUpdate(mkCb("amadeus:set:defeng:codex", 42, 502, 7));
+  await app.telegramPoller.processUpdate(mkMsg("/new", 43, 8));
+  assert.equal(app.db.findSessionByTgThread(owner, 43).engine, "codex");
+
+  await app.telegramPoller.processUpdate(mkCb("amadeus:set:defreset", 42, 502, 9));
+  await app.telegramPoller.processUpdate(mkMsg("/new", 44, 10));
+  assert.equal(app.db.findSessionByTgThread(owner, 44).engine, "agy");
+});

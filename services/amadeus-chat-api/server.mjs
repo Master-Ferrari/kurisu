@@ -415,6 +415,8 @@ export function createChatApiServer({
     claudeEngine,
     adminService,
     userLimits,
+    routing,
+    nodeLimitHistory,
     projectsStore,
     loginCodes,
     accessRequests,

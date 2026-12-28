@@ -60,7 +60,7 @@ function formatResetShort(resetAt) {
   return `сброс через ${days}д ${hrs % 24}ч`;
 }
 
-export function buildThinkPickerPayload(info) {
+export function buildThinkPickerPayload(info, { callbackPrefix = "amadeus:think:", backCallback = "" } = {}) {
   const isAgy = info?.engine === "agy";
   const cur = String(info?.thinkingLevel || "medium");
   const opts =
@@ -77,19 +77,22 @@ export function buildThinkPickerPayload(info) {
         const lbl = THINK_LABELS[lv] ? `${lv} (${THINK_LABELS[lv]})` : lv;
         return {
           text: lv === cur ? `● ${lbl}` : lbl,
-          callback_data: `amadeus:think:${lv}`,
+          callback_data: `${callbackPrefix}${lv}`,
         };
       })
     );
   }
-  const engineLine = isAgy ? "движок: AGY\n" : "";
+  if (backCallback) {
+    rows.push([{ text: "← назад", callback_data: backCallback }]);
+  }
+  const engineLine = info?.engine ? `движок: ${info.engine}\n` : "";
   return {
     text: `${engineLine}уровень размышлений: ${cur}\nвыбери уровень:`,
     buttons: rows,
   };
 }
 
-export function buildModelPickerPayload(info) {
+export function buildModelPickerPayload(info, { callbackPrefix = "amadeus:model:", backCallback = "" } = {}) {
   const isAgy = info?.engine === "agy";
   const models = Array.isArray(info?.models) ? info.models : [];
   const cur = String(info?.model || info?.defaultModel || preferredModelId(info?.engine, models));
@@ -99,16 +102,19 @@ export function buildModelPickerPayload(info) {
     const label = isAgy
       ? String(m.name || m.shortId || m.id).replace(/^AGY\s*·\s*/i, "").trim()
       : m.shortId || m.name || m.id;
-    const cbVal = Buffer.byteLength(`amadeus:model:${m.id}`, "utf8") <= 64 ? m.id : m.shortId;
-    if (Buffer.byteLength(`amadeus:model:${cbVal}`, "utf8") > 64) continue;
+    const cbVal = Buffer.byteLength(`${callbackPrefix}${m.id}`, "utf8") <= 64 ? m.id : m.shortId;
+    if (Buffer.byteLength(`${callbackPrefix}${cbVal}`, "utf8") > 64) continue;
     btns.push({
       text: isActive ? `● ${label}` : label,
-      callback_data: `amadeus:model:${cbVal}`,
+      callback_data: `${callbackPrefix}${cbVal}`,
     });
   }
   const rows = [];
   for (let i = 0; i < btns.length; i += 2) {
     rows.push(btns.slice(i, i + 2));
+  }
+  if (backCallback) {
+    rows.push([{ text: "← назад", callback_data: backCallback }]);
   }
   const curObj = models.find((m) => m.id === cur || m.shortId === cur);
   const curLabel =
@@ -117,11 +123,139 @@ export function buildModelPickerPayload(info) {
       : cur.includes("/")
         ? cur.split("/").pop()
         : cur;
-  const engineLine = isAgy ? "движок: AGY\n" : "";
+  const engineLine = info?.engine ? `движок: ${info.engine}\n` : "";
   return {
-    text: rows.length
+    text: rows.length > (backCallback ? 1 : 0)
       ? `${engineLine}текущая модель: ${curLabel}\nвыбери модель:`
       : `${engineLine}текущая модель: ${curLabel}\nсписок моделей недоступен.`,
+    buttons: rows,
+  };
+}
+
+function shortModelLabelForSettings(info) {
+  const raw = String(info?.model || info?.defaultModel || "").trim();
+  if (!raw) return "авто";
+  const models = Array.isArray(info?.models) ? info.models : [];
+  const matched = models.find((m) => m.id === raw || m.shortId === raw);
+  if (info?.engine === "agy" && matched?.name) {
+    return String(matched.name).replace(/^AGY\s*·\s*/i, "").trim();
+  }
+  return raw.includes("/") ? raw.split("/").pop() : raw;
+}
+
+function formatTgDefaultLabel(tgDefaults, accessibleNodes = []) {
+  const nId = tgDefaults?.nodeId || "auto";
+  const eng = tgDefaults?.engine || "auto";
+  const nLbl = nId === "auto"
+    ? "авто"
+    : (accessibleNodes.find((n) => n.id === nId)?.name || nId);
+  const eLbl = eng === "auto" ? "авто" : eng;
+  return `${nLbl} · ${eLbl}`;
+}
+
+export function buildSettingsPayload(info) {
+  const nodes = Array.isArray(info?.accessibleNodes) ? info.accessibleNodes : [];
+  const nodeLabel = info?.nodeName || info?.nodeId || "авто";
+  const engLabel = info?.engine || "авто";
+  const modelLabel = shortModelLabelForSettings(info);
+  const thinkLabel = String(info?.thinkingLevel || "medium");
+  const defSummary = formatTgDefaultLabel(info?.tgDefaults, nodes);
+  const statusLine = info?.linked
+    ? `нода: ${nodeLabel} · движок: ${engLabel}`
+    : `нода: ${info?.tgDefaults?.nodeId === "auto" ? `авто (${nodeLabel})` : nodeLabel} · движок: ${info?.tgDefaults?.engine === "auto" ? `авто (${engLabel})` : engLabel}`;
+  return {
+    text: [
+      "настройки чата",
+      statusLine,
+      `модель: ${modelLabel} · усердие: ${thinkLabel}`,
+      `новые чаты тг: ${defSummary}`,
+    ].join("\n"),
+    buttons: [
+      [
+        { text: `нода: ${nodeLabel}`, callback_data: "amadeus:set:node" },
+        { text: `движок: ${engLabel}`, callback_data: "amadeus:set:engine" },
+      ],
+      [
+        { text: "модель", callback_data: "amadeus:set:model" },
+        { text: `усердие: ${thinkLabel}`, callback_data: "amadeus:set:think" },
+      ],
+      [
+        { text: `новые чаты: ${defSummary}`, callback_data: "amadeus:set:defaults" },
+      ],
+    ],
+  };
+}
+
+export function buildNodePickerPayload(info, { forDefaults = false } = {}) {
+  const nodes = Array.isArray(info?.accessibleNodes) ? info.accessibleNodes : [];
+  const cur = forDefaults ? (info?.tgDefaults?.nodeId || "auto") : (info?.linked ? (info?.nodeId || "") : (info?.tgDefaults?.nodeId || "auto"));
+  const prefix = forDefaults ? "amadeus:set:defnode:" : "amadeus:set:node:";
+  const backCb = forDefaults ? "amadeus:set:defaults" : "amadeus:set:main";
+  const btns = [
+    {
+      text: cur === "auto" ? "● авто" : "авто",
+      callback_data: `${prefix}auto`,
+    },
+    ...nodes.map((n) => {
+      const lbl = (n.name || n.id) + (n.online ? "" : " · офлайн");
+      return {
+        text: cur === n.id ? `● ${lbl}` : lbl,
+        callback_data: `${prefix}${n.id}`,
+      };
+    }),
+  ];
+  const rows = [];
+  for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
+  rows.push([{ text: "← назад", callback_data: backCb }]);
+  const title = forDefaults
+    ? `нода для новых чатов тг: ${cur === "auto" ? "авто" : (nodes.find((n) => n.id === cur)?.name || cur)}`
+    : `нода текущего чата: ${info?.nodeName || info?.nodeId || "авто"}`;
+  return { text: `${title}\nвыбери ноду:`, buttons: rows };
+}
+
+export function buildEnginePickerPayload(info, { forDefaults = false } = {}) {
+  const engines = Array.isArray(info?.availableEngines) && info.availableEngines.length
+    ? info.availableEngines
+    : ["codex", "agy", "claude"];
+  const cur = forDefaults ? (info?.tgDefaults?.engine || "auto") : (info?.linked ? (info?.engine || "") : (info?.tgDefaults?.engine || "auto"));
+  const prefix = forDefaults ? "amadeus:set:defeng:" : "amadeus:set:engine:";
+  const backCb = forDefaults ? "amadeus:set:defaults" : "amadeus:set:main";
+  const btns = [
+    {
+      text: cur === "auto" ? "● авто" : "авто",
+      callback_data: `${prefix}auto`,
+    },
+    ...engines.map((e) => ({
+      text: cur === e ? `● ${e}` : e,
+      callback_data: `${prefix}${e}`,
+    })),
+  ];
+  const rows = [];
+  for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
+  rows.push([{ text: "← назад", callback_data: backCb }]);
+  const title = forDefaults
+    ? `движок для новых чатов тг: ${cur === "auto" ? "авто" : cur}`
+    : `движок текущего чата: ${info?.engine || "авто"}`;
+  return { text: `${title}\nвыбери движок:`, buttons: rows };
+}
+
+export function buildTgDefaultsPayload(info) {
+  const nodes = Array.isArray(info?.accessibleNodes) ? info.accessibleNodes : [];
+  const defs = info?.tgDefaults || { nodeId: "auto", engine: "auto" };
+  const nLbl = defs.nodeId === "auto" ? "авто" : (nodes.find((n) => n.id === defs.nodeId)?.name || defs.nodeId);
+  const eLbl = defs.engine === "auto" ? "авто" : defs.engine;
+  const rows = [
+    [
+      { text: `нода: ${nLbl}`, callback_data: "amadeus:set:defnode" },
+      { text: `движок: ${eLbl}`, callback_data: "amadeus:set:defeng" },
+    ],
+  ];
+  if (defs.nodeId !== "auto" || defs.engine !== "auto") {
+    rows.push([{ text: "сбросить на авто", callback_data: "amadeus:set:defreset" }]);
+  }
+  rows.push([{ text: "← назад", callback_data: "amadeus:set:main" }]);
+  return {
+    text: `новые чаты тг по умолчанию\nнода: ${nLbl} · движок: ${eLbl}\nвыбери параметр:`,
     buttons: rows,
   };
 }
@@ -167,6 +301,8 @@ export function createTelegramPoller({
   claudeEngine = null,
   adminService,
   userLimits = null,
+  routing = null,
+  nodeLimitHistory = null,
   projectsStore,
   loginCodes,
   accessRequests,
@@ -271,9 +407,8 @@ export function createTelegramPoller({
 
   async function syncCommandsMenu() {
     const commands = [
+      { command: "settings", description: "настройки чата" },
       { command: "limits", description: "лимиты и квоты" },
-      { command: "think", description: "уровень размышлений" },
-      { command: "model", description: "выбрать модель" },
       { command: "new", description: "новый диалог" },
       { command: "stop", description: "остановить ответ" },
       { command: "amadeus", description: "скачать приложение" },
@@ -285,6 +420,100 @@ export function createTelegramPoller({
     ]) {
       await tgPost("setMyCommands", body).catch(() => {});
     }
+  }
+
+  function getTgDefaults(owner) {
+    const fallback = { nodeId: "auto", engine: "auto" };
+    try {
+      const raw = db.getTgKv?.(`tg_defaults:${owner}`);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      const nodeId = typeof parsed?.nodeId === "string" && parsed.nodeId.trim() ? parsed.nodeId.trim().slice(0, 60) : "auto";
+      const rawEng = typeof parsed?.engine === "string" ? parsed.engine.trim().toLowerCase() : "";
+      const engine = ["auto", "codex", "agy", "claude"].includes(rawEng) ? rawEng : "auto";
+      return { nodeId, engine };
+    } catch {
+      return fallback;
+    }
+  }
+
+  function setTgDefaults(owner, patch = {}) {
+    const prev = getTgDefaults(owner);
+    const nextNode = patch.nodeId !== undefined
+      ? (String(patch.nodeId || "").trim().slice(0, 60) || "auto")
+      : prev.nodeId;
+    const rawEng = patch.engine !== undefined ? String(patch.engine || "").trim().toLowerCase() : prev.engine;
+    const nextEngine = ["auto", "codex", "agy", "claude"].includes(rawEng) ? rawEng : "auto";
+    const next = { nodeId: nextNode, engine: nextEngine };
+    try {
+      db.setTgKv?.(`tg_defaults:${owner}`, JSON.stringify(next));
+    } catch {}
+    return next;
+  }
+
+  function resolveTgRoute(owner, { nodeId: rawNodeId = "auto", engine: rawEngine = "auto" } = {}) {
+    const reqNode = String(rawNodeId || "auto").trim();
+    const reqEng = String(rawEngine || "auto").trim().toLowerCase();
+    const wantAutoNode = !reqNode || reqNode === "auto";
+    const wantAutoEngine = !reqEng || reqEng === "auto";
+    const explicitEngine = ["codex", "agy", "claude"].includes(reqEng) ? reqEng : "";
+
+    if ((wantAutoNode || wantAutoEngine) && routing?.resolveRoute) {
+      const res = routing.resolveRoute({
+        owner,
+        nodes,
+        nodeLimitHistory,
+        fixedNodeId: wantAutoNode ? "" : reqNode,
+        fixedEngine: wantAutoEngine ? "" : explicitEngine,
+      });
+      if (res?.selected?.nodeId && res?.selected?.engine) {
+        const info = nodes?.inspect ? nodes.inspect(owner, res.selected.nodeId) : null;
+        return {
+          nodeId: res.selected.nodeId,
+          engine: res.selected.engine,
+          nodeInfo: info,
+        };
+      }
+    }
+
+    const nodeInfo = pickNodeForOwner(owner, wantAutoNode ? "" : reqNode);
+    const nodeId = nodeInfo?.id || (wantAutoNode ? "nd1" : reqNode) || "nd1";
+    const codexAllowed = nodeInfo ? nodeInfo.engines.includes("codex") : (adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true);
+    const agyAllowed = nodeInfo ? nodeInfo.engines.includes("agy") : adminService.hasAgyAccess(owner);
+    const claudeAllowed = nodeInfo ? nodeInfo.engines.includes("claude") : Boolean(adminService.hasClaudeAccess?.(owner));
+    const allowedOrder = [
+      ...(codexAllowed ? ["codex"] : []),
+      ...(agyAllowed ? ["agy"] : []),
+      ...(claudeAllowed ? ["claude"] : []),
+    ];
+    if (!allowedOrder.length) {
+      throw Object.assign(new Error("нет доступа ни к одному движку"), { status: 403 });
+    }
+    const engine = explicitEngine && allowedOrder.includes(explicitEngine) ? explicitEngine : allowedOrder[0];
+    return { nodeId, engine, nodeInfo };
+  }
+
+  function listAccessibleEnginesForOwner(owner, nodeId = "") {
+    const list = nodes?.list ? (nodes.list(owner) || []) : [];
+    const targetNode = nodeId && nodeId !== "auto" ? list.find((n) => n.id === nodeId) : null;
+    if (targetNode?.engines?.length) {
+      return ["codex", "agy", "claude"].filter((e) => targetNode.engines.includes(e));
+    }
+    if (list.length) {
+      const online = list.filter((n) => n.online && n.engines?.length);
+      const pool = online.length ? online : list;
+      const set = new Set();
+      for (const n of pool) {
+        for (const e of (n.engines || [])) set.add(e);
+      }
+      const arr = ["codex", "agy", "claude"].filter((e) => set.has(e));
+      if (arr.length) return arr;
+    }
+    return [
+      ...(adminService.hasCodexAccess ? (adminService.hasCodexAccess(owner) ? ["codex"] : []) : ["codex"]),
+      ...(adminService.hasAgyAccess?.(owner) ? ["agy"] : []),
+      ...(adminService.hasClaudeAccess?.(owner) ? ["claude"] : []),
+    ];
   }
 
   function pickNodeForOwner(owner, preferredNodeId = "") {
@@ -341,25 +570,13 @@ export function createTelegramPoller({
     return { ok: false };
   }
 
-  async function createSessionForThread(owner, threadId, { title = "" } = {}) {
-    const isAdmin = adminService.isAdmin(owner);
-    const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
+  async function createSessionForThread(owner, threadId, { title = "", nodeId: overrideNodeId, engine: overrideEngine } = {}) {
     const defs = projectsStore.getUngroupedDefaults(owner) || {};
-    const nodeInfo = pickNodeForOwner(owner, defs.nodeId);
-    const nodeId = nodeInfo?.id || "nd1";
-    const codexAllowed = nodeInfo ? nodeInfo.engines.includes("codex") : (adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true);
-    const agyAllowed = nodeInfo ? nodeInfo.engines.includes("agy") : adminService.hasAgyAccess(owner);
-    const claudeAllowed = nodeInfo ? nodeInfo.engines.includes("claude") : Boolean(adminService.hasClaudeAccess?.(owner));
-    if (!codexAllowed && !agyAllowed && !claudeAllowed) {
-      throw Object.assign(new Error("нет доступа ни к одному движку"), { status: 403 });
-    }
-    const pref = String(defs.engine || "").toLowerCase();
-    const allowedOrder = [
-      ...(codexAllowed ? ["codex"] : []),
-      ...(agyAllowed ? ["agy"] : []),
-      ...(claudeAllowed ? ["claude"] : []),
-    ];
-    const engine = allowedOrder.includes(pref) ? pref : allowedOrder[0];
+    const tgDefs = getTgDefaults(owner);
+    const { nodeId, engine } = resolveTgRoute(owner, {
+      nodeId: overrideNodeId !== undefined ? overrideNodeId : tgDefs.nodeId,
+      engine: overrideEngine !== undefined ? overrideEngine : tgDefs.engine,
+    });
     const rawEngineModels = await listModelsForOwner(owner, engine, nodeId);
     const engineModels = userLimits ? userLimits.filterModels(owner, engine, rawEngineModels) : rawEngineModels;
     const reqModel = String(defs.model || "").trim();
@@ -411,43 +628,48 @@ export function createTelegramPoller({
   }
 
   async function getSessionInfo(owner, threadId) {
+    const tgDefs = getTgDefaults(owner);
+    const accessibleNodes = nodes?.list ? (nodes.list(owner) || []) : [];
     const linked = db.findSessionByTgThread(owner, threadId);
     if (linked) {
-      const rawModels = await listModelsForOwner(owner, linked.engine, linked.nodeId);
-      const models = userLimits ? userLimits.filterModels(owner, linked.engine, rawModels) : rawModels;
-      const defaultModel = preferredModelId(linked.engine, models);
+      const nodeId = linked.nodeId || "nd1";
+      const nodeMeta = accessibleNodes.find((n) => n.id === nodeId) || (nodes?.inspect ? nodes.inspect(owner, nodeId) : null);
+      const engine = linked.engine === "agy" ? "agy" : linked.engine === "claude" ? "claude" : "codex";
+      const rawModels = await listModelsForOwner(owner, engine, nodeId);
+      const models = userLimits ? userLimits.filterModels(owner, engine, rawModels) : rawModels;
+      const defaultModel = preferredModelId(engine, models);
       const current = linked.model || defaultModel;
       const matched = models.find((m) => m.id === current || m.shortId === current);
       const rawThinkOpts = matched?.thinkingOptions || ["low", "medium", "high", "xhigh"];
       const thinkingOptions = userLimits
-        ? userLimits.filterThinkingOptions(owner, linked.engine, rawThinkOpts)
+        ? userLimits.filterThinkingOptions(owner, engine, rawThinkOpts)
         : rawThinkOpts;
       return {
-        engine: linked.engine === "agy" ? "agy" : linked.engine === "claude" ? "claude" : "codex",
+        linked: true,
+        nodeId,
+        nodeName: nodeMeta?.name || nodeId,
+        engine,
         sessionKey: linked.key,
         model: linked.model,
         defaultModel,
         thinkingLevel: linked.thinkingLevel,
         thinkingOptions,
         models,
+        tgDefaults: tgDefs,
+        accessibleNodes,
+        availableEngines: listAccessibleEnginesForOwner(owner, nodeId),
       };
     }
-    const defs = projectsStore.getUngroupedDefaults(owner) || {};
-    const nodeInfo = pickNodeForOwner(owner, defs.nodeId);
-    const nodeId = nodeInfo?.id || "nd1";
-    const codexAllowed = nodeInfo ? nodeInfo.engines.includes("codex") : (adminService.hasCodexAccess ? adminService.hasCodexAccess(owner) : true);
-    const agyAllowed = nodeInfo ? nodeInfo.engines.includes("agy") : adminService.hasAgyAccess(owner);
-    const claudeAllowed = nodeInfo ? nodeInfo.engines.includes("claude") : Boolean(adminService.hasClaudeAccess?.(owner));
-    const allowedOrder = [
-      ...(codexAllowed ? ["codex"] : []),
-      ...(agyAllowed ? ["agy"] : []),
-      ...(claudeAllowed ? ["claude"] : []),
-    ];
-    const pref = String(defs.engine || "").toLowerCase();
-    const engine = allowedOrder.includes(pref) ? pref : (allowedOrder[0] || "codex");
-    const rawModels = allowedOrder.includes(engine)
-      ? await listModelsForOwner(owner, engine, nodeId)
-      : [];
+    let nodeId = "nd1";
+    let engine = "codex";
+    let nodeInfo = null;
+    try {
+      const resolved = resolveTgRoute(owner, tgDefs);
+      nodeId = resolved.nodeId;
+      engine = resolved.engine;
+      nodeInfo = resolved.nodeInfo;
+    } catch {}
+    const rawModels = await listModelsForOwner(owner, engine, nodeId);
     const models = userLimits ? userLimits.filterModels(owner, engine, rawModels) : rawModels;
     const defModel = preferredModelId(engine, models);
     const matched = models.find((m) => m.id === defModel || m.shortId === defModel);
@@ -460,6 +682,9 @@ export function createTelegramPoller({
       ? userLimits.filterThinkingOptions(owner, engine, rawThinkOpts)
       : rawThinkOpts;
     return {
+      linked: false,
+      nodeId,
+      nodeName: nodeInfo?.name || accessibleNodes.find((n) => n.id === nodeId)?.name || nodeId,
       engine,
       sessionKey: "",
       model: defModel,
@@ -467,6 +692,9 @@ export function createTelegramPoller({
       thinkingLevel: "medium",
       thinkingOptions,
       models,
+      tgDefaults: tgDefs,
+      accessibleNodes,
+      availableEngines: listAccessibleEnginesForOwner(owner, tgDefs.nodeId),
     };
   }
 
@@ -761,8 +989,147 @@ export function createTelegramPoller({
     const payload = data.slice("amadeus:".length);
     const threadId = Number.isInteger(msg?.message_thread_id) && msg.message_thread_id > 0 ? msg.message_thread_id : 0;
 
-    if (payload.startsWith("think:")) {
-      const lv = payload.slice("think:".length).trim().toLowerCase();
+    const editSettingsMsg = async (view) => {
+      await tgPost("editMessageText", {
+        chat_id: String(owner),
+        message_id: msg.message_id,
+        text: view.text,
+        reply_markup: { inline_keyboard: view.buttons },
+      });
+    };
+
+    const applyThreadRouteChange = async ({ nodeId: targetNode, engine: targetEngine }) => {
+      const linked = db.findSessionByTgThread(owner, threadId);
+      if (!linked) {
+        await createSessionForThread(owner, threadId, {
+          ...(targetNode !== undefined ? { nodeId: targetNode } : {}),
+          ...(targetEngine !== undefined ? { engine: targetEngine } : {}),
+        });
+        return;
+      }
+      const isAdmin = adminService.isAdmin(owner);
+      const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
+      const curNodeOnline = Boolean(nodes?.inspect?.(owner, linked.nodeId)?.online);
+      const body = {};
+      if (targetNode !== undefined) {
+        body.nodeId = targetNode;
+        if (targetNode === "auto") body.engine = "auto";
+      }
+      if (targetEngine !== undefined) {
+        body.engine = targetEngine;
+        if (targetNode === undefined) {
+          body.nodeId = targetEngine === "auto" && !curNodeOnline ? "auto" : linked.nodeId;
+        }
+      }
+      await transferDialog({
+        sourceKey: linked.key,
+        nodes,
+        owner,
+        body,
+        db,
+        legacyReader,
+        chatOrchestrator,
+        projectsStore,
+        adminService,
+        userLimits,
+        agyEngine,
+        codexEngine,
+        claudeEngine,
+        telegramBridge,
+        eventBus,
+        routing,
+        nodeLimitHistory,
+        resolveRequestedWorkspace: async (ws) => filterAllowedWorkspace(ws, { isAdmin, allowVm }),
+      });
+    };
+
+    if (payload.startsWith("set:")) {
+      const sub = payload.slice("set:".length);
+      if (sub === "main") {
+        await editSettingsMsg(buildSettingsPayload(await getSessionInfo(owner, threadId)));
+        return;
+      }
+      if (sub === "node") {
+        await editSettingsMsg(buildNodePickerPayload(await getSessionInfo(owner, threadId), { forDefaults: false }));
+        return;
+      }
+      if (sub.startsWith("node:")) {
+        const chosenNode = sub.slice("node:".length).trim();
+        if (chosenNode) {
+          try {
+            await applyThreadRouteChange({ nodeId: chosenNode });
+          } catch (err) {
+            await sendText(owner, threadId, `⚠️ ${err?.message || "не удалось сменить ноду"}`);
+            return;
+          }
+          await editSettingsMsg(buildNodePickerPayload(await getSessionInfo(owner, threadId), { forDefaults: false }));
+        }
+        return;
+      }
+      if (sub === "engine") {
+        await editSettingsMsg(buildEnginePickerPayload(await getSessionInfo(owner, threadId), { forDefaults: false }));
+        return;
+      }
+      if (sub.startsWith("engine:")) {
+        const chosenEng = sub.slice("engine:".length).trim().toLowerCase();
+        if (["auto", "codex", "agy", "claude"].includes(chosenEng)) {
+          try {
+            await applyThreadRouteChange({ engine: chosenEng });
+          } catch (err) {
+            await sendText(owner, threadId, `⚠️ ${err?.message || "не удалось сменить движок"}`);
+            return;
+          }
+          await editSettingsMsg(buildEnginePickerPayload(await getSessionInfo(owner, threadId), { forDefaults: false }));
+        }
+        return;
+      }
+      if (sub === "model") {
+        await editSettingsMsg(buildModelPickerPayload(await getSessionInfo(owner, threadId), { callbackPrefix: "amadeus:smodel:", backCallback: "amadeus:set:main" }));
+        return;
+      }
+      if (sub === "think") {
+        await editSettingsMsg(buildThinkPickerPayload(await getSessionInfo(owner, threadId), { callbackPrefix: "amadeus:sthink:", backCallback: "amadeus:set:main" }));
+        return;
+      }
+      if (sub === "defaults") {
+        await editSettingsMsg(buildTgDefaultsPayload(await getSessionInfo(owner, threadId)));
+        return;
+      }
+      if (sub === "defreset") {
+        setTgDefaults(owner, { nodeId: "auto", engine: "auto" });
+        await editSettingsMsg(buildTgDefaultsPayload(await getSessionInfo(owner, threadId)));
+        return;
+      }
+      if (sub === "defnode") {
+        await editSettingsMsg(buildNodePickerPayload(await getSessionInfo(owner, threadId), { forDefaults: true }));
+        return;
+      }
+      if (sub.startsWith("defnode:")) {
+        const chosenNode = sub.slice("defnode:".length).trim();
+        if (chosenNode) {
+          setTgDefaults(owner, { nodeId: chosenNode });
+          await editSettingsMsg(buildTgDefaultsPayload(await getSessionInfo(owner, threadId)));
+        }
+        return;
+      }
+      if (sub === "defeng") {
+        await editSettingsMsg(buildEnginePickerPayload(await getSessionInfo(owner, threadId), { forDefaults: true }));
+        return;
+      }
+      if (sub.startsWith("defeng:")) {
+        const chosenEng = sub.slice("defeng:".length).trim().toLowerCase();
+        if (["auto", "codex", "agy", "claude"].includes(chosenEng)) {
+          setTgDefaults(owner, { engine: chosenEng });
+          await editSettingsMsg(buildTgDefaultsPayload(await getSessionInfo(owner, threadId)));
+        }
+        return;
+      }
+      return;
+    }
+
+    if (payload.startsWith("think:") || payload.startsWith("sthink:")) {
+      const fromSettings = payload.startsWith("sthink:");
+      const lv = payload.slice(fromSettings ? "sthink:".length : "think:".length).trim().toLowerCase();
       if (VALID_THINKING.has(lv)) {
         const sess = await ensureSessionForThread(owner, threadId);
         try {
@@ -773,19 +1140,18 @@ export function createTelegramPoller({
         }
         db.patchSession(sess.key, owner, { thinkingLevel: lv, touchUpdatedAt: false });
         eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: sess.key });
-        const picker = buildThinkPickerPayload(await getSessionInfo(owner, threadId));
-        await tgPost("editMessageText", {
-          chat_id: String(owner),
-          message_id: msg.message_id,
-          text: picker.text,
-          reply_markup: { inline_keyboard: picker.buttons },
-        });
+        const picker = buildThinkPickerPayload(
+          await getSessionInfo(owner, threadId),
+          fromSettings ? { callbackPrefix: "amadeus:sthink:", backCallback: "amadeus:set:main" } : {}
+        );
+        await editSettingsMsg(picker);
       }
       return;
     }
 
-    if (payload.startsWith("model:")) {
-      const chosen = payload.slice("model:".length).trim();
+    if (payload.startsWith("model:") || payload.startsWith("smodel:")) {
+      const fromSettings = payload.startsWith("smodel:");
+      const chosen = payload.slice(fromSettings ? "smodel:".length : "model:".length).trim();
       if (chosen) {
         const sess = await ensureSessionForThread(owner, threadId);
         const info0 = await getSessionInfo(owner, threadId);
@@ -799,13 +1165,11 @@ export function createTelegramPoller({
         }
         db.patchSession(sess.key, owner, { model: targetModel, touchUpdatedAt: false });
         eventBus.broadcast(owner, "sessions", { action: "patched", sessionKey: sess.key });
-        const picker = buildModelPickerPayload(await getSessionInfo(owner, threadId));
-        await tgPost("editMessageText", {
-          chat_id: String(owner),
-          message_id: msg.message_id,
-          text: picker.text,
-          reply_markup: { inline_keyboard: picker.buttons },
-        });
+        const picker = buildModelPickerPayload(
+          await getSessionInfo(owner, threadId),
+          fromSettings ? { callbackPrefix: "amadeus:smodel:", backCallback: "amadeus:set:main" } : {}
+        );
+        await editSettingsMsg(picker);
       }
       return;
     }
@@ -830,7 +1194,7 @@ export function createTelegramPoller({
           sourceKey: src.key,
           nodes,
           owner,
-          body: {},
+          body: { nodeId: "auto", engine: "auto" },
           db,
           legacyReader,
           chatOrchestrator,
@@ -842,6 +1206,8 @@ export function createTelegramPoller({
           claudeEngine,
           telegramBridge,
           eventBus,
+          routing,
+          nodeLimitHistory,
           resolveRequestedWorkspace: async (ws) => filterAllowedWorkspace(ws, { isAdmin, allowVm }),
         });
 
@@ -1001,6 +1367,11 @@ export function createTelegramPoller({
         } catch (err) {
           await sendText(owner, threadId, `⚠️ ${err?.message || "не удалось сжать контекст"}`);
         }
+        return;
+      }
+      if (/^\/settings(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+        const view = buildSettingsPayload(await getSessionInfo(owner, threadId));
+        await sendText(owner, threadId, view.text, { buttons: view.buttons });
         return;
       }
       const thinkMatch = rawText.match(/^\/think(?:@[a-z0-9_]+)?(?:\s+(\S+))?$/i);

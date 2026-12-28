@@ -145,10 +145,10 @@ test("AMADEUS_CORE_ONLY + Telegram poller: DM, /model, /think, /limits, /new, in
   });
   t.after(() => link.close());
 
-  // 1. /model, /think, /limits on an unlinked DM thread work via nd1 (no TypeError on core-only stubs).
+  // 1. /model, /think, /limits, /settings on an unlinked DM thread work via nd1 (auto-routed to agy by default).
   await app.telegramPoller.processUpdate(makeMsg(regular, "/model", 101));
   const modelMsg = tgCalls.filter(c => c.method === "sendMessage" && c.body.chat_id === regular).at(-1);
-  assert.match(modelMsg?.body?.text || "", /gpt-nd1/);
+  assert.match(modelMsg?.body?.text || "", /Gemini ND1/);
 
   await app.telegramPoller.processUpdate(makeMsg(regular, "/think", 102));
   const thinkMsg = tgCalls.filter(c => c.method === "sendMessage" && c.body.chat_id === regular).at(-1);
@@ -159,17 +159,17 @@ test("AMADEUS_CORE_ONLY + Telegram poller: DM, /model, /think, /limits, /new, in
   assert.match(limitsMsg?.body?.text || "", /85%/);
   assert.match(limitsMsg?.body?.text || "", /72%/);
 
-  // 2. Plain DM "привет" creates session on nd1, runs turn, and replies in Telegram.
+  // 2. Plain DM "привет" creates auto-routed session on nd1, runs turn, and replies in Telegram.
   await app.telegramPoller.processUpdate(makeMsg(regular, "привет", 104));
   const regSess = app.db.findSessionByTgThread(regular, 0);
   assert.ok(regSess, "expected TG session created for regular user");
   assert.equal(regSess.nodeId, "nd1");
-  assert.equal(regSess.engine, "codex");
-  assert.equal(regSess.model, "openai/gpt-nd1");
+  assert.equal(regSess.engine, "agy");
+  assert.equal(regSess.model, "agy/gemini-nd1");
   for (let i = 0; i < 150 && app.chatOrchestrator.getActiveRun(regSess.key); i++) await delay(20);
   await delay(50);
-  assert.ok(seenTurns.some(x => x.owner === regular && x.engine === "codex" && x.text.includes("привет")));
-  assert.ok(tgCalls.some(c => c.method === "sendMessage" && c.body.chat_id === regular && String(c.body.text).includes("reply-from-codex")));
+  assert.ok(seenTurns.some(x => x.owner === regular && x.engine === "agy" && x.text.includes("привет")));
+  assert.ok(tgCalls.some(c => c.method === "sendMessage" && c.body.chat_id === regular && String(c.body.text).includes("reply-from-agy")));
 
   // 3. AGY-only user sending DM "привет" creates AGY session on nd1 and receives reply.
   await app.telegramPoller.processUpdate(makeMsg(noCodex, "привет", 105));
