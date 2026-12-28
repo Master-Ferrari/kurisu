@@ -14,6 +14,7 @@ const POOL_LABELS = Object.freeze({ codex: "codex", agy: "gemini", agy_claude: "
 const CLAUDE_GROUP_RE = /(?:claude|opus|sonnet|haiku|gpt|openai)/i;
 
 function clampPct(val) {
+  if (val == null || val === "") return null;
   const n = Number(val);
   if (!Number.isFinite(n)) return null;
   return Math.max(0, Math.min(100, Math.round(n * 10) / 10));
@@ -396,6 +397,35 @@ export function createNodeLimitHistory({
     `);
   }
 
+  // Keep live windows separate from weekly accounting, including across Core restarts.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS node_routing_limits (
+      node_id TEXT NOT NULL,
+      pool TEXT NOT NULL,
+      window_hours INTEGER NOT NULL,
+      sampled_at INTEGER NOT NULL,
+      remaining_percent REAL NOT NULL,
+      reset_at INTEGER NOT NULL,
+      PRIMARY KEY (node_id, pool, window_hours)
+    ) STRICT
+  `);
+  const saveWindow = db.prepare(`
+    INSERT INTO node_routing_limits VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (node_id, pool, window_hours) DO UPDATE SET
+      sampled_at = excluded.sampled_at,
+      remaining_percent = excluded.remaining_percent,
+      reset_at = excluded.reset_at
+    WHERE excluded.sampled_at >= sampled_at
+  `);
+  const readWindows = db.prepare(`
+    SELECT pool, MIN(remaining_percent) FILTER (
+      WHERE sampled_at >= ? AND
+        (CASE WHEN reset_at > 0 THEN reset_at ELSE sampled_at + window_hours * ? END) > ?
+    ) AS pct FROM node_routing_limits WHERE node_id = ? GROUP BY pool
+  `);
+  const forgetWindows = db.prepare("DELETE FROM node_routing_limits WHERE node_id = ?");
+  const pruneWindows = db.prepare("DELETE FROM node_routing_limits WHERE sampled_at < ?");
+
   const upsertStmt = db.prepare(`
     INSERT INTO node_limit_history (node_id, engine, bucket_ts, remaining_percent, reset_at)
     VALUES (?, ?, ?, ?, ?)
@@ -438,6 +468,7 @@ export function createNodeLimitHistory({
     lastPruneAt = now;
     try {
       pruneStmt.run(now - retentionMs);
+      pruneWindows.run(now - retentionMs);
     } catch {}
   }
 
@@ -455,6 +486,22 @@ export function createNodeLimitHistory({
   }
 
   function record(nodeId, engine, payload, now = clock()) {
+    const id = String(nodeId || "").trim();
+    if (!id || !POLL_ENGINES.includes(engine) || payload?.ok !== true) return null;
+    const entries = engine === "agy" ? payload.items : payload.providers?.[0]?.windows;
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      if (entry?.remainingPercent == null) continue;
+      const pct = clampPct(entry.remainingPercent);
+      if (pct === null) continue;
+      const label = String(entry.label || "").trim();
+      const duration = parseDurationMs(label);
+      const short = duration === 5 * HOUR_MS || /\bfive[ _-]hours?\b/i.test(label);
+      if (!short && !isWeeklyWindow(entry, now)) continue;
+      // Claude also reports separate model and OAuth quotas alongside the shared week.
+      if (engine === "claude" && /\b(?:opus|sonnet|oauth)\b/i.test(label)) continue;
+      const pool = classifyLedgerPool(engine, entry.group);
+      saveWindow.run(id, pool, short ? 5 : 168, now, pct, Number(entry.resetAt) || 0);
+    }
     const pools = extractWeeklyPools(engine, payload, now);
     if (!pools.length) return null;
     let primary = null;
@@ -488,7 +535,11 @@ export function createNodeLimitHistory({
     const out = { codex: null, agy: null, agy_claude: null, claude: null };
     if (!id) return out;
     const nowMs = Number(now) || Date.now();
+    const windows = readWindows.all(nowMs - 10 * DAY_MS, HOUR_MS, nowMs, id);
+    for (const { pool, pct } of windows) out[pool] = pct;
     for (const pool of TRACKED_POOLS) {
+      // Only fall back to history for legacy pools without a live snapshot.
+      if (windows.some((w) => w.pool === pool)) continue;
       const row = latestPoolStmt.get(id, pool);
       if (!row) continue;
       const bucketTs = Number(row.bucket_ts || 0);
@@ -774,7 +825,10 @@ export function createNodeLimitHistory({
 
   function forgetNode(nodeId) {
     const id = String(nodeId || "").trim();
-    if (id) forgetStmt.run(id);
+    if (id) {
+      forgetWindows.run(id);
+      forgetStmt.run(id);
+    }
   }
 
   return {

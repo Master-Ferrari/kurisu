@@ -13,8 +13,42 @@ import {
   normalizeRoutingConfig,
 } from "./public/modules/routing-engine.js";
 import { createRoutingStore } from "./routing.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { createNodeLimitHistory } from "./node-limit-history.mjs";
 import { createChatApiServer } from "./server.mjs";
 import { buildRoutingTabItems, createRoutingState } from "./public/modules/admin-routing.js";
+
+test("routing uses the smaller live window per pool without changing weekly history", (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const now = Date.now();
+  const history = createNodeLimitHistory({ db });
+  const short = { label: "5ч", remainingPercent: 0, resetAt: now + 1000 };
+  const week = { label: "7д", remainingPercent: 72, resetAt: now + 5000 };
+  history.record("n", "codex", { ok: true, providers: [{ windows: [week, short] }] }, now);
+  history.record("n", "claude", { ok: true, providers: [{ windows: [
+    { ...short, remainingPercent: 90 }, week, { ...week, label: "7д opus", remainingPercent: 1 },
+  ] }] }, now);
+  history.record("n", "agy", { ok: true, items: [
+    { ...week, group: "Gemini Models", label: "Weekly Limit Remaining" },
+    { ...short, group: "Gemini Models", label: "Five Hour Limit Remaining", remainingPercent: 12 },
+    { ...short, group: "Claude and GPT models", label: "5-hour", remainingPercent: 32 },
+  ] }, now);
+  const restored = createNodeLimitHistory({ db });
+  assert.deepEqual(restored.getLatestRemaining("n", now), {
+    codex: 0, claude: 72, agy: 12, agy_claude: 32,
+  });
+  assert.equal(db.prepare("SELECT remaining_percent AS pct FROM node_limit_history WHERE engine = 'codex'").get().pct, 72);
+  assert.deepEqual(restored.getLatestRemaining("n", now + 1000), {
+    codex: 72, claude: 72, agy: 72, agy_claude: null,
+  });
+  restored.record("n", "claude", { ok: true, providers: [{ windows: [
+    { ...short, remainingPercent: 7, resetAt: now + 9000 },
+  ] }] }, now + 2000);
+  assert.equal(restored.getLatestRemaining("n", now + 5000).claude, 7);
+  restored.forgetNode("n");
+  assert.equal(restored.getLatestRemaining("n", now + 5000).claude, null);
+});
 
 function installAppResolveHook(t) {
   const hook = registerHooks({
@@ -225,7 +259,11 @@ test("routing store persists config and HTTP API + auto dialog/transfer routing 
 
   // Record live limit samples for nd1: agy=0%, claude=20%, codex=75%
   const now = Date.now();
-  api.nodeLimitHistory.recordSample("nd1", "agy", 0, { ts: now, resetAt: now + 3600_000 });
+  const agyLimits = (pct) => ({ ok: true, items: [
+    { group: "Gemini", label: "weekly", remainingPercent: 95, resetAt: now + 86400_000 },
+    { group: "Gemini", label: "5h", remainingPercent: pct, resetAt: now + 3600_000 },
+  ] });
+  api.nodeLimitHistory.record("nd1", "agy", agyLimits(0), now);
   api.nodeLimitHistory.recordSample("nd1", "claude", 20, { ts: now, resetAt: now + 3600_000 });
   api.nodeLimitHistory.recordSample("nd1", "codex", 75, { ts: now, resetAt: now + 3600_000 });
 
@@ -259,7 +297,7 @@ test("routing store persists config and HTTP API + auto dialog/transfer routing 
   assert.equal(c2.data.session.engine, "claude");
 
   // Now bump agy to 50% -> auto routes to agy!
-  api.nodeLimitHistory.recordSample("nd1", "agy", 50, { ts: now + 2000, resetAt: now + 3600_000 });
+  api.nodeLimitHistory.record("nd1", "agy", agyLimits(50), now + 2000);
   const c3 = await reqJson("/app/api/sessions", {
     method: "POST",
     body: { title: "auto-test-3", nodeId: "auto", engine: "auto", mirrorTelegram: false },
