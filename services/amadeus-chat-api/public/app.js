@@ -3,7 +3,7 @@ import { createOwnerFiles, ownerRoots } from './modules/owner-files.js';
 import { downloadFileSmart, formatDownloadProgressNotice } from './modules/native-download.js';
 import { createSnapshotsPane } from './modules/snapshots-pane.js';
 import { actionButton } from './modules/ui-actions.js';
-import { applyPluginComposer, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
+import { applyPluginComposer, composerHeaderBox, composerMenus, paneComposer, viewTitle } from './modules/composer-header.js';
 import { insertTextAtSelection, moveComposerLines, resolveComposerSubmitAction } from './modules/composer-lines.js';
 import { composerDisplayText, createRichComposerController } from './modules/composer-tokens.js';
 import { openExternalAppLink, openWebLink, parseExternalAppUrl } from './modules/web-links.js';
@@ -5174,6 +5174,12 @@ function buildMainItems() {
     const composerStart = items.length;
 
   const header = items.find(item => item.type === 'pane' && item.active)?.composer ?? describeComposer(state);
+  const headerTitle =
+      header.kind === 'llm'
+        ? ''
+        : header.transferable
+          ? fitText(header.title, Math.max(4, rightW - 6 - textWidth(rightW < 30 ? '[перенос?]' : '[переместить?]')), true)
+          : fitText(header.title, rightW - 5, true);
   const box = {
     id: 'box-composer',
     type: 'box',
@@ -5181,26 +5187,34 @@ function buildMainItems() {
     y: composerBoxY,
     width: rightW,
     height: composerBoxH,
-    title:
-      header.kind === 'llm'
-        ? ''
-        : header.transferable
-          ? fitText(header.title, Math.max(4, rightW - 6 - textWidth(rightW < 30 ? '[перенос?]' : '[переместить?]')), true)
-          : fitText(header.title, rightW - 5, true),
+    title: hasAtts ? '' : headerTitle,
     titleColor: PALETTE.muted,
     color: PALETTE.line,
     ...(hasAtts ? { dividers: [attachRows] } : {}),
   };
+  const controlsBox = composerHeaderBox(box, attachRows);
   items.push(box);
+  if (hasAtts && headerTitle) {
+    const titleStr = ' ' + fitText(headerTitle, Math.max(0, rightW - 4)) + ' ';
+    items.push({
+      id: 'composer-divider-title',
+      type: 'text',
+      x: rightX + 2,
+      y: controlsBox.y,
+      width: textWidth(titleStr),
+      text: titleStr,
+      color: PALETTE.muted,
+    });
+  }
   if (header.transferable && activeSessForLayout && !editingLayout) {
     const trBtnTxt = rightW < 30 ? '[перенос?]' : '[переместить?]';
-    const trX = rightX + 4 + textWidth(box.title);
+    const trX = rightX + 4 + textWidth(headerTitle);
     if (trX + textWidth(trBtnTxt) <= rightX + rightW - 2) {
       items.push({
         id: 'btn-composer-transfer', buttonSurface: 'composer',
         type: 'button',
         x: trX,
-        y: composerBoxY,
+        y: controlsBox.y,
         text: trBtnTxt,
         intent: 'success',
         label: 'перенести диалог',
@@ -5209,7 +5223,7 @@ function buildMainItems() {
     }
   }
   if (header.kind === 'llm') {
-    items.push(...composerMenus(header, activeSessForLayout, sessionModels(activeSessForLayout), box, patchActiveSession,
+    items.push(...composerMenus(header, activeSessForLayout, sessionModels(activeSessForLayout), controlsBox, patchActiveSession,
       state.me?.devices, openWorkspaceModal));
   }
 
@@ -5314,8 +5328,9 @@ function buildMainItems() {
     const attachStrip = buildComposerAttachmentItems({
       attachments: state.pendingAttachments,
       x: rightX + 1,
-      y: composerBoxY + 1,
+      y: composerBoxY,
       width: Math.max(1, rightW - 2),
+      railPosition: 'top',
       palette: PALETTE,
       formatBytes,
       onRemove: (att) => {

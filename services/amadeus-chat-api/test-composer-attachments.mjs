@@ -127,6 +127,7 @@ test('renders rounded card with real thumbnails, middle-truncated filename, quot
 
   assert.equal(strip.type, 'scroll');
   assert.equal(strip.axis, 'x');
+  assert.equal(strip.railPosition, 'top');
   assert.equal(strip.height, COMPOSER_ATTACH_ROWS);
   assert.equal(strip.width, 60);
   // 4 cards * (26 + 1) + 1 = 109 > 60 -> triggers horizontal scrollbar in divider
@@ -301,4 +302,37 @@ test('normalizes, serializes, deduplicates, and merges draft attachments while p
   assert.equal(merged[1].token, 'tok222222222222');
   assert.equal(merged[2].id, 'up_live');
   assert.equal(merged[2].status, 'uploading');
+});
+
+test('horizontal scroll with railPosition=top draws and positions scrollbar on the top border row', async () => {
+  const { FrameMono } = await import('./public/framemono/index.js');
+  const writes = [];
+  const palette = { line: '#412c56', foreground: '#e9dce8', amber: '#ffd18c' };
+  const fake = {
+    palette,
+    cellWidth: 10,
+    cellHeight: 20,
+    grid: {
+      cells: { 3: { 2: { glyph: '\u2500', color: '#412c56' } } },
+      write(x, y, glyph, style) { writes.push({ x, y, glyph, color: style?.color }); },
+    },
+    scrollbarMetrics() { return { width: 4, max: 40, start: 0, length: 2, travel: 2 }; },
+    paint() {},
+  };
+  const rail = { style: {}, hidden: false, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+  const entry = {
+    horizontal: true,
+    rail,
+    el: { scrollLeft: 0 },
+    item: { x: 2, y: 3, width: 4, height: 6, railPosition: 'top', label: 'attachments' },
+  };
+  FrameMono.prototype.drawScrollbar.call(fake, entry);
+  assert.equal(writes.length, 4);
+  assert.ok(writes.every((w) => w.y === 3));
+  assert.equal(writes[0].glyph, '\u2501');
+  assert.equal(writes[2].glyph, '\u2500');
+
+  FrameMono.prototype.updateScrollbar.call(fake, entry, false);
+  assert.equal(rail.style.top, '60px');
+  assert.equal(rail.hidden, false);
 });

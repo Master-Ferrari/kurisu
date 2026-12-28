@@ -992,6 +992,7 @@ function fmItemVisuallyEqual(a, b) {
     a.src !== b.src ||
     a.contentRows !== b.contentRows ||
     a.contentCols !== b.contentCols ||
+    a.railPosition !== b.railPosition ||
     a.background !== b.background
   ) {
     return false;
@@ -3434,9 +3435,10 @@ export class FrameMono {
     const prevVpCols = view.viewportCols;
     view.viewportRows = viewportRows;
     view.viewportCols = viewportCols;
+    const railTop = isHoriz && item.railPosition === 'top';
     Object.assign(el.style, {
       left: item.x * this.cellWidth + 'px',
-      top: item.y * this.cellHeight + 'px',
+      top: (item.y + (railTop ? 1 : 0)) * this.cellHeight + 'px',
       width: viewportCols * this.cellWidth + 'px',
       height: viewportRows * this.cellHeight + 'px',
     });
@@ -3770,7 +3772,7 @@ export class FrameMono {
     if (!max) return;
     const thumbColor = entry.railHover || entry.drag ? (this.palette.amber ?? this.palette.light ?? this.palette.positive) : this.palette.foreground;
     if (entry.horizontal) {
-      const y = item.y + item.height - 1;
+      const y = item.railPosition === 'top' ? item.y : item.y + item.height - 1;
       for (let col = 0; col < item.width; col++) {
         const x = item.x + col;
         const thumb = col >= start && col < start + length;
@@ -3976,9 +3978,10 @@ export class FrameMono {
     const { rail, item } = entry;
     const m = this.scrollbarMetrics(entry);
     if (entry.horizontal) {
+      const railTop = item.railPosition === 'top';
       Object.assign(rail.style, {
         left: item.x * this.cellWidth + 'px',
-        top: (item.y + item.height - 1) * this.cellHeight + 'px',
+        top: (railTop ? item.y : item.y + item.height - 1) * this.cellHeight + 'px',
         width: item.width * this.cellWidth + 'px',
         height: this.cellHeight + 'px',
       });
@@ -4379,6 +4382,7 @@ export class FrameMono {
           h: Math.max(2, item.height ?? 3),
           color: item.color ?? p.line,
           titleColor: item.titleColor,
+          dividers: Array.isArray(item.dividers) ? item.dividers : null,
         });
       }
     }
@@ -4387,7 +4391,8 @@ export class FrameMono {
       if (item.height > 1) return explicit;
       for (let i = boxes.length - 1; i >= 0; i--) {
         const b = boxes[i];
-        if ((item.y === b.y || item.y === b.y + b.h - 1) && item.x >= b.x && item.x < b.x + b.w) {
+        const onBorder = item.y === b.y || item.y === b.y + b.h - 1 || (b.dividers && b.dividers.includes(item.y - b.y));
+        if (onBorder && item.x >= b.x && item.x < b.x + b.w) {
           // Passive strokes are too faint for controls, including plugin actions.
           if (b.color === p.line || b.color === p.dim) return p.muted;
           return explicit ?? b.titleColor ?? b.color;
@@ -5050,11 +5055,12 @@ export class FrameMono {
       if (view && !item.isOverlay) {
         const clipW = horizontal ? item.width : item.type === 'scroll' ? item.width - 1 : item.width;
         const clipH = horizontal ? item.height - 1 : item.height;
+        const viewY = horizontal && item.railPosition === 'top' ? item.y + 1 : item.y;
         context.save();
         context.beginPath();
         context.rect(
           x + item.x * this.cellWidth * sx,
-          y + item.y * this.cellHeight * sy,
+          y + viewY * this.cellHeight * sy,
           clipW * this.cellWidth * sx,
           clipH * this.cellHeight * sy
         );
@@ -5062,7 +5068,7 @@ export class FrameMono {
         view.drawTo(
           context,
           x + (item.x * this.cellWidth - (horizontal ? el.scrollLeft : 0)) * sx,
-          y + (item.y * this.cellHeight - (horizontal ? 0 : el.scrollTop)) * sy,
+          y + (viewY * this.cellHeight - (horizontal ? 0 : el.scrollTop)) * sy,
           view.columns * this.cellWidth * sx,
           view.rows * this.cellHeight * sy
         );
@@ -5080,9 +5086,10 @@ export class FrameMono {
         if (horizontal) {
           const left = Math.floor(el.scrollLeft / this.cellWidth);
           const visH = item.height - 1;
+          const viewY = item.railPosition === 'top' ? item.y + 1 : item.y;
           for (let row = 0; row < visH; row++) {
             const lineGlyphs = glyphs((lines[row] ?? '').padEnd(view.columns, ' '));
-            grid.write(item.x, item.y + row, fitText(lineGlyphs.slice(left).join(''), item.width));
+            grid.write(item.x, viewY + row, fitText(lineGlyphs.slice(left).join(''), item.width));
           }
         } else {
           const top = Math.floor(el.scrollTop / this.cellHeight);

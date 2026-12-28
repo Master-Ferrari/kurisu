@@ -160,7 +160,7 @@ test("model menus mark the resolved selection and preserve explicit choices", as
 });
 
 test("composer menus open up, fit narrow frames and target the original session", async () => {
-  const { paneComposer, composerMenus } = await import("./public/modules/composer-header.js");
+  const { paneComposer, composerHeaderBox, composerMenus } = await import("./public/modules/composer-header.js");
   const models = [
     { id: "openai/gpt-6.3-astra", thinkingOptions: ["low", "persistent"] },
     { id: "openai/other", thinkingOptions: ["high"] },
@@ -212,6 +212,13 @@ test("composer menus open up, fit narrow frames and target the original session"
   assert.equal(layout(45)[4].text, "[среда]");
   layout(45)[4].onActivate();
   assert.equal(opened, agy);
+  const baseBox = { x: 4, y: 9, width: 60, color: "#412c56" };
+  assert.equal(composerHeaderBox(baseBox, 0).y, 9);
+  const attachedBox = composerHeaderBox(baseBox, 6);
+  assert.equal(attachedBox.y, 15);
+  for (const item of composerMenus(next, agy, models, attachedBox, null, devices, () => {})) {
+    assert.equal(item.y, 15);
+  }
 });
 
 test("static headers and plugin hints follow the active pane", async () => {

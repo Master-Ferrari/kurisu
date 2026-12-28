@@ -36,6 +36,11 @@ export function paneComposer(pane, session, self, legacy, editing, levels, nodeU
     placeholder: 'ответить Kurisu', model, effort, levels };
 }
 
+export function composerHeaderBox(box, attachRows = 0) {
+  const offset = Number(attachRows) > 0 ? Number(attachRows) : 0;
+  return offset ? { ...box, y: box.y + offset } : box;
+}
+
 export function composerMenus(header, session, models, box, patch, devices, openWorkspace) {
   const { model, effort, levels } = header;
   const engine = session.engine === 'agy' || session.source === 'agy' ? 'agy' : session.engine === 'claude' || session.source === 'claude' ? 'claude' : 'codex';

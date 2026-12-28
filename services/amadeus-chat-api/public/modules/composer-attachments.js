@@ -599,6 +599,7 @@ export function buildComposerAttachmentItems({
   x,
   y,
   width,
+  railPosition = 'top',
   palette = {},
   formatBytes = (b) => `${b || 0} B`,
   onRemove,
@@ -607,7 +608,7 @@ export function buildComposerAttachmentItems({
 } = {}) {
   if (!Array.isArray(attachments) || !attachments.length || width < 1) return null;
 
-  const cardH = ATTACH_CARD_HEIGHT; // 5 rows for rounded box, 6th row is the embedded divider scrollbar
+  const cardH = ATTACH_CARD_HEIGHT; // 5 rows for rounded box, 6th row is the embedded top-border scrollbar
   const gap = ATTACH_CARD_GAP;
   const cardW = width >= 28 ? 26 : Math.max(18, width - 2);
   const cardItems = [];
@@ -694,6 +695,7 @@ export function buildComposerAttachmentItems({
     id: 'scroll-composer-attachments',
     type: 'scroll',
     axis: 'x',
+    railPosition,
     x,
     y,
     width,
