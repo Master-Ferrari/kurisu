@@ -84,12 +84,12 @@ test('clients modal places reload UI beside self-update, highlights only update 
     }
 
     const updBtn = items['upd-auto'];
-    const reloadBtn = items['cli-reload-ui'];
-    assert.ok(updBtn && reloadBtn, 'both update and reload UI buttons present in card');
-    assert.equal(updBtn.y, reloadBtn.y, 'reload UI placed next to update button');
+    assert.ok(updBtn, 'desktop update button present in card');
     assert.equal(updBtn.color, PALETTE.green, 'desktop update button is highlighted');
-    assert.equal(reloadBtn.color, PALETTE.green, 'reload UI button is highlighted when UI update exists');
-    assert.equal(reloadBtn.text, '[↑ перезапуск UI]', 'reload UI button has arrow when UI update exists');
+    assert.ok(
+      !items['cli-reload-ui'],
+      'reload UI button hidden when both client and UI updates are available'
+    );
   }
 
   // 2. Only desktop outdated (UI up to date)
@@ -101,6 +101,7 @@ test('clients modal places reload UI beside self-update, highlights only update 
     const items = scrollById(overlay);
     assert.ok(!items['cli-off-ver-status'], 'no separate status line when desktop outdated');
     assert.equal(items['upd-auto'].color, PALETTE.green);
+    assert.equal(items['upd-auto'].y, items['cli-reload-ui'].y, 'reload UI placed next to update button');
     assert.equal(items['cli-reload-ui'].text, '[перезапуск UI]');
     assert.equal(items['cli-reload-ui'].color, undefined);
   }

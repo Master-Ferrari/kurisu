@@ -264,7 +264,7 @@ export function buildClientsModal(ctx, m) {
         onActivate: runSelfUpdate,
       });
     }
-    if (typeof reloadApp === 'function') {
+    if (typeof reloadApp === 'function' && !(desktopOutdated && webOutdated)) {
       const highlightUi = webOutdated && !upd.busy;
       offActionBtns.push({
         id: 'cli-reload-ui',
