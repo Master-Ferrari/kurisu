@@ -138,7 +138,8 @@ import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js
 import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';
 import { syncDescriptions } from './modules/mcp-description-sync.js';
-import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.2';
+import { createMcpAdminBridge } from './modules/mcp-admin-bridge.js?v=1.0.0';
+import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.4';
 import {
   findWorkspaceDevice,
   formatWorkspaceSummary,
@@ -148,7 +149,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.107';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.108';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -751,19 +752,21 @@ async function refreshPluginMcps(modal) {
 }
 
 async function refreshLocalMcps() {
-  if (state.modal?.kind === 'mcp-picker') void refreshPluginMcps(state.modal);
+  if (state.modal?.kind === 'mcp-picker' || (state.modal?.kind === 'footer-settings' && state.modal.tab === 'mcp')) {
+    if (state.modal.kind === 'mcp-picker') void refreshPluginMcps(state.modal);
+  }
   const native = getNative();
   if (!native?.listMcpServers) return;
   if (!localMcpEventsBound) {
     localMcpEventsBound = true;
     window.runtime?.EventsOn?.('amadeus:mcps', (list) => {
       sharedState.localMcps = Array.isArray(list) ? list : [];
-      if (state.modal?.kind === 'mcp-picker') refreshMe(true);
+      if (state.modal?.kind === 'mcp-picker' || (state.modal?.kind === 'footer-settings' && state.modal.tab === 'mcp')) refreshMe(true);
       draw();
     });
     window.addEventListener('focus', () => {
       refreshLocalMcps();
-      if (state.modal?.kind === 'mcp-picker') refreshMe(true);
+      if (state.modal?.kind === 'mcp-picker' || (state.modal?.kind === 'footer-settings' && state.modal.tab === 'mcp')) refreshMe(true);
     });
   }
   try {
@@ -779,13 +782,13 @@ function ensureMcpModalPoller() {
   if (localMcpPollTimer) return;
   localMcpPollTimer = setInterval(() => {
     const kind = state.modal?.kind;
-    if (kind !== 'mcp-manager' && kind !== 'mcp-picker') {
+    if (kind !== 'mcp-manager' && kind !== 'mcp-picker' && kind !== 'mcp-add-menu' && !(kind === 'footer-settings' && state.modal?.tab === 'mcp')) {
       clearInterval(localMcpPollTimer);
       localMcpPollTimer = null;
       return;
     }
     refreshLocalMcps();
-    if (kind === 'mcp-picker') refreshMe(true);
+    if (kind === 'mcp-picker' || (kind === 'footer-settings' && state.modal?.tab === 'mcp')) refreshMe(true);
   }, 2000);
 }
 
@@ -796,11 +799,15 @@ function openHelpModal({ seenId = Number(state.me?.helpSeenId || 0) } = {}) {
   draw();
 }
 
-function openSettingsModal(tab = 'appearance') {
+function openSettingsModal(tab = 'appearance', opts = {}) {
+  const returnToModal = opts?.returnToModal || null;
   if (state.modal?.kind === 'footer-settings') {
     state.modal.tab = tab || 'appearance';
+    if (returnToModal) state.modal.returnToModal = returnToModal;
+    if (state.modal.tab === 'mcp') { refreshMe(true); refreshLocalMcps(); ensureMcpModalPoller(); }
   } else {
-    state.modal = { kind: 'footer-settings', tab: tab || 'appearance' };
+    state.modal = { kind: 'footer-settings', tab: tab || 'appearance', ...(returnToModal ? { returnToModal } : {}) };
+    if (state.modal.tab === 'mcp') { refreshMe(true); refreshLocalMcps(); ensureMcpModalPoller(); }
   }
   draw();
 }
@@ -872,16 +879,7 @@ function maybeOpenHelpModal() {
 
 function openMcpModal(opts = {}) {
   const returnToModal = opts?.returnToModal || null;
-  if (!getNative()?.listMcpServers && !returnToModal) return;
-  state.modal = {
-    kind: 'mcp-manager',
-    view: 'list',
-    testResults: {},
-    ...(returnToModal ? { returnToModal } : {}),
-  };
-  draw();
-  refreshLocalMcps();
-  ensureMcpModalPoller();
+  openSettingsModal('mcp', { returnToModal });
 }
 
 async function openMcpPickerModal(s) {
@@ -1454,6 +1452,7 @@ function openNoticeLink(link) {
     openPluginSettings: (id) => openPluginSettings(getUiCtx(), id),
     openSettingsModal,
     openClientsModal,
+    ensureMcpModalPoller,
     openMcpModal,
     openLimitsModal,
     openHelpModal,
@@ -3773,7 +3772,7 @@ function applyMe(me) {
   }
   syncAllStorageWorkspaceRoots();
   if (me?.desktopLatestVersion) state.desktopLatestVersion = String(me.desktopLatestVersion).trim();
-  if (getNative()) void syncDescriptions(state, api);
+  if (getNative()) { void syncDescriptions(state, api); mcpAdminBridge.sync(); }
   if (ownerChanged) pluginRuntime.bootFromLocalDevice();
   state.clientConnected = true;
   if (!getNative()) state.pcMount = { ...me.folder };
@@ -4048,6 +4047,7 @@ function getUiCtx(pane = state) {
     cancelTransferDialog,
     openAskQuestionModal,
     refreshLocalMcps,
+    ensureMcpModalPoller,
     openMcpModal,
     openHelpModal,
     closeHelpModal,
@@ -6874,7 +6874,7 @@ function hidePairing() {
 
 function updatePcStatus(st) {
   state.pcMount = st || { connected: false };
-  if (getNative()) void syncDescriptions(state, api);
+  if (getNative()) { void syncDescriptions(state, api); mcpAdminBridge.sync(); }
   if (state.pcMount.connected || state.pendingPairing?.match !== state.pcMount.match) {
     state.pendingPairing = null;
   }
@@ -10423,8 +10423,9 @@ const pluginRuntime = createPluginRuntime({
   }),
 });
 
+const mcpAdminBridge = createMcpAdminBridge({ api, getNative, getOwner: () => state.me?.owner, getClientId: () => state.clientId, getPcMount: () => state.pcMount, getPlatform: () => state.platform, onLocalMcpsChanged: (servers) => { sharedState.localMcps = Array.isArray(servers) ? servers : []; refreshMe(true); draw(); } });
 window.addEventListener('pagehide', event => {
-  if (!event.persisted) pluginRuntime.stopAll();
+  if (!event.persisted) { pluginRuntime.stopAll(); mcpAdminBridge.stop(true); }
 });
 
 async function openPluginsView() {
@@ -11763,6 +11764,7 @@ async function handleStreamEvent(eventName, rawData) {
     }
     if (eventName === 'pc-approval') return await syncPcApprovals();
     if (eventName === 'plugins') return await pluginRuntime.handleSseEvent(p, state.clientId);
+    if (eventName === 'mcp-admin') return mcpAdminBridge.handleSseEvent(p);
     if (eventName === 'clients') return clientsStore.handleSseEvent(p);
     if (eventName === 'nodes') {
       await refreshNodes({ reloadModels: false }).catch(() => {});
@@ -12072,6 +12074,7 @@ function connectSSE() {
   es.addEventListener('pc-approval', (ev) => handleStreamEvent('pc-approval', ev.data));
   es.addEventListener('draft', (ev) => handleStreamEvent('draft', ev.data));
   es.addEventListener('plugins', (ev) => handleStreamEvent('plugins', ev.data));
+  es.addEventListener('mcp-admin', (ev) => handleStreamEvent('mcp-admin', ev.data));
   es.addEventListener('clients', (ev) => handleStreamEvent('clients', ev.data));
   es.addEventListener('web-pages', (ev) => handleStreamEvent('web-pages', ev.data));
 }

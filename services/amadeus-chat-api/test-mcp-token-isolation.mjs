@@ -66,6 +66,7 @@ test("buildCodexThreadConfig & sanitizeMcpEnv strip all secret tokens and wire f
           { bindingId: BUILTIN_AMADEUS_BINDING_ID, name: "plugins" },
           { bindingId: BUILTIN_AMADEUS_BINDING_ID, name: "clients" },
           { bindingId: BUILTIN_AMADEUS_BINDING_ID, name: "pages" },
+          { bindingId: BUILTIN_AMADEUS_BINDING_ID, name: "mcp" },
         ],
         readOnly: false,
       },
@@ -84,6 +85,7 @@ test("buildCodexThreadConfig & sanitizeMcpEnv strip all secret tokens and wire f
     assert.ok(tokens.plugins?.AMADEUS_LEGACY_TOKEN);
     assert.ok(tokens.clients?.AMADEUS_LEGACY_TOKEN);
     assert.ok(tokens.pages?.AMADEUS_LEGACY_TOKEN);
+    assert.ok(tokens.mcp?.AMADEUS_LEGACY_TOKEN);
     assert.ok(tokens.blender?.AMADEUS_USER_MCP_TOKEN);
 
     const cfg = buildCodexThreadConfig(env);
@@ -113,6 +115,7 @@ test("buildCodexThreadConfig & sanitizeMcpEnv strip all secret tokens and wire f
           { bindingId: BUILTIN_AMADEUS_BINDING_ID, name: "plugins" },
           { bindingId: BUILTIN_AMADEUS_BINDING_ID, name: "clients" },
           { bindingId: BUILTIN_AMADEUS_BINDING_ID, name: "pages" },
+          { bindingId: BUILTIN_AMADEUS_BINDING_ID, name: "mcp" },
         ],
         readOnly: false,
       },

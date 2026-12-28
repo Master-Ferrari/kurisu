@@ -468,10 +468,11 @@ test("UI modules expose (переместить?), (перенести диал�
   }
   const trNode = overlay.items.find((it) => it.id === "tr-node");
   const trModel = overlay.items.find((it) => it.id === "tr-model");
-  assert.equal(trNode.y, 2);
-  assert.equal(trModel.y, 4);
-  assert.equal(trHint.y, 6);
-  assert.equal(overlay.height, 9);
+  assert.equal(trNode.x, 2);
+  assert.equal(trNode.y, 1);
+  assert.equal(trModel.y, 2);
+  assert.equal(trHint.y, 3);
+  assert.equal(overlay.height, 5);
 
   const narrowOverlay = buildModalOverlay({
     state: { ...mockState, cols: 34, rows: 36 },

@@ -28,6 +28,7 @@ import { createMediaStore, resolveDefaultStateDir } from "./media-store.mjs";
 import { createChatSnapshots } from "./chat-snapshots.mjs";
 import { createWebArtifacts } from "./web-artifacts.mjs";
 import { createMcpAccess } from "./mcp-access.mjs";
+import { createMcpAdmin } from "./mcp-admin.mjs";
 import { createPcApprovals } from "./pc-approvals.mjs";
 import { createPcWorkspaceProxy } from "./pc-workspace-proxy.mjs";
 import { createPluginMcps } from "./plugin-mcp.mjs";
@@ -312,6 +313,7 @@ export function createChatApiServer({
     resumeWatchdog: key => orchestratorRef?.resumeWatchdog?.(key),
     onMcpDecision: (...args) => orchestratorRef?.recordMcpDecision?.(...args),
   });
+  const mcpAdmin = createMcpAdmin({ eventBus, clock });
 
   const telegramBridge = createTelegramBridge({
     db,
@@ -660,6 +662,8 @@ export function createChatApiServer({
           webArtifacts,
           chatSnapshots,
           mcpAccess,
+          mcpAdmin,
+          pilotCache,
           req,
           res,
           pathname,
@@ -810,6 +814,7 @@ export function createChatApiServer({
           pilot,
           pilotCache,
           pcApprovals,
+          mcpAdmin,
           chatOrchestrator,
           nodeLimitHistory,
           resolveOwnerUsername,
@@ -1012,6 +1017,7 @@ export function createChatApiServer({
     }
     activeMcpSockets.clear();
     pluginMcps.shutdown();
+    mcpAdmin.shutdown();
     consoles.shutdown();
     safeRestart.dispose();
     telegramPoller.stop?.();
@@ -1028,7 +1034,7 @@ export function createChatApiServer({
   };
   server.on("close", shutdown);
 
-  return { server, nodes, workspaces, nodeLimitHistory, routing, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, clientsRegistry, pcWorkspaceProxy, telegramPoller, safeRestart, shutdown };
+  return { server, nodes, workspaces, nodeLimitHistory, routing, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, clientsRegistry, pcWorkspaceProxy, mcpAdmin, telegramPoller, safeRestart, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

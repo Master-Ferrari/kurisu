@@ -65,6 +65,7 @@ const ONLY_LEGACY = String(process.env.AMADEUS_ONLY_LEGACY || "") === "1";
 const ONLY_PLUGINS = String(process.env.AMADEUS_ONLY_PLUGINS || "") === "1";
 const ONLY_CLIENTS = String(process.env.AMADEUS_ONLY_CLIENTS || "") === "1";
 const ONLY_PAGES = String(process.env.AMADEUS_ONLY_PAGES || "") === "1";
+const ONLY_MCP_ADMIN = String(process.env.AMADEUS_ONLY_MCP_ADMIN || "") === "1";
 const PC_MULTI = String(process.env.AMADEUS_PC_MULTI || "") === "1";
 const PC_TARGETS_HINT = String(process.env.AMADEUS_PC_TARGETS || "").trim();
 const PC_TRANSFER = String(process.env.AMADEUS_PC_TRANSFER || "") === "1";
@@ -2515,7 +2516,191 @@ const PAGE_TOOL_NAMES = new Set([
   "page_rpc",
 ]);
 
-const ACTIVE_TOOLS = ONLY_PAGES
+const MCP_ADMIN_TOOLS = [
+  {
+    name: "read_mcp_guide",
+    description:
+      "Read the Amadeus guide for configuring, testing, and live-reloading local MCP servers on the user's desktop PCs.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "list_local_mcps",
+    description:
+      "List the user's paired PCs (пк1, пк2, ...), whether their Amadeus Desktop admin bridge is online, full local MCP configs (command, args, cwd, env, url, headers, enabled, description), and MCPs currently attached to this chat.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        device: {
+          type: "string",
+          description: "Optional device selector: e.g. 'пк1', device label, bindingId, or deviceId.",
+        },
+      },
+    },
+  },
+  {
+    name: "save_local_mcp",
+    description:
+      "Create or update a local MCP server entry in mcp.json on a connected Amadeus Desktop PC and optionally update its short agent description (up to 30 words / 240 chars).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["name"],
+      additionalProperties: false,
+      properties: {
+        device: { type: "string", description: "Target PC ('пк1', label, bindingId, or clientId). Optional when unambiguous." },
+        name: { type: "string", description: "Server name: ^[a-z0-9][a-z0-9_-]{0,31}$ (not 'amadeus' or 'pc')." },
+        previousName: { type: "string", description: "Existing server name when renaming." },
+        transport: { type: "string", enum: ["stdio", "http"], description: "Transport type (default: 'stdio')." },
+        enabled: { type: "boolean", description: "Whether the server is enabled (default: true)." },
+        command: { type: "string", description: "Executable command for stdio transport (e.g. 'npx', 'uvx', 'python')." },
+        args: { type: "array", items: { type: "string" }, description: "Command arguments array for stdio transport." },
+        cwd: { type: "string", description: "Optional working directory for stdio transport." },
+        env: { type: "object", additionalProperties: { type: "string" }, description: "Optional environment variables for stdio transport." },
+        url: { type: "string", description: "Endpoint URL for http/sse transport." },
+        headers: { type: "object", additionalProperties: { type: "string" }, description: "Optional HTTP headers for http transport." },
+        description: { type: "string", maxLength: 240, description: "Short description for agents (up to 30 words / 240 chars; pass empty string to clear)." },
+      },
+    },
+  },
+  {
+    name: "delete_local_mcp",
+    description: "Delete a local MCP server from mcp.json on a connected Amadeus Desktop PC.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["name"],
+      additionalProperties: false,
+      properties: {
+        device: { type: "string", description: "Target PC ('пк1', label, bindingId, or clientId). Optional when unambiguous." },
+        name: { type: "string", description: "Local MCP server name to remove." },
+      },
+    },
+  },
+  {
+    name: "toggle_local_mcp",
+    description: "Enable or disable an existing local MCP server in mcp.json without deleting it.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["name", "enabled"],
+      additionalProperties: false,
+      properties: {
+        device: { type: "string", description: "Target PC ('пк1', label, bindingId, or clientId). Optional when unambiguous." },
+        name: { type: "string", description: "Local MCP server name." },
+        enabled: { type: "boolean", description: "true to enable, false to disable." },
+      },
+    },
+  },
+  {
+    name: "import_mcp_json",
+    description: "Import a Claude/Cursor-style {\"mcpServers\": {...}} JSON config into mcp.json on a connected Amadeus Desktop PC.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["json"],
+      additionalProperties: false,
+      properties: {
+        device: { type: "string", description: "Target PC ('пк1', label, bindingId, or clientId). Optional when unambiguous." },
+        json: { type: "string", description: "Raw JSON string containing {\"mcpServers\": {...}}." },
+      },
+    },
+  },
+  {
+    name: "export_mcp_json",
+    description: "Export the full current mcp.json file content from a connected Amadeus Desktop PC.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        device: { type: "string", description: "Target PC ('пк1', label, bindingId, or clientId). Optional when unambiguous." },
+      },
+    },
+  },
+  {
+    name: "test_local_mcp",
+    description:
+      "Run a live MCP handshake test (initialize + tools/list, 12s timeout) directly on the target PC for an existing named server or an explicit config object, returning discovered tools or error/stderr.",
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        device: { type: "string", description: "Target PC ('пк1', label, bindingId, or clientId). Optional when unambiguous." },
+        name: { type: "string", description: "Name of an already-saved local MCP server to test." },
+        config: {
+          type: "object",
+          description: "Optional explicit MCP config object to test before saving ({ name, transport, command, args, cwd, env, url, headers }).",
+        },
+      },
+    },
+  },
+  {
+    name: "reload_chat_mcps",
+    description:
+      "Attach or detach local MCP server(s) to/from this chat and automatically restart the current agent turn so newly configured or modified MCP tools are loaded and ready for live verification. After calling this with restartTurn=true (default), finish your current step briefly without asking the user to reply — Amadeus restarts the turn automatically.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        device: { type: "string", description: "Default PC ('пк1', label, bindingId) for names in connect/disconnect." },
+        connect: {
+          type: "array",
+          description: "Local MCP server names (strings or { name, device? }) to ensure are attached to this chat and reloaded.",
+          items: {
+            oneOf: [
+              { type: "string" },
+              {
+                type: "object",
+                required: ["name"],
+                properties: {
+                  name: { type: "string" },
+                  device: { type: "string" },
+                },
+              },
+            ],
+          },
+        },
+        disconnect: {
+          type: "array",
+          description: "Optional local MCP server names (strings or { name, device? }) to detach from this chat.",
+          items: {
+            oneOf: [
+              { type: "string" },
+              {
+                type: "object",
+                required: ["name"],
+                properties: {
+                  name: { type: "string" },
+                  device: { type: "string" },
+                },
+              },
+            ],
+          },
+        },
+        restartTurn: {
+          type: "boolean",
+          description: "Automatically restart the active turn so updated MCP tools take effect immediately (default: true).",
+        },
+        reason: {
+          type: "string",
+          maxLength: 240,
+          description: "Short note for the restarted turn explaining what to verify (e.g. 'проверить работу blender').",
+        },
+      },
+    },
+  },
+];
+
+const MCP_ADMIN_TOOL_NAMES = new Set(MCP_ADMIN_TOOLS.map((t) => t.name).filter((n) => n !== "read_mcp_guide"));
+
+const ACTIVE_TOOLS = ONLY_MCP_ADMIN
+  ? [...MCP_ADMIN_TOOLS]
+  : ONLY_PAGES
   ? [...PAGE_TOOLS]
   : ONLY_CLIENTS
   ? [...CLIENT_TOOLS]
@@ -2700,7 +2885,7 @@ rl.on("line", (line) => {
           result: {
             protocolVersion: params?.protocolVersion || "2024-11-05",
             capabilities: { tools: {} },
-            serverInfo: { name: ONLY_PAGES ? "pages" : ONLY_CLIENTS ? "clients" : ONLY_PLUGINS ? "plugins" : ONLY_LEGACY ? "amadeus" : "pc", version: "3.0.0",
+            serverInfo: { name: ONLY_MCP_ADMIN ? "mcp" : ONLY_PAGES ? "pages" : ONLY_CLIENTS ? "clients" : ONLY_PLUGINS ? "plugins" : ONLY_LEGACY ? "amadeus" : "pc", version: "3.0.0",
               description: process.env.AMADEUS_MCP_DESCRIPTION },
           },
         });
@@ -2769,7 +2954,20 @@ rl.on("line", (line) => {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
           return;
         }
-        if (name === "upload_page_asset") {
+        if (name === "read_mcp_guide") {
+          let guide = await fs.readFile(new URL("./persona/mcp.md", import.meta.url), "utf8").catch(() => "");
+          if (!guide && LEGACY_API_URL && getLegacyToken()) {
+            const remote = await callLegacyChatBridge({ action: "read_mcp_guide" }, 15_000, { signal: reqAc.signal });
+            if (remote?.ok && typeof remote.text === "string" && remote.text) guide = remote.text;
+            else throw new Error(remote?.error || "Не удалось загрузить гайд настройки MCP");
+          }
+          if (!guide) throw new Error("Файл persona/mcp.md недоступен");
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: guide }] } });
+          return;
+        }
+        if (MCP_ADMIN_TOOL_NAMES.has(name)) {
+          payload = await callLegacyChatBridge({ ...args, action: name }, 35_000, { signal: reqAc.signal });
+        } else if (name === "upload_page_asset") {
           payload = await callPageAssetUploadBridge(args, { signal: reqAc.signal });
         } else if (name === "publish_page" || name === "update_page") {
           const resolved = await resolvePageFileArgs(args, { requireHtml: name === "publish_page" && !args?.id });

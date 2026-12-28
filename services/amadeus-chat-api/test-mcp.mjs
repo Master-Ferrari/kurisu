@@ -481,7 +481,11 @@ test("built-in Amadeus plugins MCP works in MCP picker modal (even without PCs) 
   const srvScroll = overlay.items.find((i) => i.id === "mp-srv-scroll");
   assert.ok(pcScroll && srvScroll);
   assert.equal(pcScroll.items.some((i) => i.label === "Amadeus"), true);
-  const chk = srvScroll.items.find((i) => i.id === "mp-chk-0");
+  assert.deepEqual(
+    srvScroll.items.filter((i) => i.id.startsWith("mp-srv-")).map((i) => i.text),
+    ["[clients]", "[mcp]", "[pages]", "[plugins]"]
+  );
+  const chk = srvScroll.items.find((i) => i.id.startsWith("mp-chk-") && i.label === "включить plugins");
   assert.equal(chk?.text, "[ ]");
   chk.onActivate();
   assert.equal(modalState.draftMcps.length, 1);

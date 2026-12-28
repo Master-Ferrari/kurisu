@@ -1,12 +1,19 @@
 import { fitText, textWidth, wrapWords } from '../framemono/grid.js';
-import { mcpDescription, shortDescription } from './mcp-descriptions.js?v=1.0.2';
+import { mcpDescription, shortDescription } from './mcp-descriptions.js?v=1.0.3';
 import { localDescription, queueDescription } from './mcp-description-sync.js';
 import { PALETTE } from './constants.js';
-import { findWorkspaceDevice, pcDisplayName } from './workspace.js';
+import { findWorkspaceDevice, numberDevices, pcDisplayName } from './workspace.js';
 import { actionButton } from './ui-actions.js';
 
 export const BUILTIN_AMADEUS_BINDING_ID = 'amadeus';
-export const BUILTIN_AMADEUS_MCPS = [{ name: 'plugins', transport: 'встроенный' }];
+export const BUILTIN_AMADEUS_MCPS = [
+  { name: 'plugins', transport: 'штатный' },
+  { name: 'clients', transport: 'штатный' },
+  { name: 'pages', transport: 'штатный' },
+  { name: 'mcp', transport: 'штатный' },
+];
+export const MCP_AGENT_PROMPT =
+  'для подключения и настройки локального MCP-сервера на ПК запроси штатный MCP `mcp` (через `request_mcp`, если ещё не подключён), вызови `read_mcp_guide` и настрой нужный сервер с проверкой через `test_local_mcp` и `reload_chat_mcps`.';
 
 export function isBuiltinMcpRef(ref) {
   if (!ref || typeof ref !== 'object') return false;
@@ -777,7 +784,7 @@ function buildMcpPickerModal(ctx, m, modalCloseBtn) {
         runs: activeDev.isBuiltin
           ? [
               { text: '● онлайн', color: PALETTE.green },
-              { text: ' · встроенные мсп Amadeus', color: PALETTE.muted },
+              { text: ' · штатные мсп Amadeus', color: PALETTE.muted },
             ]
           : [
               { text: statusDot, color: statusCol },
@@ -854,10 +861,683 @@ function buildMcpPickerModal(ctx, m, modalCloseBtn) {
   };
 }
 
+function resolveNumberedDevices(state) {
+  const rawDevices = Array.isArray(state?.me?.devices) ? state.me.devices : [];
+  const pairedDevices = Array.isArray(state?.me?.pairedDevices) ? state.me.pairedDevices : [];
+  if (!rawDevices.length) return [];
+  return rawDevices.some((d) => d?.number)
+    ? rawDevices.map((d) => ({ ...d }))
+    : numberDevices(rawDevices, pairedDevices);
+}
+
+function buildMcpAddMenuModal(ctx, m, closeBtnFn) {
+  const { state, frame, draw, showNotice, getNative, refreshLocalMcps, copyTextToClipboard } = ctx;
+  const native = getNative?.();
+  const hasDesktopMcp = Boolean(native?.listMcpServers);
+
+  const back = () => {
+    state.modal = m.returnToModal || null;
+    draw?.();
+  };
+
+  const copyPrompt = () => {
+    if (typeof copyTextToClipboard === 'function') {
+      copyTextToClipboard(MCP_AGENT_PROMPT);
+    } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(MCP_AGENT_PROMPT).catch(() => {});
+    }
+    showNotice?.('промпт для агента скопирован');
+    back();
+  };
+
+  const openFields = () => {
+    if (!hasDesktopMcp) return;
+    state.modal = {
+      kind: 'mcp-manager',
+      view: 'form',
+      form: makeEmptyForm(),
+      testResults: {},
+      returnToModal: m.returnToModal || null,
+    };
+    draw?.();
+    setTimeout(() => frame?.focus?.('mcpf-name'), 0);
+  };
+
+  const openJson = () => {
+    if (!hasDesktopMcp) return;
+    state.modal = {
+      kind: 'mcp-manager',
+      view: 'import',
+      jsonText: '',
+      testResults: {},
+      returnToModal: m.returnToModal || null,
+    };
+    draw?.();
+    setTimeout(() => frame?.focus?.('mcpi-ta'), 0);
+  };
+
+  const openFile = async () => {
+    if (!hasDesktopMcp || !native?.openMcpConfigFile) return;
+    try {
+      await native.openMcpConfigFile();
+      showNotice?.('открыт mcp.json');
+      if (typeof refreshLocalMcps === 'function') {
+        setTimeout(() => refreshLocalMcps(), 1200);
+      }
+      back();
+    } catch (err) {
+      showNotice?.(err?.message || String(err));
+      draw?.();
+    }
+  };
+
+  const btns = [
+    { id: 'mcp-add-fields', raw: 'раздельные поля', disabled: !hasDesktopMcp, onActivate: openFields },
+    { id: 'mcp-add-json', raw: 'вставить json', disabled: !hasDesktopMcp, onActivate: openJson },
+    { id: 'mcp-add-file', raw: 'найти полный mcp.json', disabled: !hasDesktopMcp, onActivate: openFile },
+    { id: 'mcp-add-prompt', raw: 'скопировать промпт для агента', disabled: false, onActivate: copyPrompt },
+  ];
+
+  const maxW = Math.max(24, (state.cols || 80) - 4);
+  const padX = 2;
+  const col1Ideal = Math.max(textWidth(`[${btns[0].raw}]`), textWidth(`[${btns[2].raw}]`));
+  const col2Ideal = Math.max(textWidth(`[${btns[1].raw}]`), textWidth(`[${btns[3].raw}]`));
+  const twoCol = maxW >= 40;
+
+  const fitBtn = (raw, maxBtnW) => `[${fitText(raw, Math.max(4, maxBtnW - 2), true)}]`;
+
+  let w;
+  let h;
+  const items = [];
+
+  if (twoCol) {
+    const gap = maxW >= padX * 2 + col1Ideal + 2 + col2Ideal ? 2 : 1;
+    w = Math.min(maxW, padX * 2 + col1Ideal + gap + col2Ideal);
+    const innerW = Math.max(12, w - padX * 2);
+    const availCols = Math.max(10, innerW - gap);
+    const col1W = col1Ideal + col2Ideal <= availCols
+      ? col1Ideal
+      : Math.max(8, Math.floor((availCols * col1Ideal) / (col1Ideal + col2Ideal)));
+    const col2W = Math.max(8, availCols - col1W);
+    const col2X = padX + col1W + gap;
+    h = 4;
+
+    items.push(
+      {
+        id: 'mcp-add-box',
+        type: 'box',
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+        title: fitText('ручное добавление', Math.max(8, w - 8), true),
+        color: PALETTE.muted,
+      },
+      closeBtnFn('mcp-add-close', w, back),
+      {
+        id: btns[0].id,
+        type: 'button',
+        x: padX,
+        y: 1,
+        text: fitBtn(btns[0].raw, col1W),
+        label: btns[0].raw,
+        disabled: btns[0].disabled,
+        onActivate: btns[0].onActivate,
+      },
+      {
+        id: btns[1].id,
+        type: 'button',
+        x: col2X,
+        y: 1,
+        text: fitBtn(btns[1].raw, col2W),
+        label: btns[1].raw,
+        disabled: btns[1].disabled,
+        onActivate: btns[1].onActivate,
+      },
+      {
+        id: btns[2].id,
+        type: 'button',
+        x: padX,
+        y: 2,
+        text: fitBtn(btns[2].raw, col1W),
+        label: btns[2].raw,
+        disabled: btns[2].disabled,
+        onActivate: btns[2].onActivate,
+      },
+      {
+        id: btns[3].id,
+        type: 'button',
+        x: col2X,
+        y: 2,
+        text: fitBtn(btns[3].raw, col2W),
+        label: btns[3].raw,
+        disabled: btns[3].disabled,
+        onActivate: btns[3].onActivate,
+      }
+    );
+  } else {
+    const longest = Math.max(...btns.map((b) => textWidth(`[${b.raw}]`)));
+    w = Math.max(24, Math.min(maxW, padX * 2 + longest));
+    const innerW = Math.max(10, w - padX * 2);
+    h = 6;
+    items.push(
+      {
+        id: 'mcp-add-box',
+        type: 'box',
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+        title: fitText('ручное добавление', Math.max(8, w - 8), true),
+        color: PALETTE.muted,
+      },
+      closeBtnFn('mcp-add-close', w, back)
+    );
+    btns.forEach((b, idx) => {
+      items.push({
+        id: b.id,
+        type: 'button',
+        x: padX,
+        y: 1 + idx,
+        text: fitBtn(b.raw, innerW),
+        label: b.raw,
+        disabled: b.disabled,
+        onActivate: b.onActivate,
+      });
+    });
+  }
+
+  const x = Math.max(0, Math.floor(((state.cols || w) - w) / 2));
+  const y = Math.max(1, Math.floor(((state.rows || h) - h) / 2));
+  return {
+    id: 'modal-overlay',
+    type: 'overlay',
+    x,
+    y,
+    width: w,
+    height: h,
+    label: 'ручное добавление мсп',
+    onDismiss: back,
+    items,
+  };
+}
+
+export function buildMcpSettingsContent(ctx, { viewportW, modal, returnToModal = null } = {}) {
+  const { state, frame, draw, showNotice, getNative, refreshMe, refreshLocalMcps } = ctx;
+  const native = getNative?.();
+  const hasDesktopMcp = Boolean(native?.listMcpServers);
+  const servers = hasDesktopMcp && Array.isArray(state.localMcps) ? state.localMcps : [];
+  const testResults = modal.testResults || (modal.testResults = {});
+
+  const x0 = viewportW <= 24 ? 1 : 2;
+  const innerW = Math.max(14, viewportW - x0 * 2);
+  const items = [];
+  let cy = 0;
+
+  const applyServerList = (list) => {
+    state.localMcps = Array.isArray(list) ? list : [];
+    draw?.();
+  };
+
+  const runTest = async (cfg, resultKey) => {
+    if (modal.busy || !native?.testMcpServer) return;
+    modal.busy = true;
+    modal.error = '';
+    testResults[resultKey] = { testing: true, text: 'проверка подключения…' };
+    draw?.();
+    try {
+      const res = await native.testMcpServer(cfg);
+      testResults[resultKey] = formatTestSummary(res);
+    } catch (err) {
+      testResults[resultKey] = { ok: false, text: '✗ ' + (err?.message || String(err)) };
+    } finally {
+      modal.busy = false;
+      draw?.();
+    }
+  };
+
+  const section = (id, title) => {
+    if (cy > 0) cy++;
+    const prefix = '─' + fitText(title, Math.max(6, innerW - 2), true);
+    items.push({
+      id,
+      type: 'text',
+      x: x0,
+      y: cy++,
+      width: innerW,
+      color: PALETTE.muted,
+      text: prefix + '─'.repeat(Math.max(0, innerW - textWidth(prefix))),
+    });
+  };
+
+  const line = (id, text, indent = 2, color = null) => {
+    const avail = Math.max(8, innerW - indent);
+    items.push({
+      id,
+      type: 'text',
+      x: x0 + indent,
+      y: cy++,
+      width: avail,
+      text: fitText(text, avail, true),
+      color: color || (indent === 0 ? PALETTE.foreground : PALETTE.muted),
+    });
+  };
+
+  const wrappedLines = (idPrefix, text, indent = 2, color = PALETTE.muted, maxLines = 2) => {
+    const avail = Math.max(8, innerW - indent);
+    const lines = wrapWords(text, avail).slice(0, maxLines);
+    lines.forEach((ln, idx) => {
+      items.push({
+        id: idx === 0 ? idPrefix : `${idPrefix}-${idx}`,
+        type: 'text',
+        x: x0 + indent,
+        y: cy++,
+        width: avail,
+        text: ln,
+        color,
+      });
+    });
+  };
+
+  const actions = (buttons) => {
+    let bx = x0 + 2;
+    const maxRight = x0 + innerW;
+    for (const button of buttons) {
+      const width = textWidth(button.text);
+      if (bx > x0 + 2 && bx + width > maxRight) {
+        cy++;
+        bx = x0 + 2;
+      }
+      items.push({ type: 'button', x: bx, y: cy, disabled: Boolean(modal.busy), ...button });
+      bx += width + 1;
+    }
+    cy += 2;
+  };
+
+  const runAction = async (action) => {
+    if (modal.busy) return;
+    modal.busy = true;
+    modal.error = '';
+    draw?.();
+    try {
+      await action();
+    } catch (err) {
+      modal.error = err?.message || String(err);
+    } finally {
+      modal.busy = false;
+      draw?.();
+    }
+  };
+
+  if (modal.error) {
+    wrappedLines('mcp-err', modal.error, 0, PALETTE.negative, 2);
+    cy++;
+  }
+
+  // ==================== 1. ШТАТНЫЕ МСП AMADEUS ====================
+  section('mcp-builtin-heading', 'штатные мсп Amadeus');
+  const effectiveReturn = returnToModal || modal.returnToModal || null;
+  const picker = effectiveReturn?.kind === 'mcp-picker' ? effectiveReturn : null;
+  const session = picker ? null : ctx.activeSession?.();
+  const canToggle = Boolean(picker || (session?.key && !session.legacy && !session.key.startsWith('legacy:')));
+  const selected = picker ? picker.draftMcps : session?.mcps;
+  const scope = picker?.forParentModal ? 'для проекта' : canToggle ? 'для этого чата' : 'открой чат для выбора';
+  for (const srv of BUILTIN_AMADEUS_MCPS) {
+    const item = { name: srv.name, bindingId: BUILTIN_AMADEUS_BINDING_ID, builtin: true };
+    const enabled = hasMcpItem(selected, item, srv.name);
+    line('mcp-builtin-' + srv.name, '• ' + srv.name + ' · ' + scope, 0, PALETTE.foreground);
+    wrappedLines('mcp-builtin-desc-' + srv.name, mcpDescription(item), 2, PALETTE.muted, 2);
+    actions([
+      {
+        id: 'mcp-builtin-toggle-' + srv.name,
+        text: enabled ? '[выключить]' : '[включить]',
+        disabled: modal.busy || !canToggle,
+        onActivate: () =>
+          runAction(async () => {
+            if (!canToggle) return;
+            const mcps = toggleMcpItem(selected, item);
+            if (mcps.length > 32) throw new Error('уже выбрано 32 мсп');
+            if (picker) {
+              picker.draftMcps = mcps;
+              return;
+            }
+            const saved = await ctx.api('/app/api/sessions/mcps', {
+              method: 'POST',
+              body: JSON.stringify({ sessionKey: session.key, mcps }),
+            });
+            const current = state.sessions?.find((s) => s.key === session.key) || session;
+            current.mcps = cloneMcpList(saved.mcps);
+          }),
+      },
+    ]);
+  }
+
+  // ==================== 2. ЛОКАЛЬНЫЕ МСП (ТЕКУЩИЙ ПК + ДРУГИЕ УСТРОЙСТВА) ====================
+  const numbered = resolveNumberedDevices(state);
+  const localDevLabel = String(state.pcMount?.deviceLabel || '').trim();
+  const localDevice = hasDesktopMcp
+    ? findWorkspaceDevice(
+        {
+          mode: 'pc',
+          bindingId: state.pcMount?.bindingId,
+          deviceId: state.pcMount?.deviceId,
+          deviceLabel: localDevLabel,
+        },
+        numbered
+      )
+    : null;
+
+  if (hasDesktopMcp) {
+    const localTag = localDevice?.number ? `пк${localDevice.number}` : 'этом пк';
+    section('mcp-local-heading', `локальные мсп на ${localTag}`);
+    const pcOnline = Boolean(state.pcMount?.deviceId || state.pcMount?.connected);
+    const labelText = localDevLabel || localDevice?.label || 'этот пк';
+    items.push({
+      id: 'mcp-local-status',
+      type: 'rich',
+      x: x0,
+      y: cy++,
+      width: innerW,
+      runs:
+        servers.length > 0 && !pcOnline
+          ? [{ text: fitText(`○ ${labelText} · подключение к пк…`, innerW, true), color: PALETTE.amber }]
+          : [
+              { text: pcOnline ? '● ' : '○ ', color: pcOnline ? PALETTE.green : PALETTE.dim },
+              { text: fitText(`${labelText} · этот пк`, Math.max(6, innerW - 2), true), color: PALETTE.muted },
+            ],
+    });
+    if (!servers.length) {
+      line('mcp-empty', 'на этом пк нет локальных мсп', 2, PALETTE.muted);
+    } else {
+      for (const srv of servers) {
+        const kindTag = srv.transport === 'http' ? 'http' : 'stdio';
+        const offTag = srv.enabled === false ? ' · выкл' : '';
+        const metaTag = ` · ${kindTag}${offTag}`;
+        const displayName = fitText(srv.name, Math.max(6, innerW - 4 - textWidth(metaTag)), true);
+        const detail =
+          srv.transport === 'http'
+            ? srv.url || ''
+            : [srv.command, ...(srv.args || [])].filter(Boolean).join(' ');
+
+        items.push(
+          {
+            id: `mcp-dot-${srv.name}`,
+            type: 'text',
+            x: x0,
+            y: cy,
+            width: 2,
+            text: '•',
+            color: PALETTE.muted,
+          },
+          {
+            id: `mcp-name-${srv.name}`,
+            type: 'text',
+            x: x0 + 2,
+            y: cy,
+            width: textWidth(displayName),
+            text: displayName,
+            color: PALETTE.foreground,
+          },
+          {
+            id: `mcp-kind-${srv.name}`,
+            type: 'text',
+            x: x0 + 2 + textWidth(displayName),
+            y: cy,
+            width: Math.max(1, innerW - 2 - textWidth(displayName)),
+            text: fitText(metaTag, Math.max(1, innerW - 2 - textWidth(displayName)), true),
+            color: PALETTE.dim,
+          }
+        );
+        cy++;
+
+        const description = localDescription(state, srv.name);
+        if (description) {
+          wrappedLines(`mcp-description-${srv.name}`, description, 2, PALETTE.muted, 2);
+        }
+        if (detail) {
+          line(`mcp-det-${srv.name}`, detail, 2, PALETTE.dim);
+        }
+
+        const tstTxt = '[тест]';
+        const edtTxt = '[ред.]';
+        const delTxt = '[удалить]';
+        let bx = x0 + 2;
+        const maxRight = x0 + innerW;
+        const pushCardBtn = (spec) => {
+          const bw = textWidth(spec.text);
+          if (bx > x0 + 2 && bx + bw > maxRight) {
+            cy++;
+            bx = x0 + 2;
+          }
+          items.push({ type: 'button', x: bx, y: cy, disabled: Boolean(modal.busy), ...spec });
+          bx += bw + 1;
+        };
+
+        pushCardBtn({
+          id: `mcp-tst-${srv.name}`,
+          text: tstTxt,
+          onActivate: () => runTest(srv, srv.name),
+        });
+        pushCardBtn({
+          id: `mcp-edt-${srv.name}`,
+          text: edtTxt,
+          onActivate: () => {
+            const nextForm = makeFormFromServer(srv, localDescription(state, srv.name));
+            if (modal.kind === 'mcp-manager') {
+              modal.view = 'form';
+              modal.form = nextForm;
+              modal.error = '';
+              delete testResults.__form__;
+            } else {
+              state.modal = {
+                kind: 'mcp-manager',
+                view: 'form',
+                form: nextForm,
+                testResults: {},
+                returnToModal: modal,
+              };
+            }
+            draw?.();
+            setTimeout(() => frame?.focus?.('mcpf-name'), 0);
+          },
+        });
+        pushCardBtn({
+          id: `mcp-del-${srv.name}`,
+          text: delTxt,
+          intent: 'danger',
+          onActivate: async () => {
+            if (modal.busy) return;
+            modal.busy = true;
+            modal.error = '';
+            draw?.();
+            try {
+              const owner = state.me?.owner;
+              const list = await native.deleteMcpServer(srv.name);
+              await queueDescription(state, ctx.api, owner, srv.name, '');
+              delete testResults[srv.name];
+              applyServerList(list);
+              showNotice?.(`мсп "${srv.name}" удалён`);
+            } catch (err) {
+              modal.error = err?.message || String(err);
+            } finally {
+              modal.busy = false;
+              draw?.();
+            }
+          },
+        });
+        cy++;
+
+        const tr = testResults[srv.name];
+        if (tr) {
+          const lines = wrapWords(tr.text, Math.max(10, innerW - 2));
+          for (let i = 0; i < Math.min(2, lines.length); i++) {
+            items.push({
+              id: `mcp-res-${srv.name}-${i}`,
+              type: 'text',
+              x: x0 + 2,
+              y: cy++,
+              width: innerW - 2,
+              text: lines[i],
+              color: tr.testing ? PALETTE.muted : tr.ok ? PALETTE.green : PALETTE.amber,
+            });
+          }
+        }
+        cy++;
+      }
+    }
+  }
+
+  const otherDevices = numbered.filter((d) => !localDevice || d !== localDevice);
+  for (let di = 0; di < otherDevices.length; di++) {
+    const dev = otherDevices[di];
+    const devKey = dev.bindingId || dev.deviceId || `dev-${di}`;
+    const devTag = dev.number ? `пк${dev.number}` : (dev.label || 'пк').toLowerCase();
+    const online = Boolean(state.clientConnected && (dev.mcpOnline || dev.online));
+    const devMcps = Array.isArray(dev.mcps) ? dev.mcps : [];
+
+    section(`mcp-dev-heading-${devKey}`, `локальные мсп на ${devTag}`);
+    items.push({
+      id: `mcp-dev-status-${devKey}`,
+      type: 'rich',
+      x: x0,
+      y: cy++,
+      width: innerW,
+      runs: [
+        { text: online ? '● ' : '○ ', color: online ? PALETTE.green : PALETTE.dim },
+        {
+          text: fitText(`${dev.label || devTag} · ${online ? 'онлайн' : 'офлайн'}`, Math.max(6, innerW - 2), true),
+          color: PALETTE.muted,
+        },
+      ],
+    });
+    if (!devMcps.length) {
+      line(
+        `mcp-dev-empty-${devKey}`,
+        online ? 'нет настроенных мсп' : 'офлайн · список мсп появится после подключения',
+        2,
+        PALETTE.dim
+      );
+    } else {
+      for (const srv of devMcps) {
+        if (!srv?.name) continue;
+        const kindTag = srv.transport === 'http' ? 'http' : 'stdio';
+        const metaTag = ` · ${kindTag}`;
+        const displayName = fitText(srv.name, Math.max(6, innerW - 4 - textWidth(metaTag)), true);
+        items.push(
+          { id: `mcp-dev-dot-${devKey}-${srv.name}`, type: 'text', x: x0, y: cy, width: 2, text: '•', color: PALETTE.muted },
+          { id: `mcp-dev-name-${devKey}-${srv.name}`, type: 'text', x: x0 + 2, y: cy, width: textWidth(displayName), text: displayName, color: PALETTE.foreground },
+          { id: `mcp-dev-kind-${devKey}-${srv.name}`, type: 'text', x: x0 + 2 + textWidth(displayName), y: cy, width: Math.max(1, innerW - 2 - textWidth(displayName)), text: fitText(metaTag, Math.max(1, innerW - 2 - textWidth(displayName)), true), color: PALETTE.dim }
+        );
+        cy++;
+        const desc = mcpDescription(
+          { bindingId: dev.bindingId, deviceId: dev.deviceId, ...srv },
+          state.me?.mcpDescriptions
+        );
+        if (desc && desc !== srv.name) {
+          wrappedLines(`mcp-dev-desc-${devKey}-${srv.name}`, desc, 2, PALETTE.muted, 2);
+        }
+      }
+    }
+  }
+
+  if (!hasDesktopMcp && !otherDevices.length) {
+    section('mcp-local-heading', 'локальные мсп');
+    wrappedLines('mcp-empty', 'подключи десктоп-клиент Amadeus на пк, чтобы настраивать локальные мсп', 2, PALETTE.muted, 2);
+  }
+
+  // ==================== 3. МСП ПЛАГИНОВ ====================
+  section('mcp-plugins-heading', 'мсп плагинов');
+  const plugins = ctx.pluginRuntime?.getLocalMcpPlugins?.() || [];
+  if (!plugins.length) {
+    line('mcp-plugins-empty', 'нет активных мсп плагинов', 2, PALETTE.muted);
+  }
+  for (const plugin of plugins) {
+    const { id, name, sha256 } = plugin;
+    const confirming = modal.removePlugin?.id === id && modal.removePlugin.sha256 === sha256;
+    for (const srv of plugin.servers) {
+      const title = srv.name === name ? srv.name : srv.name + ' · ' + name;
+      line(`mcp-plugin-${id}-${srv.name}`, '• ' + title, 0, PALETTE.foreground);
+      const description = shortDescription(srv.description);
+      if (description) wrappedLines(`mcp-plugin-desc-${id}-${srv.name}`, description, 2, PALETTE.muted, 2);
+    }
+    if (confirming) {
+      line('mcp-remove-question', 'удалить плагин с этого устройства?', 2, PALETTE.muted);
+      actions([
+        {
+          id: 'mcp-plugin-cancel',
+          text: '[отмена]',
+          onActivate: () => {
+            modal.removePlugin = null;
+            draw?.();
+          },
+        },
+        {
+          id: 'mcp-plugin-confirm',
+          text: '[удалить]',
+          intent: 'danger',
+          onActivate: () =>
+            runAction(async () => {
+              modal.removePlugin = null;
+              await ctx.pluginRuntime.removeLocal(id);
+            }),
+        },
+      ]);
+    } else {
+      actions([
+        {
+          id: 'mcp-plugin-disable-' + id,
+          text: '[выключить плагин]',
+          onActivate: () => runAction(() => ctx.pluginRuntime.setEnabled(id, false)),
+        },
+        {
+          id: 'mcp-plugin-remove-' + id,
+          text: '[удалить плагин]',
+          intent: 'danger',
+          onActivate: () => {
+            modal.removePlugin = { id, sha256 };
+            draw?.();
+          },
+        },
+      ]);
+    }
+  }
+
+  const footer = [
+    {
+      id: 'mcp-manual-add',
+      text: '[ручное добавление]',
+      label: 'ручное добавление мсп',
+      disabled: Boolean(modal.busy),
+      onActivate: () => {
+        state.modal = { kind: 'mcp-add-menu', returnToModal: modal };
+        draw?.();
+      },
+    },
+  ];
+  if (effectiveReturn) {
+    footer.push({
+      id: 'mcp-back-picker',
+      text: '[← к выбору]',
+      label: 'вернуться к выбору мсп',
+      disabled: Boolean(modal.busy),
+      onActivate: () => {
+        if (modal.busy) return;
+        state.modal = effectiveReturn;
+        refreshMe?.(true);
+        refreshLocalMcps?.();
+        draw?.();
+      },
+    });
+  }
+
+  return { items, contentRows: Math.max(1, cy + 1), footer };
+}
+
 export function buildMcpModal(ctx, m, modalCloseBtn) {
   if (!m) return null;
   const closeBtnFn = typeof modalCloseBtn === 'function' ? modalCloseBtn : makeDefaultCloseBtn;
   if (m.kind === 'mcp-picker') return buildMcpPickerModal(ctx, m, closeBtnFn);
+  if (m.kind === 'mcp-add-menu') return buildMcpAddMenuModal(ctx, m, closeBtnFn);
   if (m.kind !== 'mcp-manager') return null;
   const { state, frame, draw, showNotice, getNative, refreshLocalMcps, refreshMe } = ctx;
   const native = getNative?.();
@@ -964,10 +1644,16 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         const list = await native.saveMcpServer(cfg, form.previousName || '');
         const synced = await queueDescription(state, ctx.api, owner, cfg.name, description, form.previousName);
         applyServerList(list);
-        m.view = 'list';
-        m.form = null;
-        m.error = '';
         showNotice(synced ? `мсп "${cfg.name}" сохранён` : 'мсп сохранён · описание ждёт синхронизации');
+        if (m.returnToModal) {
+          state.modal = m.returnToModal;
+          refreshMe?.(true);
+          refreshLocalMcps?.();
+        } else {
+          m.view = 'list';
+          m.form = null;
+          m.error = '';
+        }
       } catch (err) {
         m.error = typeof err === 'string' ? err : err?.message || 'ошибка сохранения';
       } finally {
@@ -1171,6 +1857,10 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         label: 'назад',
         disabled: Boolean(m.busy),
         onActivate: () => {
+          if (m.returnToModal) {
+            closeModal();
+            return;
+          }
           m.view = 'list';
           m.form = null;
           m.error = '';
@@ -1253,10 +1943,16 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       try {
         const list = await native.importMcpJson(m.jsonText || '');
         applyServerList(list);
-        m.view = 'list';
-        m.jsonText = '';
-        m.error = '';
         showNotice('мсп из json импортированы');
+        if (m.returnToModal) {
+          state.modal = m.returnToModal;
+          refreshMe?.(true);
+          refreshLocalMcps?.();
+        } else {
+          m.view = 'list';
+          m.jsonText = '';
+          m.error = '';
+        }
       } catch (err) {
         m.error = typeof err === 'string' ? err : err?.message || 'ошибка разбора json';
       } finally {
@@ -1276,6 +1972,10 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         label: 'назад',
         disabled: Boolean(m.busy),
         onActivate: () => {
+          if (m.returnToModal) {
+            closeModal();
+            return;
+          }
           m.view = 'list';
           m.error = '';
           draw();
@@ -1375,284 +2075,12 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
   }
 
   // ==================== VIEW 1: LIST ====================
-  const addTxt = '[добавить]';
-  const pasteTxt = '[вставить json]';
-  const fileTxt = '[mcp.json]';
-  const hasListErr = Boolean(m.error);
-  const scrollH = Math.max(4, h - 3 - (hasListErr ? 1 : 0));
-  const contentW = Math.max(20, w - 6);
-  const listItems = [];
-  let cy = 0;
-
-  const section = (id, title) => {
-    const width = w - 4;
-    const prefix = '─' + title;
-    listItems.push({
-      id, type: 'text', x: 0, y: cy++, width, color: PALETTE.muted,
-      text: prefix + '─'.repeat(Math.max(0, width - textWidth(prefix))),
-    });
-  };
-  const line = (id, text, indent = 3) => listItems.push({
-    id, type: 'text', x: indent, y: cy++, width: contentW - indent,
-    text: fitText(text, contentW - indent, true), color: indent === 1 ? PALETTE.foreground : PALETTE.muted,
-  });
-  const actions = buttons => {
-    let bx = 3;
-    for (const button of buttons) {
-      const width = textWidth(button.text);
-      if (bx > 3 && bx + width > contentW) { cy++; bx = 3; }
-      listItems.push({ type: 'button', x: bx, y: cy, disabled: Boolean(m.busy), ...button });
-      bx += width + 1;
-    }
-    cy += 2;
-  };
-  const runAction = async action => {
-    if (m.busy) return;
-    m.busy = true;
-    m.error = '';
-    draw();
-    try {
-      await action();
-    } catch (err) {
-      m.error = err?.message || String(err);
-    } finally {
-      m.busy = false;
-      draw();
-    }
-  };
-
-  section('mcp-builtin-heading', 'встроенные мсп');
-  const picker = m.returnToModal?.kind === 'mcp-picker' ? m.returnToModal : null;
-  const session = picker ? null : ctx.activeSession?.();
-  const canToggle = Boolean(picker || (session?.key && !session.legacy && !session.key.startsWith('legacy:')));
-  const selected = picker ? picker.draftMcps : session?.mcps;
-  const scope = picker?.forParentModal ? 'для проекта' : canToggle ? 'для этого чата' : 'открой чат для выбора';
-  for (const srv of BUILTIN_AMADEUS_MCPS) {
-    const item = { name: srv.name, bindingId: BUILTIN_AMADEUS_BINDING_ID, builtin: true };
-    const enabled = hasMcpItem(selected, item, srv.name);
-    line('mcp-builtin-' + srv.name, '• ' + srv.name + ' · ' + scope, 1);
-    line('mcp-builtin-desc-' + srv.name, mcpDescription(item));
-    actions([{
-      id: 'mcp-builtin-toggle-' + srv.name, text: enabled ? '[выключить]' : '[включить]',
-      disabled: m.busy || !canToggle,
-      onActivate: () => runAction(async () => {
-        if (!canToggle) return;
-        const mcps = toggleMcpItem(selected, item);
-        if (mcps.length > 32) throw new Error('уже выбрано 32 мсп');
-        if (picker) {
-          picker.draftMcps = mcps;
-          return;
-        }
-        const saved = await ctx.api('/app/api/sessions/mcps', {
-          method: 'POST', body: JSON.stringify({ sessionKey: session.key, mcps }),
-        });
-        const current = state.sessions?.find(s => s.key === session.key) || session;
-        current.mcps = cloneMcpList(saved.mcps);
-      }),
-    }]);
-  }
-
-  section('mcp-local-heading', 'локальные мсп');
-  if (!servers.length) {
-    listItems.push({
-      id: 'mcp-empty', type: 'text', x: 3, y: cy++, width: contentW - 4,
-      text: 'на этом пк нет локальных мсп', color: PALETTE.muted,
-    });
-    cy++;
-  } else {
-    for (const srv of servers) {
-      const kindTag = srv.transport === 'http' ? 'http' : 'stdio';
-      const displayName = fitText(srv.name, contentW - 6 - textWidth(kindTag), true);
-      const detail = srv.transport === 'http'
-        ? (srv.url || '')
-        : [srv.command, ...(srv.args || [])].filter(Boolean).join(' ');
-
-      listItems.push(
-        {
-          id: `mcp-dot-${srv.name}`,
-          type: 'text',
-          x: 1,
-          y: cy,
-          width: 2,
-          text: '•',
-          color: PALETTE.muted,
-        },
-        {
-          id: `mcp-name-${srv.name}`,
-          type: 'text',
-          x: 3,
-          y: cy,
-          width: textWidth(displayName),
-          text: displayName,
-          color: PALETTE.foreground,
-        },
-        {
-          id: `mcp-kind-${srv.name}`,
-          type: 'text',
-          x: 4 + textWidth(displayName),
-          y: cy,
-          width: textWidth(kindTag) + 2,
-          text: `· ${kindTag}`,
-          color: PALETTE.dim,
-        }
-      );
-
-      const description = localDescription(state, srv.name);
-      if (description) {
-        listItems.push({
-          id: `mcp-description-${srv.name}`, type: 'text', x: 3, y: cy + 1,
-          width: contentW - 4, text: fitText(description, contentW - 4, true), color: PALETTE.muted,
-        });
-        cy++;
-      }
-      if (detail) {
-        listItems.push({
-          id: `mcp-det-${srv.name}`,
-          type: 'text',
-          x: 3,
-          y: cy + 1,
-          width: contentW - 4,
-          text: fitText(detail, contentW - 4, true),
-          color: PALETTE.muted,
-        });
-        cy += 2;
-      } else {
-        cy += 1;
-      }
-
-      const tstTxt = '[тест]';
-      const edtTxt = '[ред.]';
-      const delTxt = '[удалить]';
-      let bx = 3;
-
-      listItems.push({
-        id: `mcp-tst-${srv.name}`,
-        type: 'button',
-        x: bx,
-        y: cy,
-        text: tstTxt,
-        disabled: Boolean(m.busy),
-        onActivate: () => runTest(srv, srv.name),
-      });
-      bx += textWidth(tstTxt) + 1;
-
-      listItems.push({
-        id: `mcp-edt-${srv.name}`,
-        type: 'button',
-        x: bx,
-        y: cy,
-        text: edtTxt,
-        disabled: Boolean(m.busy),
-        onActivate: () => {
-          m.view = 'form';
-          m.form = makeFormFromServer(srv, localDescription(state, srv.name));
-          m.error = '';
-          delete testResults.__form__;
-          draw();
-          setTimeout(() => frame.focus('mcpf-name'), 0);
-        },
-      });
-      bx += textWidth(edtTxt) + 1;
-
-      listItems.push({
-        id: `mcp-del-${srv.name}`,
-        type: 'button',
-        x: bx,
-        y: cy,
-        text: delTxt,
-        disabled: Boolean(m.busy),
-        intent: 'danger',
-        onActivate: async () => {
-          if (m.busy) return;
-          m.busy = true;
-          m.error = '';
-          draw();
-          try {
-            const owner = state.me.owner;
-            const list = await native.deleteMcpServer(srv.name);
-            await queueDescription(state, ctx.api, owner, srv.name, '');
-            delete testResults[srv.name];
-            applyServerList(list);
-            showNotice(`мсп "${srv.name}" удалён`);
-          } catch (err) {
-            m.error = err?.message || String(err);
-          } finally {
-            m.busy = false;
-            draw();
-          }
-        },
-      });
-      cy += 1;
-
-      const tr = testResults[srv.name];
-      if (tr) {
-        const lines = wrapWords(tr.text, Math.max(12, contentW - 4));
-        for (let i = 0; i < Math.min(2, lines.length); i++) {
-          listItems.push({
-            id: `mcp-res-${srv.name}-${i}`,
-            type: 'text',
-            x: 3,
-            y: cy + i,
-            width: contentW - 4,
-            text: lines[i],
-            color: tr.testing ? PALETTE.muted : tr.ok ? PALETTE.green : PALETTE.amber,
-          });
-        }
-        cy += Math.min(2, lines.length);
-      }
-
-      cy += 1; // spacer between cards
-    }
-  }
-
-  section('mcp-plugins-heading', 'мсп плагинов');
-  const plugins = ctx.pluginRuntime?.getLocalMcpPlugins?.() || [];
-  if (!plugins.length) line('mcp-plugins-empty', 'нет активных мсп плагинов');
-  for (const plugin of plugins) {
-    const { id, name, sha256 } = plugin;
-    const confirming = m.removePlugin?.id === id && m.removePlugin.sha256 === sha256;
-    for (const srv of plugin.servers) {
-      const title = srv.name === name ? srv.name : srv.name + ' · ' + name;
-      line(`mcp-plugin-${id}-${srv.name}`, '• ' + title, 1);
-      const description = shortDescription(srv.description);
-      if (description) line(`mcp-plugin-desc-${id}-${srv.name}`, description);
-    }
-    if (confirming) {
-      line('mcp-remove-question', 'удалить плагин с этого устройства?');
-      actions([{
-        id: 'mcp-plugin-cancel', text: '[отмена]',
-        onActivate: () => { m.removePlugin = null; draw(); },
-      }, {
-        id: 'mcp-plugin-confirm', text: '[удалить]', intent: 'danger',
-        onActivate: () => runAction(async () => {
-          m.removePlugin = null;
-          await ctx.pluginRuntime.removeLocal(id);
-        }),
-      }]);
-    } else {
-      actions([{
-        id: 'mcp-plugin-disable-' + id, text: '[выключить плагин]',
-        onActivate: () => runAction(() => ctx.pluginRuntime.setEnabled(id, false)),
-      }, {
-        id: 'mcp-plugin-remove-' + id, text: '[удалить плагин]', intent: 'danger',
-        onActivate: () => { m.removePlugin = { id, sha256 }; draw(); },
-      }]);
-    }
-  }
-
-  const pcOnline = Boolean(state.pcMount?.deviceId);
-  const subTxt = servers.length > 0 && !pcOnline
-    ? 'подключение к пк…'
-    : `локальных мсп: ${servers.length} · ${devLabel}`;
-
+  const scrollH = Math.max(4, h - 2);
+  const body = buildMcpSettingsContent(ctx, { viewportW: Math.max(14, w - 2), modal: m, returnToModal: m.returnToModal || null });
+  const manualTxt = '[ручное добавление]';
   const backToPickerTxt = '[← к выбору]';
-  const addX = 2;
-  const dot1X = addX + textWidth(addTxt);
-  const pasteX = dot1X + 3;
-  const dot2X = pasteX + textWidth(pasteTxt);
-  const fileBtnX = dot2X + 3;
   const backBtnX = w - textWidth(backToPickerTxt) - 2;
-  const showBackBtn = Boolean(m.returnToModal) && backBtnX > fileBtnX + textWidth(fileTxt) + 2;
+  const showBackBtn = Boolean(m.returnToModal) && backBtnX > 2 + textWidth(manualTxt) + 2;
 
   const modalItems = [
     {
@@ -1662,103 +2090,33 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       y: 0,
       width: w,
       height: h,
-      title: 'подключенные мсп',
+      title: 'мсп',
       color: PALETTE.muted,
     },
     { ...closeBtnFn('mcp-close', w, closeModal), x: Math.max(2, w - 5), y: 0, disabled: Boolean(m.busy) },
     {
-      id: 'mcp-sub',
-      type: 'text',
-      x: 3,
-      y: 1,
-      width: innerW,
-      text: fitText(subTxt, innerW, true),
-      color: servers.length > 0 && !pcOnline ? PALETTE.amber : PALETTE.muted,
-    },
-    {
       id: 'mcp-scroll',
       type: 'scroll',
-      x: 2,
-      y: 2,
-      width: w - 2,
+      x: 1,
+      y: 1,
+      width: w - 1,
       height: scrollH,
       label: 'список мсп',
-      contentRows: Math.max(scrollH, cy + 1),
-      items: listItems,
+      contentRows: Math.max(scrollH, body.contentRows),
+      items: body.items,
     },
     {
-      id: 'mcp-add',
+      id: 'mcp-manual-add',
       type: 'button',
-      x: addX,
+      x: 2,
       y: h - 1,
       bg: PALETTE.background,
-      text: addTxt,
+      text: manualTxt,
+      label: 'ручное добавление мсп',
       disabled: Boolean(m.busy),
       onActivate: () => {
-        m.view = 'form';
-        m.form = makeEmptyForm();
-        m.error = '';
-        delete testResults.__form__;
+        state.modal = { kind: 'mcp-add-menu', returnToModal: m };
         draw();
-        setTimeout(() => frame.focus('mcpf-name'), 0);
-      },
-    },
-    {
-      id: 'mcp-dot-1',
-      type: 'text',
-      x: dot1X,
-      y: h - 1,
-      width: 3,
-      text: ' · ',
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-    },
-    {
-      id: 'mcp-paste',
-      type: 'button',
-      x: pasteX,
-      y: h - 1,
-      bg: PALETTE.background,
-      text: pasteTxt,
-      disabled: Boolean(m.busy),
-      onActivate: () => {
-        m.view = 'import';
-        m.jsonText = '';
-        m.error = '';
-        draw();
-        setTimeout(() => frame.focus('mcpi-ta'), 0);
-      },
-    },
-    {
-      id: 'mcp-dot-2',
-      type: 'text',
-      x: dot2X,
-      y: h - 1,
-      width: 3,
-      text: ' · ',
-      color: PALETTE.muted,
-      bg: PALETTE.background,
-    },
-    {
-      id: 'mcp-file',
-      type: 'button',
-      x: fileBtnX,
-      y: h - 1,
-      bg: PALETTE.background,
-      text: fileTxt,
-      disabled: Boolean(m.busy),
-      label: 'открыть файл mcp.json на пк',
-      onActivate: async () => {
-        try {
-          await native.openMcpConfigFile?.();
-          showNotice('открыт mcp.json');
-          if (typeof refreshLocalMcps === 'function') {
-            setTimeout(() => refreshLocalMcps(), 1200);
-          }
-        } catch (err) {
-          m.error = err?.message || String(err);
-          draw();
-        }
       },
     },
   ];
@@ -1776,18 +2134,6 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     });
   }
 
-  if (m.error) {
-    modalItems.push({
-      id: 'mcp-err',
-      type: 'text',
-      x: 3,
-      y: h - 2,
-      width: innerW,
-      text: fitText(m.error, innerW, true),
-      color: PALETTE.negative,
-    });
-  }
-
   return {
     id: 'modal-overlay',
     type: 'overlay',
@@ -1795,7 +2141,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     y,
     width: w,
     height: h,
-    label: 'подключенные мсп',
+    label: 'мсп',
     onDismiss: closeModal,
     items: modalItems,
   };

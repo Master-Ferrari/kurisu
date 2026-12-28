@@ -59,7 +59,7 @@ export function createPluginMcps({ db, eventBus, getClientId, clock = Date.now }
     if (action === 'register') {
       const { id, name, clientId } = req;
       if (typeof id !== 'string' || !PLUGIN_ID_RE.test(id) || typeof name !== 'string' ||
-          !NAME.test(name) || ['pc', 'amadeus', 'plugins'].includes(name) ||
+          !NAME.test(name) || ['pc', 'amadeus', 'plugins', 'clients', 'pages', 'mcp'].includes(name) ||
           typeof clientId !== 'string' || !/^[\w-]{1,80}$/.test(clientId)) fail('неверное имя мсп или плагина');
       if (id === 'localhost' && req.localOnly !== true) fail('обнови Amadeus и заверши установку localhost');
       const tools = describe(req.tools);

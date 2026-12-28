@@ -5,6 +5,7 @@ export const builtinDescriptions = Object.freeze({
   plugins: 'создание и управление плагинами Amadeus',
   clients: 'создание и управление веб-клиентами Amadeus',
   pages: 'публикация и управление пейджес Amadeus',
+  mcp: 'подключение и настройка локальных мсп-серверов на пк',
 });
 
 export const MAX_MCP_DESCRIPTION_LEN = 240;

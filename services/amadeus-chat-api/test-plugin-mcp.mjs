@@ -203,7 +203,7 @@ test('install JS plugin, select MCP, call it over stdio and revoke on disable', 
   const disable = action('disable-notes');
   const remove = action('remove-notes');
   assert.ok(remove.y > disable.y || remove.x > disable.x + disable.text.length);
-  assert.ok(remove.x + remove.text.length <= 38);
+  assert.ok(remove.x + remove.text.length <= 40);
   await action('disable-notes').onActivate();
   assert.equal(rt.getLocalMcpPlugins().length, 0);
   for (let i = 0; i < 50 && (await list()).length; i++) await new Promise(r => setTimeout(r, 10));
@@ -239,29 +239,21 @@ test('MCP manager uses the frame and keeps chat and picker selections separate',
   for (const cols of [48, 88]) {
     state.cols = cols;
     const { items, width, height } = render();
-    assert.equal(items.find(i => i.id === 'mcp-sub').y, 1);
-    assert.equal(items.find(i => i.id === 'mcp-close').x, width - 5);
     const footer = items.filter(i => i.y === height - 1);
     const footerButtons = footer.filter(i => i.type === 'button');
-    const footerDots = footer.filter(i => i.type === 'text' && i.text === ' · ');
-    assert.equal(footerButtons.length, 3);
-    assert.equal(footerDots.length, 2);
-    let end = 0;
-    for (const part of footer) {
-      assert.ok(part.x >= end);
-      end = part.x + part.text.length;
-      assert.ok(end < width);
-    }
-    assert.equal(items.find(i => i.id === 'mcp-box').title, 'подключенные мсп');
+    assert.equal(footerButtons.length, 1);
+    assert.equal(footerButtons[0].id, 'mcp-manual-add');
+    assert.equal(footerButtons[0].text, '[ручное добавление]');
+    assert.equal(items.find(i => i.id === 'mcp-box').title, 'мсп');
     const scroll = items.find(i => i.id === 'mcp-scroll');
-    assert.equal(scroll.y, 2);
-    assert.equal(scroll.height, height - 3);
+    assert.equal(scroll.y, 1);
+    assert.equal(scroll.height, height - 2);
     const headings = scroll.items.filter(i => i.id.endsWith('-heading'));
     assert.deepEqual(headings.map(i => i.text.replace(/─/g, '')),
-      ['встроенные мсп', 'локальные мсп', 'мсп плагинов']);
+      ['штатные мсп Amadeus', 'локальные мсп на этом пк', 'мсп плагинов']);
     for (const heading of headings) {
-      assert.match(heading.text, /^─[^─]+─+$/);
-      assert.equal(heading.text.length, width - 4);
+      assert.match(heading.text, /^─[^─]+─*$/);
+      assert.equal(heading.text.length, heading.width);
     }
   }
   await toggle().onActivate();

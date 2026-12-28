@@ -48,12 +48,12 @@ import {
   permissionModeOf,
 } from './projects-modals.js?v=3.0.23';
 export { getUnreadProjectSessions };
-import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.3';
+import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.4';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.10';
 import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 import { buildClientsModal } from './clients-modal.js?v=1.0.9';
-import { buildSettingsModal } from './settings-modal.js?v=1.0.4';
+import { buildSettingsModal } from './settings-modal.js?v=1.0.5';
 import { buildViewerModalOverlay, createViewerZoomState } from './media-viewer.js';
 
 /**
@@ -2231,12 +2231,13 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       ? (nodes.length > 0 && !nodes.some(n => n.online && (isAutoEngine || n.engines?.includes(engine))))
       : ((nodes.length > 0 && !node?.online) || (Boolean(node?.online) && !hasNodeCatalog));
 
-    const w = Math.max(24, Math.min(state.cols - 4, 54));
-    const fieldWidth = Math.max(16, w - 6);
-    const paired = fieldWidth >= 42;
-    const leftWidth = paired ? Math.floor(fieldWidth * 0.56) : fieldWidth;
-    const secondX = paired ? 3 + leftWidth + 2 : 3;
-    const rightWidth = paired ? Math.max(10, w - 3 - secondX) : fieldWidth;
+    const w = Math.max(24, Math.min(state.cols - 4, 52));
+    const padX = 2;
+    const fieldWidth = Math.max(16, w - padX * 2);
+    const paired = fieldWidth >= 40;
+    const leftWidth = paired ? Math.floor((fieldWidth - 1) * 0.56) : fieldWidth;
+    const secondX = paired ? padX + leftWidth + 1 : padX;
+    const rightWidth = paired ? Math.max(10, w - padX - secondX) : fieldWidth;
     const fitButton = (text, width = fieldWidth) => `[${fitText(text.slice(1, -1), Math.max(4, width - 2), true)}]`;
 
     const nodeName = isAutoNode ? 'авто' : (node?.name || nodeId);
@@ -2289,16 +2290,12 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       : 'переезд сбрасывает только kv-кэш';
     const hintLines = wrapWords(hint, fieldWidth).slice(0, 3);
 
-    const rowStep = paired
-      ? (state.rows >= 11 ? 2 : 1)
-      : (state.rows >= 16 ? 2 : 1);
-    const nodeY = 2;
-    const engineY = paired ? nodeY : nodeY + rowStep;
-    const modelY = engineY + rowStep;
-    const thinkY = paired ? modelY : modelY + rowStep;
-    const hintY = thinkY + 2;
-    const bottomPad = state.rows >= hintY + hintLines.length + 3 ? 1 : 0;
-    const h = hintY + hintLines.length + bottomPad + 1;
+    const nodeY = 1;
+    const engineY = paired ? nodeY : nodeY + 1;
+    const modelY = engineY + 1;
+    const thinkY = paired ? modelY : modelY + 1;
+    const hintY = thinkY + 1;
+    const h = hintY + hintLines.length + 1;
     const x = Math.max(0, Math.floor((state.cols - w) / 2));
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -2347,7 +2344,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           id: 'tr-node',
           type: 'menu',
           compact: true,
-          x: 3,
+          x: padX,
           y: nodeY,
           width: textWidth(nodeBtnText),
           text: nodeBtnText,
@@ -2358,7 +2355,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           id: 'tr-engine',
           type: 'menu',
           compact: true,
-          x: paired ? secondX : 3,
+          x: paired ? secondX : padX,
           y: engineY,
           width: textWidth(engineBtnText),
           text: engineBtnText,
@@ -2388,7 +2385,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           id: 'tr-model',
           type: 'menu',
           compact: true,
-          x: 3,
+          x: padX,
           y: modelY,
           width: textWidth(modelLbl),
           text: modelLbl,
@@ -2400,7 +2397,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           id: 'tr-think',
           type: 'menu',
           compact: true,
-          x: paired ? secondX : 3,
+          x: paired ? secondX : padX,
           y: thinkY,
           width: textWidth(thinkLbl),
           text: thinkLbl,
@@ -2410,7 +2407,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         ...hintLines.map((line, i) => ({
           id: i === 0 ? 'tr-hint' : `tr-hint-${i}`,
           type: 'text',
-          x: 3,
+          x: padX,
           y: hintY + i,
           width: fieldWidth,
           text: fitText(line, fieldWidth, true),

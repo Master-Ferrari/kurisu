@@ -21,7 +21,7 @@ export function createPluginMcp(id, host, rec) {
   async function register({ name = id, description, tools } = {}) {
     if (!clientId || !owner || stopped || String(host.getOwner()) !== owner) throw new Error('нет активной сессии');
     if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name) ||
-        ['pc', 'amadeus', 'plugins'].includes(name) || registrations.has(name)) throw new Error('имя мсп занято или недопустимо');
+        ['pc', 'amadeus', 'plugins', 'clients', 'pages', 'mcp'].includes(name) || registrations.has(name)) throw new Error('имя мсп занято или недопустимо');
     if (!Array.isArray(tools) || !tools.length) throw new Error('нужен список инструментов');
     const handlers = new Map();
     const descriptions = tools.map(tool => {

@@ -4,6 +4,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createDialog } from "../create-dialog.mjs";
+import { shortDescription } from "../public/modules/mcp-descriptions.js";
+import { numberDevices } from "../public/modules/workspace.js";
+import { normalizeSessionMcps } from "../sandbox.mjs";
+import { buildUnifiedDevicesList } from "./devices.mjs";
 import {
   MAX_NATIVE_BIN_BYTES,
   MAX_PLUGIN_ASSET_BYTES,
@@ -283,6 +287,8 @@ export async function handleInternalToolsRoutes({
   webArtifacts,
   chatSnapshots = null,
   mcpAccess,
+  mcpAdmin = null,
+  pilotCache = null,
   req,
   res,
   pathname,
@@ -982,6 +988,565 @@ export async function handleInternalToolsRoutes({
         sendJson(res, 200, { ok: false, error: "Файл persona/kurisu.md недоступен" });
       }
       return true;
+    }
+
+    if (
+      [
+        "read_mcp_guide",
+        "list_local_mcps",
+        "save_local_mcp",
+        "delete_local_mcp",
+        "toggle_local_mcp",
+        "import_mcp_json",
+        "export_mcp_json",
+        "test_local_mcp",
+        "reload_chat_mcps",
+      ].includes(action)
+    ) {
+      if (!scope.mcpToolsEnabled) {
+        sendJson(res, 200, { ok: false, error: "Штатный MCP настройки локальных MCP (mcp) не подключён в этом диалоге" });
+        return true;
+      }
+      if (action === "read_mcp_guide") {
+        try {
+          const text = await fs.promises.readFile(path.join(PERSONA_DIR, "mcp.md"), "utf8");
+          sendJson(res, 200, { ok: true, text });
+        } catch {
+          sendJson(res, 200, { ok: false, error: "Файл persona/mcp.md недоступен" });
+        }
+        return true;
+      }
+      const isMutation = !["list_local_mcps", "export_mcp_json", "test_local_mcp"].includes(action);
+      if (!callerSession || scope.purpose !== "legacy-chat" || (callerSession.readOnly && isMutation)) {
+        sendJson(res, 403, { ok: false, error: "доступ запрещён" });
+        return true;
+      }
+      if (!mcpAdmin) {
+        sendJson(res, 200, { ok: false, error: "Служба управления локальными MCP недоступна" });
+        return true;
+      }
+
+      const UUID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+      const MCP_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+      const RESERVED_MCP_NAMES = new Set(["amadeus", "pc"]);
+      const controller = new AbortController();
+      res.once("close", () => controller.abort());
+
+      const getNumberedDevices = async (force = true) => {
+        if (!pilotCache) return [];
+        const snap = await pilotCache.get(scope.owner, { force }).catch(() => null);
+        if (!snap) return [];
+        const unified = buildUnifiedDevicesList(snap.d, snap.b);
+        return numberDevices(unified.devices, unified.pairedDevices);
+      };
+
+      const findDeviceMeta = (numbered, bridge) => {
+        if (!bridge) return null;
+        return (
+          numbered.find((d) => bridge.bindingId && d.bindingId === bridge.bindingId) ||
+          numbered.find((d) => bridge.deviceId && d.deviceId === bridge.deviceId) ||
+          numbered.find(
+            (d) => bridge.deviceLabel && d.label && d.label.toLowerCase() === bridge.deviceLabel.toLowerCase()
+          ) ||
+          null
+        );
+      };
+
+      const describeBridgeTarget = (numbered, bridge) => {
+        const meta = findDeviceMeta(numbered, bridge);
+        return {
+          number: meta?.number || null,
+          tag: meta?.number ? `пк${meta.number}` : bridge.deviceLabel || "пк",
+          label: meta?.label || bridge.deviceLabel || "ПК",
+          bindingId: meta?.bindingId || bridge.bindingId || "",
+          deviceId: meta?.deviceId || bridge.deviceId || "",
+          clientId: bridge.clientId,
+          platform: bridge.platform || "",
+        };
+      };
+
+      const savedDescriptions = db.getMcpDescriptions?.(scope.owner) || {};
+      const descFor = (source, name) => {
+        if (!source || !name) return "";
+        return savedDescriptions[`${source}/${name}`] || "";
+      };
+
+      if (action === "list_local_mcps") {
+        const numbered = await getNumberedDevices(true);
+        const bridges = mcpAdmin.listBridges(scope.owner);
+        const filterDevice = typeof body.device === "string" ? body.device.trim() : "";
+
+        const matchBridgeForDev = (dev) =>
+          bridges.find((b) => dev.bindingId && b.bindingId === dev.bindingId) ||
+          bridges.find((b) => dev.deviceId && b.deviceId === dev.deviceId) ||
+          bridges.find((b) => dev.label && b.deviceLabel && b.deviceLabel.toLowerCase() === dev.label.toLowerCase()) ||
+          null;
+
+        const usedBridgeClients = new Set();
+        const devicesOut = [];
+        for (const dev of numbered) {
+          const bridge = matchBridgeForDev(dev);
+          if (bridge) usedBridgeClients.add(bridge.clientId);
+          const tag = dev.number ? `пк${dev.number}` : dev.label || "пк";
+          if (filterDevice) {
+            const low = filterDevice.toLowerCase();
+            const matchesFilter =
+              tag.toLowerCase() === low ||
+              (dev.number && `pc${dev.number}` === low) ||
+              (dev.bindingId && dev.bindingId.toLowerCase() === low) ||
+              (dev.deviceId && dev.deviceId.toLowerCase() === low) ||
+              (dev.label && dev.label.toLowerCase().includes(low)) ||
+              (bridge && bridge.clientId === filterDevice);
+            if (!matchesFilter) continue;
+          }
+          const sourceId = dev.bindingId || dev.deviceId || "";
+          let servers = (Array.isArray(dev.mcps) ? dev.mcps : []).map((m) => ({
+            name: m.name,
+            transport: m.transport || "stdio",
+            enabled: true,
+            description: descFor(sourceId, m.name) || m.description || "",
+          }));
+          let detailed = false;
+          if (bridge) {
+            const resBridge = mcpAdmin.resolveBridge(scope.owner, {
+              device: bridge.clientId,
+              numberedDevices: numbered,
+            });
+            if (resBridge.ok) {
+              const live = await mcpAdmin.invoke(resBridge.bridge, "list", {}, { timeoutMs: 12_000, signal: controller.signal });
+              if (live.ok && Array.isArray(live.data?.servers)) {
+                detailed = true;
+                servers = live.data.servers.map((srv) => ({
+                  ...srv,
+                  description: descFor(sourceId, srv.name) || descFor(bridge.deviceId, srv.name) || "",
+                }));
+              }
+            }
+          }
+          devicesOut.push({
+            tag,
+            number: dev.number || null,
+            label: dev.label || "ПК",
+            bindingId: dev.bindingId || "",
+            deviceId: dev.deviceId || "",
+            online: Boolean(dev.online || dev.mcpOnline),
+            adminBridgeOnline: Boolean(bridge),
+            isCurrentClient: Boolean(bridge && targetClientId && bridge.clientId === targetClientId),
+            platform: bridge?.platform || "",
+            detailed,
+            servers,
+          });
+        }
+
+        // Include any desktop bridge not yet paired/numbered in relay
+        for (const bridge of bridges) {
+          if (usedBridgeClients.has(bridge.clientId)) continue;
+          if (filterDevice) {
+            const low = filterDevice.toLowerCase();
+            const matchesFilter =
+              bridge.clientId === filterDevice ||
+              (bridge.bindingId && bridge.bindingId.toLowerCase() === low) ||
+              (bridge.deviceId && bridge.deviceId.toLowerCase() === low) ||
+              (bridge.deviceLabel && bridge.deviceLabel.toLowerCase().includes(low));
+            if (!matchesFilter) continue;
+          }
+          let servers = [];
+          const resBridge = mcpAdmin.resolveBridge(scope.owner, { device: bridge.clientId });
+          if (resBridge.ok) {
+            const live = await mcpAdmin.invoke(resBridge.bridge, "list", {}, { timeoutMs: 12_000, signal: controller.signal });
+            if (live.ok && Array.isArray(live.data?.servers)) {
+              const src = bridge.bindingId || bridge.deviceId || "";
+              servers = live.data.servers.map((srv) => ({
+                ...srv,
+                description: descFor(src, srv.name) || "",
+              }));
+            }
+          }
+          devicesOut.push({
+            tag: bridge.deviceLabel || "этот пк",
+            number: null,
+            label: bridge.deviceLabel || "этот пк",
+            bindingId: bridge.bindingId || "",
+            deviceId: bridge.deviceId || "",
+            online: true,
+            adminBridgeOnline: true,
+            isCurrentClient: Boolean(targetClientId && bridge.clientId === targetClientId),
+            platform: bridge.platform || "",
+            detailed: true,
+            servers,
+          });
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          devices: devicesOut,
+          chatMcps: normalizeSessionMcps(callerSession.mcps),
+        });
+        return true;
+      }
+
+      if (action === "reload_chat_mcps") {
+        const numbered = await getNumberedDevices(true);
+        const defaultDevice = typeof body.device === "string" ? body.device.trim() : "";
+        const connectRaw = Array.isArray(body.connect) ? body.connect : [];
+        const disconnectRaw = Array.isArray(body.disconnect) ? body.disconnect : [];
+        const restartTurn = body.restartTurn !== false;
+        const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 240) : "";
+
+        const parseEntry = (raw) => {
+          if (typeof raw === "string") return { name: raw.trim().toLowerCase(), device: defaultDevice };
+          if (raw && typeof raw === "object") {
+            return {
+              name: String(raw.name || "").trim().toLowerCase(),
+              device: String(raw.device || defaultDevice || "").trim(),
+            };
+          }
+          return { name: "", device: "" };
+        };
+
+        const resolveDeviceSpec = (spec, availableList) => {
+          if (spec) {
+            const low = spec.toLowerCase();
+            const numMatch = /^(?:пк|pc)\s*(\d+)$/i.exec(low);
+            if (numMatch) {
+              const dev = numbered.find((d) => Number(d.number) === Number(numMatch[1]));
+              if (dev) return dev;
+            }
+            const byMeta = numbered.find(
+              (d) =>
+                (d.bindingId && d.bindingId.toLowerCase() === low) ||
+                (d.deviceId && d.deviceId.toLowerCase() === low) ||
+                (d.label && d.label.toLowerCase() === low)
+            );
+            if (byMeta) return byMeta;
+          }
+          // Try preferred desktop bridge
+          const bridgeRes = mcpAdmin.resolveBridge(scope.owner, {
+            device: spec,
+            preferredClientId: targetClientId,
+            numberedDevices: numbered,
+          });
+          if (bridgeRes.ok) {
+            const meta = findDeviceMeta(numbered, bridgeRes.bridge);
+            if (meta) return meta;
+            return {
+              bindingId: bridgeRes.bridge.bindingId,
+              deviceId: bridgeRes.bridge.deviceId,
+              label: bridgeRes.bridge.deviceLabel || "ПК",
+            };
+          }
+          if (Array.isArray(availableList) && availableList.length === 1) {
+            return {
+              bindingId: availableList[0].bindingId,
+              deviceId: availableList[0].deviceId,
+              label: availableList[0].deviceLabel || "ПК",
+            };
+          }
+          return null;
+        };
+
+        const matchesTargetDevice = (mcpItem, dev) => {
+          if (!dev) return true;
+          if (dev.bindingId && mcpItem.bindingId) return dev.bindingId === mcpItem.bindingId;
+          if (dev.deviceId && mcpItem.deviceId) return dev.deviceId === mcpItem.deviceId;
+          if (dev.label && mcpItem.deviceLabel) return dev.label.toLowerCase() === mcpItem.deviceLabel.toLowerCase();
+          return false;
+        };
+
+        // Wait briefly for relay sync if a freshly saved local MCP is being connected.
+        let available = (await pcWorkspaceProxy?.listAvailableMcps?.(scope.owner, { forceRefresh: true })) || [];
+        const connectEntries = connectRaw.map(parseEntry).filter((e) => e.name);
+        if (connectEntries.length > 0 && pcWorkspaceProxy?.listAvailableMcps) {
+          const allFound = () =>
+            connectEntries.every((entry) => {
+              const dev = resolveDeviceSpec(entry.device, null);
+              return available.some((a) => a.name === entry.name && (!dev || matchesTargetDevice(a, dev)));
+            });
+          for (let attempt = 0; attempt < 6 && !allFound() && !controller.signal.aborted; attempt++) {
+            await new Promise((r) => setTimeout(r, 450));
+            pilotCache?.invalidate?.(scope.owner);
+            available = await pcWorkspaceProxy.listAvailableMcps(scope.owner, { forceRefresh: true });
+          }
+        }
+
+        const latestSession = db.getSession(callerKey, scope.owner);
+        if (!latestSession || latestSession.readOnly) {
+          sendJson(res, 200, { ok: false, error: "Диалог недоступен для изменения" });
+          return true;
+        }
+
+        let nextMcps = normalizeSessionMcps(latestSession.mcps);
+        const connectedNames = [];
+        const disconnectedNames = [];
+        const notFound = [];
+
+        for (const entry of disconnectRaw.map(parseEntry).filter((e) => e.name)) {
+          const dev = entry.device ? resolveDeviceSpec(entry.device, null) : null;
+          const before = nextMcps.length;
+          nextMcps = nextMcps.filter((m) => {
+            if (m.name !== entry.name) return true;
+            if (m.builtin || m.bindingId === "amadeus") return true;
+            if (dev && !matchesTargetDevice(m, dev)) return true;
+            return false;
+          });
+          if (nextMcps.length < before) disconnectedNames.push(entry.name);
+        }
+
+        for (const entry of connectEntries) {
+          if (!MCP_NAME_RE.test(entry.name) || RESERVED_MCP_NAMES.has(entry.name)) {
+            notFound.push({ name: entry.name, error: "недопустимое имя MCP" });
+            continue;
+          }
+          const dev = resolveDeviceSpec(entry.device, null);
+          const candidates = available.filter(
+            (a) => a.name === entry.name && (!dev || matchesTargetDevice(a, dev))
+          );
+          if (candidates.length === 1) {
+            const pick = candidates[0];
+            nextMcps = normalizeSessionMcps([...nextMcps, pick]);
+            connectedNames.push(pick.name);
+          } else if (candidates.length > 1) {
+            notFound.push({ name: entry.name, error: "сервер с таким именем есть на нескольких ПК — укажи device" });
+          } else if (dev && (dev.bindingId || dev.deviceId || dev.label)) {
+            // Even if relay hasn't reported it yet or it's disabled/reconnecting, attach the device reference if user explicitly asked, or warn
+            notFound.push({
+              name: entry.name,
+              error: `MCP «${entry.name}» не виден онлайн на устройстве (${dev.label || entry.device || "пк"}). Убедись, что сервер включён (enabled: true) и десктоп-клиент подключён.`,
+            });
+          } else {
+            notFound.push({
+              name: entry.name,
+              error: `MCP «${entry.name}» не найден онлайн среди локальных серверов. Проверь list_local_mcps и enabled: true.`,
+            });
+          }
+        }
+
+        const updated = db.patchSession(callerKey, scope.owner, { mcps: nextMcps, touchUpdatedAt: false });
+        eventBus.broadcast(scope.owner, "sessions", { action: "mcps", sessionKey: callerKey, mcps: updated.mcps });
+
+        let autoRestart = false;
+        if (restartTurn && typeof callerRun?.scheduleMcpReload === "function") {
+          const reloadLabels = connectedNames.length
+            ? connectedNames
+            : disconnectedNames.length
+              ? disconnectedNames
+              : ["local-mcp"];
+          for (const lbl of reloadLabels) {
+            if (callerRun.scheduleMcpReload(lbl, reason ? { note: reason } : null)) {
+              autoRestart = true;
+            }
+          }
+        }
+
+        sendJson(res, 200, {
+          ok: notFound.length === 0 || connectedNames.length > 0 || disconnectedNames.length > 0 || autoRestart,
+          connected: connectedNames,
+          disconnected: disconnectedNames,
+          ...(notFound.length ? { notFound } : {}),
+          mcps: updated.mcps,
+          autoRestart,
+          availableFrom: autoRestart ? "auto_restart" : "next_turn",
+          ...(autoRestart
+            ? {
+                instruction:
+                  "Обновлённые MCP запланированы к перезагрузке. Кратко заверши текущий шаг без просьб написать «продолжай» — Amadeus автоматически перезапустит ход с обновлёнными инструментами для проверки.",
+              }
+            : {}),
+        });
+        return true;
+      }
+
+      // Remaining actions require an online Amadeus Desktop admin bridge
+      const numbered = await getNumberedDevices(false);
+      const resolved = mcpAdmin.resolveBridge(scope.owner, {
+        device: typeof body.device === "string" ? body.device : "",
+        preferredClientId: targetClientId,
+        numberedDevices: numbered,
+      });
+      if (!resolved.ok) {
+        sendJson(res, 200, { ok: false, error: resolved.error, bridges: resolved.bridges });
+        return true;
+      }
+      const bridge = resolved.bridge;
+      const targetInfo = describeBridgeTarget(numbered, bridge);
+      const sourceId = targetInfo.bindingId || targetInfo.deviceId || "";
+
+      if (action === "export_mcp_json") {
+        const resRpc = await mcpAdmin.invoke(bridge, "export_json", {}, { timeoutMs: 15_000, signal: controller.signal });
+        if (!resRpc.ok) {
+          sendJson(res, 200, { ok: false, error: resRpc.error, device: targetInfo });
+          return true;
+        }
+        sendJson(res, 200, { ok: true, device: targetInfo, json: resRpc.data?.json || "" });
+        return true;
+      }
+
+      if (action === "import_mcp_json") {
+        const rawJson = typeof body.json === "string" ? body.json : "";
+        if (!rawJson.trim()) {
+          sendJson(res, 200, { ok: false, error: "Передай непустую строку json" });
+          return true;
+        }
+        const resRpc = await mcpAdmin.invoke(bridge, "import_json", { json: rawJson }, { timeoutMs: 20_000, signal: controller.signal });
+        if (!resRpc.ok) {
+          sendJson(res, 200, { ok: false, error: resRpc.error, device: targetInfo });
+          return true;
+        }
+        pilotCache?.invalidate?.(scope.owner);
+        sendJson(res, 200, { ok: true, device: targetInfo, servers: resRpc.data?.servers || [] });
+        return true;
+      }
+
+      if (action === "save_local_mcp") {
+        const name = String(body.name || "").trim().toLowerCase();
+        const previousName = String(body.previousName || "").trim().toLowerCase();
+        if (!MCP_NAME_RE.test(name) || RESERVED_MCP_NAMES.has(name)) {
+          sendJson(res, 200, { ok: false, error: "Неверное имя MCP (латиница, цифры, - и _, 1..32 симв., кроме amadeus и pc)" });
+          return true;
+        }
+        if (previousName && (!MCP_NAME_RE.test(previousName) || RESERVED_MCP_NAMES.has(previousName))) {
+          sendJson(res, 200, { ok: false, error: "Неверное previousName" });
+          return true;
+        }
+        let cleanDesc;
+        if (body.description !== undefined) {
+          const rawDesc = String(body.description || "").trim();
+          if (rawDesc === "") {
+            cleanDesc = "";
+          } else {
+            cleanDesc = shortDescription(rawDesc);
+            if (!cleanDesc) {
+              sendJson(res, 200, { ok: false, error: "Описание MCP — до 30 слов и 240 символов (или пустая строка для очистки)" });
+              return true;
+            }
+          }
+        }
+        const transport = body.transport === "http" ? "http" : "stdio";
+        const cfg = {
+          name,
+          transport,
+          enabled: body.enabled !== false,
+        };
+        if (transport === "http") {
+          cfg.url = String(body.url || "").trim();
+          if (!cfg.url) {
+            sendJson(res, 200, { ok: false, error: "Для transport='http' требуется url" });
+            return true;
+          }
+          if (body.headers && typeof body.headers === "object" && !Array.isArray(body.headers)) {
+            cfg.headers = Object.fromEntries(
+              Object.entries(body.headers)
+                .filter(([k]) => String(k || "").trim())
+                .map(([k, v]) => [String(k).trim(), String(v ?? "")])
+            );
+          }
+        } else {
+          cfg.command = String(body.command || "").trim();
+          if (!cfg.command) {
+            sendJson(res, 200, { ok: false, error: "Для transport='stdio' требуется command" });
+            return true;
+          }
+          if (Array.isArray(body.args)) {
+            cfg.args = body.args.map((a) => String(a ?? ""));
+          }
+          if (typeof body.cwd === "string" && body.cwd.trim()) {
+            cfg.cwd = body.cwd.trim();
+          }
+          if (body.env && typeof body.env === "object" && !Array.isArray(body.env)) {
+            cfg.env = Object.fromEntries(
+              Object.entries(body.env)
+                .filter(([k]) => String(k || "").trim())
+                .map(([k, v]) => [String(k).trim(), String(v ?? "")])
+            );
+          }
+        }
+        const resRpc = await mcpAdmin.invoke(
+          bridge,
+          "save",
+          { config: cfg, previousName },
+          { timeoutMs: 20_000, signal: controller.signal }
+        );
+        if (!resRpc.ok) {
+          sendJson(res, 200, { ok: false, error: resRpc.error, device: targetInfo });
+          return true;
+        }
+        if (cleanDesc !== undefined && UUID_RE.test(sourceId)) {
+          db.saveMcpDescription?.(scope.owner, sourceId, name, cleanDesc, previousName);
+        }
+        pilotCache?.invalidate?.(scope.owner);
+        sendJson(res, 200, {
+          ok: true,
+          device: targetInfo,
+          server: cfg,
+          ...(cleanDesc !== undefined ? { description: cleanDesc } : {}),
+          servers: resRpc.data?.servers || [],
+        });
+        return true;
+      }
+
+      if (action === "delete_local_mcp") {
+        const name = String(body.name || "").trim().toLowerCase();
+        if (!MCP_NAME_RE.test(name) || RESERVED_MCP_NAMES.has(name)) {
+          sendJson(res, 200, { ok: false, error: "Неверное имя MCP" });
+          return true;
+        }
+        const resRpc = await mcpAdmin.invoke(bridge, "delete", { name }, { timeoutMs: 20_000, signal: controller.signal });
+        if (!resRpc.ok) {
+          sendJson(res, 200, { ok: false, error: resRpc.error, device: targetInfo });
+          return true;
+        }
+        if (UUID_RE.test(sourceId)) {
+          db.saveMcpDescription?.(scope.owner, sourceId, name, "");
+        }
+        pilotCache?.invalidate?.(scope.owner);
+        sendJson(res, 200, { ok: true, device: targetInfo, deleted: name, servers: resRpc.data?.servers || [] });
+        return true;
+      }
+
+      if (action === "toggle_local_mcp") {
+        const name = String(body.name || "").trim().toLowerCase();
+        if (!MCP_NAME_RE.test(name) || RESERVED_MCP_NAMES.has(name)) {
+          sendJson(res, 200, { ok: false, error: "Неверное имя MCP" });
+          return true;
+        }
+        const enabled = Boolean(body.enabled);
+        const resRpc = await mcpAdmin.invoke(bridge, "toggle", { name, enabled }, { timeoutMs: 20_000, signal: controller.signal });
+        if (!resRpc.ok) {
+          sendJson(res, 200, { ok: false, error: resRpc.error, device: targetInfo });
+          return true;
+        }
+        pilotCache?.invalidate?.(scope.owner);
+        sendJson(res, 200, { ok: true, device: targetInfo, name, enabled, servers: resRpc.data?.servers || [] });
+        return true;
+      }
+
+      if (action === "test_local_mcp") {
+        let cfg = body.config && typeof body.config === "object" && !Array.isArray(body.config) ? body.config : null;
+        if (!cfg) {
+          const name = String(body.name || "").trim().toLowerCase();
+          if (!name) {
+            sendJson(res, 200, { ok: false, error: "Укажи name существующего MCP или объект config для проверки" });
+            return true;
+          }
+          const listRes = await mcpAdmin.invoke(bridge, "list", {}, { timeoutMs: 12_000, signal: controller.signal });
+          if (!listRes.ok) {
+            sendJson(res, 200, { ok: false, error: listRes.error, device: targetInfo });
+            return true;
+          }
+          cfg = (listRes.data?.servers || []).find((s) => String(s?.name || "").toLowerCase() === name) || null;
+          if (!cfg) {
+            sendJson(res, 200, { ok: false, error: `Локальный MCP «${name}» не найден на ${targetInfo.tag}`, device: targetInfo });
+            return true;
+          }
+        }
+        const testRes = await mcpAdmin.invoke(bridge, "test", { config: cfg }, { timeoutMs: 25_000, signal: controller.signal });
+        if (!testRes.ok) {
+          sendJson(res, 200, { ok: false, error: testRes.error, device: targetInfo });
+          return true;
+        }
+        sendJson(res, 200, { ...(testRes.data || {}), device: targetInfo });
+        return true;
+      }
     }
 
     if (

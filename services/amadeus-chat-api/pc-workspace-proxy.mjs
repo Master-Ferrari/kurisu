@@ -202,6 +202,7 @@ export function createPcWorkspaceProxy({
     pluginToolsEnabled = false,
     clientToolsEnabled = false,
     pageToolsEnabled = false,
+    mcpToolsEnabled = false,
     mcpName = "",
     leaseId = "",
     requireActiveTurn = false,
@@ -263,6 +264,7 @@ export function createPcWorkspaceProxy({
       pluginToolsEnabled: Boolean(pluginToolsEnabled),
       clientToolsEnabled: Boolean(clientToolsEnabled),
       pageToolsEnabled: Boolean(pageToolsEnabled),
+      mcpToolsEnabled: Boolean(mcpToolsEnabled),
       leaseId: leaseIdStr,
       requireActiveTurn: Boolean(requireActiveTurn),
     };
@@ -284,6 +286,7 @@ export function createPcWorkspaceProxy({
       scope.pluginToolsEnabled,
       scope.clientToolsEnabled,
       scope.pageToolsEnabled,
+      scope.mcpToolsEnabled,
       scope.requireActiveTurn,
     ]);
     if (scopeKey) {

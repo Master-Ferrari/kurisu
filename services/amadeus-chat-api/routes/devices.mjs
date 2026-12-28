@@ -375,10 +375,25 @@ export async function handleDeviceAndMetaRoutes({
   pilot,
   pilotCache,
   pcApprovals,
+  mcpAdmin = null,
   chatOrchestrator = null,
   pluginLlm = defaultPluginLlm, nodeLimitHistory = null,
   resolveOwnerUsername,
 }) {
+  if (req.method === "POST" && pathname === "/app/api/mcp-admin") {
+    if (!mcpAdmin) {
+      sendJson(res, 503, { error: "mcp-admin недоступен" });
+      return true;
+    }
+    const body = await readJsonBody(req, 512 * 1024);
+    try {
+      sendJson(res, 200, mcpAdmin.api(owner, body));
+    } catch (err) {
+      sendJson(res, err?.status || 400, { error: err?.message || "ошибка mcp-admin" });
+    }
+    return true;
+  }
+
   if (req.method === "POST" && pathname.startsWith("/app/api/pc-approvals/")) {
     const body = await readJsonBody(req, 32 * 1024);
     if (pathname === "/app/api/pc-approvals/locate") {

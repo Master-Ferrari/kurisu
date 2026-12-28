@@ -25,7 +25,7 @@ export const DEFAULT_BWRAP_BIN = process.env.AMADEUS_BWRAP_BIN || "/usr/bin/bwra
 export const PC_MCP_SCRIPT = path.join(__dirname, "amadeus-pc-mcp.mjs");
 export const USER_MCP_BRIDGE_SCRIPT = path.join(__dirname, "amadeus-mcp-bridge.mjs");
 export const BUILTIN_AMADEUS_BINDING_ID = "amadeus";
-export const BUILTIN_AMADEUS_MCPS = new Set(["plugins", "clients", "pages"]);
+export const BUILTIN_AMADEUS_MCPS = new Set(["plugins", "clients", "pages", "mcp"]);
 export const MCP_SECRET_ENV_KEYS = Object.freeze([
   "AMADEUS_PC_TOKEN",
   "AMADEUS_LEGACY_TOKEN",
@@ -710,6 +710,36 @@ export function resolveExecutionWorkspace({
         attachedBuiltins.push("clients");
         continue;
       }
+      if (item.name === "mcp" && !usedNames.has("mcp")) {
+        usedNames.add("mcp");
+        const mcpAdminToken = pcWorkspaceProxy.mintToken({
+          owner,
+          sessionKey: session.key,
+          purpose: "legacy-chat",
+          ...leaseOpts,
+          mcpToolsEnabled: true,
+        });
+        const envMap = {
+          AMADEUS_ONLY_MCP_ADMIN: "1",
+          AMADEUS_MCP_DESCRIPTION: builtinDescriptions.mcp,
+          AMADEUS_LEGACY_API_URL: legacyUrl,
+          AMADEUS_LEGACY_TOKEN: mcpAdminToken,
+          AMADEUS_OWNER: owner,
+        };
+        mcpUser.push({
+          name: "mcp",
+          rawName: "mcp",
+          deviceLabel: "Amadeus",
+          transport: "builtin",
+          builtin: true,
+          command: process.execPath,
+          args: [PC_MCP_SCRIPT],
+          envMap,
+          envList: Object.entries(envMap).map(([k, v]) => ({ name: k, value: v })),
+        });
+        attachedBuiltins.push("mcp");
+        continue;
+      }
       if (item.name !== "plugins" || usedNames.has("plugins")) continue;
       usedNames.add("plugins");
       const pluginToken = pcWorkspaceProxy.mintToken({
@@ -745,7 +775,7 @@ export function resolveExecutionWorkspace({
         ? "\nПеред созданием или доработкой плагинов вызови read_plugin_guide, изучи веб-справку (вики) интерфейса FrameMono и Amadeus и по возможности следуй её принципам.\nДля новых плагинов по умолчанию рисуй обложку 640×320 WebP (2:1, ретро-пиксель-арт по референсам из read_plugin_guide) через imagegen (или программно) в манифест `// @amadeus icon ...` и обязательно создавай внутренний AGENTS.md (`agentsMd`) с устройством плагина, точками интеграции и мотивацией пользователя (для зависимых плагинов сначала читай AGENTS.md через `list_plugins`).\nЕсли плагину нужны настройки, оформляй их строго во вкладке общего окна `(настройки)` через `amadeus.settings.setTab({ title?, render | controls, footer? })` (полная разметка FrameMono в `render({ width, height, innerX, innerW, layout, bounds, palette, ui })` доступна всем плагинам, включая `// @amadeus isolated`; рабочая область `width: 22..66`, на десктопе `54..66`, `height: 5..24` + вертикальный скролл), а не отдельной модалкой, кнопкой в сайдбаре ради настроек или устаревшим `amadeus:open-plugin-settings`."
         : "";
       hintParts.push(
-        `[Встроенные MCP-серверы Amadeus: ${attachedBuiltins.join(", ")}${roNote}.${wikiHint}${attachedBuiltins.includes("clients") ? "\nПеред созданием или обновлением альтернативных веб-клиентов вызови read_client_guide и read_client_changelog." : ""}]`
+        `[Встроенные MCP-серверы Amadeus: ${attachedBuiltins.join(", ")}${roNote}.${wikiHint}${attachedBuiltins.includes("clients") ? "\nПеред созданием или обновлением альтернативных веб-клиентов вызови read_client_guide и read_client_changelog." : ""}${attachedBuiltins.includes("mcp") ? "\nПеред настройкой локальных MCP-серверов вызови read_mcp_guide. После сохранения проверяй сервер через test_local_mcp, а чтобы подключить или перезагрузить локальный MCP в этом чате и проверить его живые инструменты — вызови reload_chat_mcps и кратко заверши шаг (Amadeus автоматически перезапустит ход)." : ""}]`
       );
     }
   }

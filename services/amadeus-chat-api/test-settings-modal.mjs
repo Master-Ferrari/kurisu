@@ -694,3 +694,107 @@ test('runIsolated bridges full FrameMono render(ctx) with viewport bounds, dedup
     globalThis.Worker = prevWorker;
   }
 });
+
+test('settings modal includes dedicated mcp tab with built-in/local/other-pc sections and 2x2 manual-add modal', async (t) => {
+  installAppResolveHook(t);
+  const { buildSettingsModal } = await import('./public/modules/settings-modal.js');
+  const { buildMcpModal, MCP_AGENT_PROMPT } = await import('./public/modules/mcp-modal.js');
+
+  let copied = '';
+  let openedFile = 0;
+  const devices = [
+    { bindingId: '11111111-1111-1111-1111-111111111111', deviceId: 'dev-1', number: 1, label: 'DESKTOP-MAIN', online: true, mcpOnline: true, mcps: [{ name: 'blender', transport: 'stdio' }] },
+    { bindingId: '22222222-2222-2222-2222-222222222222', deviceId: 'dev-2', number: 2, label: 'LAPTOP-WORK', online: false, mcpOnline: false, mcps: [{ name: 'cinema4d', transport: 'http' }] },
+  ];
+  const ctx = makeCtx({
+    native: {
+      listMcpServers: () => [],
+      saveMcpServer: async () => [],
+      importMcpJson: async () => [],
+      openMcpConfigFile: async () => { openedFile++; },
+    },
+    copyTextToClipboard: (txt) => { copied = txt; },
+    showNotice() {},
+    state: {
+      cols: 90,
+      rows: 30,
+      clientConnected: true,
+      pcMount: {
+        connected: true,
+        bindingId: '11111111-1111-1111-1111-111111111111',
+        deviceId: 'dev-1',
+        deviceLabel: 'DESKTOP-MAIN',
+      },
+      localMcps: [{ name: 'blender', transport: 'stdio', enabled: true, command: 'uvx', args: ['blender-mcp'] }],
+      me: { owner: '1', username: 'kurisu', devices, pairedDevices: devices.map((d) => ({ id: d.bindingId, label: d.label })), mcpDescriptions: {} },
+      modal: { kind: 'footer-settings', tab: 'other' },
+    },
+  });
+
+  // 1. "прочее" must no longer contain the old [подключенные мсп] button
+  const otherOv = buildSettingsModal(ctx, ctx.state.modal);
+  const otherScroll = otherOv.items.find((i) => i.id === 'fm-scroll');
+  assert.equal(otherScroll.items.some((i) => i.id === 'fm-mcp'), false);
+
+  // 2. Nav has dedicated "мсп" tab and switching opens it
+  const navScroll = otherOv.items.find((i) => i.id === 'fm-nav-scroll');
+  const mcpTabBtn = navScroll.items.find((i) => i.id === 'fm-nav-tab-mcp');
+  assert.ok(mcpTabBtn);
+  assert.equal(mcpTabBtn.text, '[мсп]');
+  mcpTabBtn.onActivate();
+  assert.equal(ctx.state.modal.tab, 'mcp');
+
+  const mcpOv = buildSettingsModal(ctx, ctx.state.modal);
+  assert.equal(mcpOv.items.find((i) => i.id === 'fm-box').title, 'мсп');
+  const mcpScroll = mcpOv.items.find((i) => i.id === 'fm-scroll');
+  const headings = mcpScroll.items.filter((i) => i.id.endsWith('-heading') || i.id.startsWith('mcp-dev-heading-'));
+  assert.deepEqual(
+    headings.map((h) => h.text.replace(/─/g, '')),
+    ['штатные мсп Amadeus', 'локальные мсп на пк1', 'локальные мсп на пк2', 'мсп плагинов']
+  );
+
+  // All 4 штатные MCPs (plugins, clients, pages, mcp) are rendered
+  for (const name of ['plugins', 'clients', 'pages', 'mcp']) {
+    assert.ok(mcpScroll.items.some((i) => i.id === `mcp-builtin-${name}`), `missing builtin ${name}`);
+  }
+  // Other user device's MCP is shown too
+  assert.ok(mcpScroll.items.some((i) => i.id === 'mcp-dev-name-22222222-2222-2222-2222-222222222222-cinema4d'));
+
+  // Footer contains ONLY (ручное добавление)
+  const footerBtns = mcpOv.items.filter((i) => i.type === 'button' && i.id.startsWith('fm-foot-'));
+  assert.equal(footerBtns.length, 1);
+  assert.equal(footerBtns[0].text, '[ручное добавление]');
+
+  // 3. Clicking (ручное добавление) opens compact 2x2 modal without extra vertical padding
+  footerBtns[0].onActivate();
+  assert.equal(ctx.state.modal.kind, 'mcp-add-menu');
+  const addOv = buildMcpModal(ctx, ctx.state.modal);
+  assert.equal(addOv.height, 4, '2x2 modal must have zero extra vertical padding (top border + 2 rows + bottom border)');
+  const bFields = addOv.items.find((i) => i.id === 'mcp-add-fields');
+  const bJson = addOv.items.find((i) => i.id === 'mcp-add-json');
+  const bFile = addOv.items.find((i) => i.id === 'mcp-add-file');
+  const bPrompt = addOv.items.find((i) => i.id === 'mcp-add-prompt');
+  assert.equal(bFields.text, '[раздельные поля]');
+  assert.equal(bJson.text, '[вставить json]');
+  assert.equal(bFile.text, '[найти полный mcp.json]');
+  assert.equal(bPrompt.text, '[скопировать промпт для агента]');
+  assert.equal(bFields.y, 1);
+  assert.equal(bJson.y, 1);
+  assert.equal(bFile.y, 2);
+  assert.equal(bPrompt.y, 2);
+  assert.equal(bFields.x, bFile.x, 'column 1 buttons must align');
+  assert.equal(bJson.x, bPrompt.x, 'column 2 buttons must align');
+  assert.ok(bJson.x > bFile.x + bFile.text.length, 'columns must not overlap');
+
+  // Prompt copy button copies MCP_AGENT_PROMPT and returns to settings mcp tab
+  bPrompt.onActivate();
+  assert.equal(copied, MCP_AGENT_PROMPT);
+  assert.equal(ctx.state.modal.kind, 'footer-settings');
+  assert.equal(ctx.state.modal.tab, 'mcp');
+
+  // File button opens mcp.json
+  footerBtns[0].onActivate();
+  const addOv2 = buildMcpModal(ctx, ctx.state.modal);
+  await addOv2.items.find((i) => i.id === 'mcp-add-file').onActivate();
+  assert.equal(openedFile, 1);
+});

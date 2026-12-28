@@ -162,7 +162,7 @@ test('request_mcp via stdio, approval sheet and next workspace, even with PC aut
   assert.equal(catalog.servers.find(s => s.name === 'docs')?.description, 'поиск по документам');
   assert.equal((await save({ remove: true })).status, 200);
   assert.deepEqual(api.db.getMcpDescriptions(owner), {});
-  assert.deepEqual(catalog.servers.map(s => s.name), ['plugins', 'clients', 'pages', 'docs']);
+  assert.deepEqual(catalog.servers.map(s => s.name), ['plugins', 'clients', 'pages', 'mcp', 'docs']);
   assert.doesNotMatch(JSON.stringify(catalog), /private-command/);
   assert.equal((await call('request_mcp', { name: 'missing' })).ok, false);
   const denied = call('request_mcp', { name: 'docs' });
@@ -521,4 +521,176 @@ test('request_mcp does not expire by default and pauses turn watchdog while wait
   assert.equal(result.ok, true);
   assert.deepEqual(watchdogEvents, [['pause', sessionKey], ['resume', sessionKey]]);
 });
+
+test('built-in mcp server reconfigures local MCPs via desktop bridge and restarts turn to verify live tools', { timeout: 15000 }, async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'amadeus-mcp-admin-'));
+  const internalKey = 'm'.repeat(48);
+  const bindingId = '11111111-1111-1111-1111-111111111111';
+  const deviceId = '22222222-2222-2222-2222-222222222222';
+  const localServers = [];
+  const calls = [];
+  let api;
+
+  const mockCodexEngine = {
+    name: 'codex',
+    isAvailable: () => true,
+    listModels: async () => [],
+    abortTurn: async () => false,
+    runTurn: async (opts) => {
+      const pass = calls.length;
+      calls.push({
+        pass,
+        text: opts.text,
+        mcpUser: (opts.workspaceEnv?.mcpUser || []).map(m => m.name),
+      });
+      opts.onThreadReady?.({ engineThreadId: 'thr-mcp-admin-1', engineCwd: opts.workspaceEnv.cwd });
+      if (pass === 0) {
+        const mcpSpec = opts.workspaceEnv.mcpUser.find(m => m.name === 'mcp');
+        assert.ok(mcpSpec, 'built-in mcp server must be mounted');
+        assert.equal(mcpSpec.envMap.AMADEUS_ONLY_MCP_ADMIN, '1');
+        const callAdmin = (payload) =>
+          fetch(mcpSpec.envMap.AMADEUS_LEGACY_API_URL, {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer ' + mcpSpec.envMap.AMADEUS_LEGACY_TOKEN,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+          }).then(r => r.json());
+
+        // Ensure mcp token cannot invoke amadeus.request_mcp (token isolation)
+        const isoRes = await callAdmin({ action: 'request_mcp', name: 'plugins' });
+        assert.equal(isoRes.ok, false);
+
+        // Save a new local MCP via desktop bridge
+        const saveRes = await callAdmin({
+          action: 'save_local_mcp',
+          device: 'пк1',
+          name: 'blender',
+          transport: 'stdio',
+          command: 'uvx',
+          args: ['blender-mcp'],
+          description: 'редактирование сцен в Blender',
+        });
+        assert.equal(saveRes.ok, true, JSON.stringify(saveRes));
+        assert.equal(saveRes.server.name, 'blender');
+
+        // Run live test_local_mcp on the desktop bridge
+        const testRes = await callAdmin({ action: 'test_local_mcp', device: 'пк1', name: 'blender' });
+        assert.equal(testRes.ok, true, JSON.stringify(testRes));
+        assert.deepEqual(testRes.tools, ['get_scene']);
+
+        // Connect and schedule automatic turn reload
+        const reloadRes = await callAdmin({
+          action: 'reload_chat_mcps',
+          device: 'пк1',
+          connect: ['blender'],
+          reason: 'проверить живой blender',
+        });
+        assert.equal(reloadRes.ok, true, JSON.stringify(reloadRes));
+        assert.equal(reloadRes.autoRestart, true);
+        assert.deepEqual(reloadRes.connected, ['blender']);
+        return { status: 'complete', text: 'Настроила blender, перезапускаю ход…', engineThreadId: 'thr-mcp-admin-1', tools: [], execs: [], diffs: [], generatedPaths: [] };
+      }
+      return { status: 'complete', text: 'Проверила blender вживую — всё работает.', engineThreadId: 'thr-mcp-admin-1', tools: [], execs: [], diffs: [], generatedPaths: [] };
+    },
+  };
+
+  api = createChatApiServer({
+    internalKey,
+    dbPath: path.join(dir, 'test.db'),
+    openclawDir: dir,
+    vmOpts: { userBase: dir },
+    enableTelegramPoller: false,
+    codexEngine: mockCodexEngine,
+    pilot: async (req) => {
+      if (req.action === 'bindings') {
+        return { bindings: [{ id: bindingId, label: 'DESKTOP-MAIN' }] };
+      }
+      return {
+        devices: [{
+          id: deviceId,
+          binding: bindingId,
+          label: 'DESKTOP-MAIN',
+          shares: [{ id: 's1', name: 'repo' }],
+          mcps: localServers.filter(s => s.enabled !== false).map(s => ({ name: s.name, transport: s.transport })),
+        }],
+      };
+    },
+  });
+  await new Promise(resolve => api.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${api.server.address().port}`;
+  t.after(async () => {
+    api.shutdown();
+    api.server.closeAllConnections();
+    await new Promise(resolve => api.server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Register simulated Amadeus Desktop bridge and serve polled RPC calls
+  const postAdmin = (body) =>
+    fetch(base + '/app/api/mcp-admin', {
+      method: 'POST',
+      headers: {
+        'x-amadeus-internal-key': internalKey,
+        'x-amadeus-owner': owner,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ owner, ...body }),
+    }).then(r => r.json());
+
+  const { key: bridgeKey } = await postAdmin({
+    action: 'register',
+    clientId: client,
+    bindingId,
+    deviceId,
+    deviceLabel: 'DESKTOP-MAIN',
+    platform: 'windows',
+  });
+  assert.ok(bridgeKey);
+
+  let stopPoller = false;
+  const poller = (async () => {
+    while (!stopPoller) {
+      const polled = await postAdmin({ action: 'poll', key: bridgeKey }).catch(() => ({ calls: [] }));
+      for (const call of polled.calls || []) {
+        if (call.op === 'list') {
+          await postAdmin({ action: 'reply', key: bridgeKey, callId: call.callId, result: { servers: [...localServers] } });
+        } else if (call.op === 'save') {
+          const idx = localServers.findIndex(s => s.name === call.params.config.name);
+          if (idx >= 0) localServers[idx] = call.params.config;
+          else localServers.push(call.params.config);
+          await postAdmin({ action: 'reply', key: bridgeKey, callId: call.callId, result: { servers: [...localServers] } });
+        } else if (call.op === 'test') {
+          await postAdmin({ action: 'reply', key: bridgeKey, callId: call.callId, result: { ok: true, serverName: 'blender-mcp', tools: ['get_scene'], toolCount: 1 } });
+        }
+      }
+      await delay(15);
+    }
+  })();
+
+  const sess = api.db.createSession(owner, {
+    engine: 'codex',
+    title: 'setup-mcp',
+    mcps: [{ bindingId: 'amadeus', name: 'mcp', builtin: true }],
+  });
+  const turn = await api.chatOrchestrator.startTurn({
+    sessionKey: sess.key,
+    owner,
+    text: 'подключи blender mcp',
+    clientId: client,
+    approvalClient: client,
+  });
+  const finalRes = await turn.completionPromise;
+  stopPoller = true;
+  await poller;
+
+  assert.equal(calls.length, 2, 'turn must automatically restart after reload_chat_mcps');
+  assert.deepEqual(calls[0].mcpUser, ['mcp']);
+  assert.deepEqual(calls[1].mcpUser, ['mcp', 'blender']);
+  assert.match(calls[1].text, /проверить живой blender/);
+  assert.equal(finalRes.text, 'Проверила blender вживую — всё работает.');
+  assert.equal(api.db.getMcpDescriptions(owner)[`${bindingId}/blender`], 'редактирование сцен в Blender');
+});
+
 

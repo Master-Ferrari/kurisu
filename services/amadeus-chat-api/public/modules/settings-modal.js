@@ -8,6 +8,7 @@ import {
   THEMES,
 } from './constants.js';
 import { isDesktopOutdated } from './formatters.js?v=3.0.3';
+import { buildMcpSettingsContent } from './mcp-modal.js?v=3.0.4';
 
 export { SETTINGS_BODY_BOUNDS, SETTINGS_WIDE_MIN_COLS };
 
@@ -464,7 +465,6 @@ function buildOtherContent(ctx, viewportW, dismiss) {
   const innerW = Math.max(10, viewportW - x0 * 2);
   const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
   const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative?.()));
-  const showMcpBtn = Boolean(getNative?.()?.listMcpServers);
 
   const items = [];
   let y = 1;
@@ -500,13 +500,6 @@ function buildOtherContent(ctx, viewportW, dismiss) {
     label: 'конструктор системного промпта Amadeus',
     onActivate: () => ctx.openPromptTemplatesModal?.(),
   });
-
-  if (showMcpBtn) {
-    pushBtn('fm-mcp', '[подключенные мсп]', '[мсп]', {
-      label: 'подключенные мсп на этом пк',
-      onActivate: () => ctx.openMcpModal?.(),
-    });
-  }
 
   if (showDesktopUpdate) {
     pushBtn('fm-update-app', '[↑ обновить сборку]', '[↑ обновить]', {
@@ -762,6 +755,7 @@ export function buildSettingsModal(ctx, m) {
 
   const tabs = [
     { id: 'appearance', title: 'вид', kind: 'builtin' },
+    { id: 'mcp', title: 'мсп', kind: 'builtin' },
     { id: 'other', title: 'прочее', kind: 'builtin' },
     ...pluginTabs,
   ];
@@ -782,8 +776,15 @@ export function buildSettingsModal(ctx, m) {
   };
 
   const dismiss = () => {
+    if (m.busy) return;
     notifyCloseActivePlugin();
-    state.modal = null;
+    if (m.returnToModal) {
+      state.modal = m.returnToModal;
+      ctx.refreshMe?.(true);
+      ctx.refreshLocalMcps?.();
+    } else {
+      state.modal = null;
+    }
     draw?.();
   };
 
@@ -793,6 +794,11 @@ export function buildSettingsModal(ctx, m) {
     m.tab = nextId;
     const overlayView = frame?.getNode?.('modal-overlay')?.view;
     overlayView?.scrollTo?.('fm-scroll', 0);
+    if (nextId === 'mcp') {
+      ctx.refreshMe?.(true);
+      ctx.refreshLocalMcps?.();
+      ctx.ensureMcpModalPoller?.();
+    }
     draw?.();
   };
 
@@ -826,11 +832,13 @@ export function buildSettingsModal(ctx, m) {
     const body =
       activeTab.id === 'appearance'
         ? buildAppearanceContent(ctx, viewportW, scrollH)
-        : activeTab.id === 'other'
-          ? buildOtherContent(ctx, viewportW, dismiss)
-          : activeTab.plugin?.mode === 'embedded'
-            ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, layout: 'sidebar', modal: m, dismiss, selectTab })
-            : buildLegacyPluginContent(ctx, activeTab.plugin, viewportW);
+        : activeTab.id === 'mcp'
+          ? buildMcpSettingsContent(ctx, { viewportW, modal: m, returnToModal: m.returnToModal || null })
+          : activeTab.id === 'other'
+            ? buildOtherContent(ctx, viewportW, dismiss)
+            : activeTab.plugin?.mode === 'embedded'
+              ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, layout: 'sidebar', modal: m, dismiss, selectTab })
+              : buildLegacyPluginContent(ctx, activeTab.plugin, viewportW);
 
     // Build FrameMono wiki-style left navigation panel
     const navItems = [];
@@ -946,11 +954,13 @@ export function buildSettingsModal(ctx, m) {
   const body =
     activeTab.id === 'appearance'
       ? buildAppearanceContent(ctx, viewportW, scrollH)
-      : activeTab.id === 'other'
-        ? buildOtherContent(ctx, viewportW, dismiss)
-        : activeTab.plugin?.mode === 'embedded'
-          ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, layout: 'tabs', modal: m, dismiss, selectTab })
-          : buildLegacyPluginContent(ctx, activeTab.plugin, viewportW);
+      : activeTab.id === 'mcp'
+        ? buildMcpSettingsContent(ctx, { viewportW, modal: m, returnToModal: m.returnToModal || null })
+        : activeTab.id === 'other'
+          ? buildOtherContent(ctx, viewportW, dismiss)
+          : activeTab.plugin?.mode === 'embedded'
+            ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, layout: 'tabs', modal: m, dismiss, selectTab })
+            : buildLegacyPluginContent(ctx, activeTab.plugin, viewportW);
 
   const maxTabTitleW = Math.max(6, Math.min(18, w - 14));
   const tabSpecs = [];

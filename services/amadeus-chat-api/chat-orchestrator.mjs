@@ -1023,14 +1023,19 @@ export function createChatOrchestrator(opts) {
       agentHopDepth: Math.max(0, Number(agentHopDepth) || 0),
       agentChain: Array.isArray(agentChain) ? [...agentChain] : [session.key],
       pendingMcpReload: [],
+      pendingMcpReloadNote: "",
       mcpReloadCount: 0,
       externalDiffs: [],
       abortRequested: false,
       restartingMcp: false,
       registeredWait: false,
-      scheduleMcpReload(name) {
+      scheduleMcpReload(name, opts = null) {
         if (compact || this.abortRequested || this.mcpReloadCount >= MAX_MCP_RELOADS) return false;
-        if (name && !this.pendingMcpReload.includes(name)) this.pendingMcpReload.push(name);
+        const label = String(name || "").trim();
+        if (label && !this.pendingMcpReload.includes(label)) this.pendingMcpReload.push(label);
+        if (opts && typeof opts.note === "string" && opts.note.trim()) {
+          this.pendingMcpReloadNote = opts.note.trim().slice(0, 400);
+        }
         return true;
       },
     };
@@ -1397,6 +1402,8 @@ export function createChatOrchestrator(opts) {
             !reservation?.controller?.signal?.aborted
           ) {
             const reloadedNames = liveRun.pendingMcpReload.splice(0);
+            const reloadNote = liveRun.pendingMcpReloadNote || "";
+            liveRun.pendingMcpReloadNote = "";
             liveRun.mcpReloadCount += 1;
             liveRun.restartingMcp = true;
             liveRun.text = "";
@@ -1421,7 +1428,9 @@ export function createChatOrchestrator(opts) {
               runId,
               text: liveRun.status,
             });
-            nextText = `[Система: MCP ${reloadedNames.join(", ")} подключены к этому диалогу и их инструменты теперь доступны. Продолжи выполнение последнего запроса пользователя без повторного приветствия.]`;
+            nextText = reloadNote
+              ? `[Система: MCP ${reloadedNames.join(", ")} обновлены/подключены к этому диалогу и их инструменты теперь доступны (${reloadNote}). Продолжи выполнение и проверку последнего запроса пользователя без повторного приветствия.]`
+              : `[Система: MCP ${reloadedNames.join(", ")} подключены к этому диалогу и их инструменты теперь доступны. Продолжи выполнение последнего запроса пользователя без повторного приветствия.]`;
             nextAttachments = [];
             continue;
           }
