@@ -88,6 +88,30 @@ test('fitButtonText truncates text inside parentheses and brackets while keeping
   assert.ok(textWidth(wideFitted) <= 10);
 });
 
+test('FrameMono paints pressed labels and bold text once with the bold font', async () => {
+  const { FrameMono, Grid } = await import('./public/framemono/index.js');
+  const fm = makeFakeFrameMono(FrameMono, Grid, 10, 1);
+  Object.assign(fm, { cellWidth: 10, cellHeight: 18, fontSize: 15, fontFamily: 'monospace' });
+  fm.items = [
+    { id: 'reload', type: 'button', x: 0, y: 0, text: '[UI]' },
+    { id: 'title', type: 'text', x: 5, y: 0, text: 'Я', bold: true },
+    { id: 'plain', type: 'text', x: 7, y: 0, text: 'I' },
+  ];
+  const fills = [];
+  fm.canvas = { style: {} };
+  fm.context = {
+    setTransform() {}, fillRect() {},
+    fillText(g) { fills.push([g, this.font.startsWith('bold ')]); },
+    strokeText() { assert.fail('a separate outline can leave gaps in hinted letters'); },
+  };
+  fm.pressed = { id: 'reload' };
+  fm.layoutCells();
+  fm.paintCanvas();
+  assert.deepEqual(fills, [
+    ['(', true], ['U', true], ['I', true], [')', true], ['Я', true], ['I', false],
+  ]);
+});
+
 test('FrameMono renders truncated buttons, closed menus, dropdown options, and button marquee inside parentheses', async () => {
   const { Grid, textWidth } = await import('./public/framemono/grid.js');
   const { FrameMono } = await import('./public/framemono/index.js');

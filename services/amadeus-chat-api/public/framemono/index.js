@@ -4976,9 +4976,10 @@ export class FrameMono {
           c.fillStyle = color;
           curFill = color;
         }
+        // A separate stroke can miss the hinted fill on tall letters at small sizes.
         const wantFont =
-          cell.bold || cell.italic
-            ? `${cell.italic ? 'italic ' : ''}${cell.bold ? 'bold ' : ''}${baseFont}`
+          isBoldGlyph || cell.italic
+            ? `${cell.italic ? 'italic ' : ''}${isBoldGlyph ? 'bold ' : ''}${baseFont}`
             : baseFont;
         if (curFont !== wantFont) {
           c.font = wantFont;
@@ -5006,23 +5007,9 @@ export class FrameMono {
         } else if (STATUS_GLYPHS.has(g)) {
           drawStatusGlyph(c, g, px, py, cw, ch, color, isBoldGlyph);
         } else if (!isNativeGlyph) {
-          const cx = px + cell.width * 0.5 * cw;
-          c.fillText(g, cx, midY);
-          if (cell.embolden || cell.bold) {
-            c.strokeStyle = color;
-            c.lineWidth = cell.embolden ? 0.6 : 0.55;
-            c.lineJoin = 'round';
-            c.strokeText(g, cx, midY);
-          }
+          c.fillText(g, px + cell.width * 0.5 * cw, midY);
         } else {
-          const cellPxW = cell.width * cw;
-          c.fillText(g, px, midY, cellPxW);
-          if (cell.embolden || cell.bold) {
-            c.strokeStyle = color;
-            c.lineWidth = cell.embolden ? 0.6 : 0.55;
-            c.lineJoin = 'round';
-            c.strokeText(g, px, midY, cellPxW);
-          }
+          c.fillText(g, px, midY, cell.width * cw);
         }
 
         if (cell.strike || cell.underline) {
