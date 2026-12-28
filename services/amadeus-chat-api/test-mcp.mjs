@@ -297,12 +297,14 @@ test("per-session MCP UI helpers, multi-PC sandbox resolution, and device listin
   ];
   let list = [];
   assert.equal(formatMcpSummary(list, devices), "не выбрано");
-  assert.equal(formatMcpBadge(list, devices), "[мсп]");
+  assert.equal(formatMcpBadge(list, devices), "[мсп этого чата]");
+  assert.equal(formatMcpBadge(list, devices, (s) => s, 12), "[мсп]");
 
   list = toggleMcpItem(list, { bindingId: BIND_UUID, deviceLabel: "Pecarnya", name: "cinema4d" }, devices);
   assert.equal(hasMcpItem(list, { bindingId: BIND_UUID }, "cinema4d", devices), true);
   assert.equal(formatMcpSummary(list, devices), "пк1·cinema4d");
-  assert.equal(formatMcpBadge(list, devices), "[мсп:cinema4d]");
+  assert.equal(formatMcpBadge(list, devices), "[мсп этого чата:cinema4d]");
+  assert.equal(formatMcpBadge(list, devices, (s) => s, 20), "[мсп:cinema4d]");
 
   const list2 = toggleMcpItem(list, { bindingId: devices[1].bindingId, deviceLabel: "Laptop", name: "blender" }, devices);
   assert.equal(sameMcpSelection(list, list2, devices), false);
@@ -463,7 +465,7 @@ test("built-in Amadeus plugins MCP works in MCP picker modal (even without PCs) 
   assert.equal(sel.length, 1);
   assert.equal(hasMcpItem(sel, { bindingId: BUILTIN_AMADEUS_BINDING_ID, builtin: true }, "plugins", []), true);
   assert.equal(formatMcpSummary(sel, []), "Amadeus·plugins");
-  assert.equal(formatMcpBadge(sel, []), "[мсп:plugins]");
+  assert.equal(formatMcpBadge(sel, []), "[мсп этого чата:plugins]");
   assert.equal(sameMcpSelection(sel, cloneMcpList(sel), []), true);
 
   // Picker modal renders Amadeus source and toggleable plugins item even with 0 PCs
@@ -477,6 +479,8 @@ test("built-in Amadeus plugins MCP works in MCP picker modal (even without PCs) 
     modalState
   );
   assert.ok(overlay);
+  assert.equal(overlay.label, "мсп этого чата");
+  assert.equal(overlay.items.find((i) => i.id === "mp-box")?.title, "мсп этого чата");
   const pcScroll = overlay.items.find((i) => i.id === "mp-pc-scroll");
   const srvScroll = overlay.items.find((i) => i.id === "mp-srv-scroll");
   assert.ok(pcScroll && srvScroll);

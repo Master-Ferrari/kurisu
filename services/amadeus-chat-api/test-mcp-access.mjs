@@ -691,6 +691,81 @@ test('built-in mcp server reconfigures local MCPs via desktop bridge and restart
   assert.match(calls[1].text, /проверить живой blender/);
   assert.equal(finalRes.text, 'Проверила blender вживую — всё работает.');
   assert.equal(api.db.getMcpDescriptions(owner)[`${bindingId}/blender`], 'редактирование сцен в Blender');
+
+  // Verify global built-in MCP policy (forbid / allow) and remote UI manage endpoint (phone/web)
+  const authedPost = (urlPath, body) =>
+    fetch(base + urlPath, {
+      method: 'POST',
+      headers: {
+        'x-amadeus-internal-key': internalKey,
+        'x-amadeus-owner': owner,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    }).then(async r => ({ status: r.status, data: await r.json() }));
+
+  // Forbidding `pages` removes it from /app/api/me, /app/api/sessions/mcps, and resolveExecutionWorkspace
+  const forbidRes = await authedPost('/app/api/mcp-builtin-policy', { name: 'pages', allowed: false });
+  assert.equal(forbidRes.status, 200);
+  assert.deepEqual(forbidRes.data.disabledBuiltinMcps, ['pages']);
+  const meAfterForbid = await fetch(base + '/app/api/me', {
+    headers: { 'x-amadeus-internal-key': internalKey, 'x-amadeus-owner': owner },
+  }).then(r => r.json());
+  assert.deepEqual(meAfterForbid.disabledBuiltinMcps, ['pages']);
+  assert.equal(meAfterForbid.devices[0]?.adminBridgeOnline, true);
+
+  const bindRes = await authedPost('/app/api/sessions/mcps', {
+    sessionKey: sess.key,
+    mcps: [
+      { bindingId: 'amadeus', name: 'pages', builtin: true },
+      { bindingId: 'amadeus', name: 'plugins', builtin: true },
+    ],
+  });
+  assert.deepEqual(bindRes.data.mcps.map(m => m.name), ['plugins']);
+
+  const envForbidden = resolveExecutionWorkspace({
+    session: { key: sess.key, owner, workspace: { mode: 'none' }, mcps: [{ bindingId: 'amadeus', name: 'pages', builtin: true }], readOnly: false },
+    userBase: dir,
+    pcWorkspaceProxy: api.pcWorkspaceProxy,
+    pcApiUrl: base + '/internal/pc-tools',
+    disabledBuiltinMcps: ['pages'],
+  });
+  assert.deepEqual(envForbidden.mcpUser, []);
+
+  // Re-allowing `pages` restores it
+  const allowRes = await authedPost('/app/api/mcp-builtin-policy', { name: 'pages', allowed: true });
+  assert.equal(allowRes.status, 200);
+  assert.deepEqual(allowRes.data.disabledBuiltinMcps, []);
+
+  // Phone/web remote UI manage endpoint works against the online desktop bridge
+  const stopPoller2 = { stopped: false };
+  const poller2 = (async () => {
+    while (!stopPoller2.stopped) {
+      const polled = await postAdmin({ action: 'poll', key: bridgeKey }).catch(() => ({ calls: [] }));
+      for (const call of polled.calls || []) {
+        if (call.op === 'save') {
+          localServers.push(call.params.config);
+          await postAdmin({ action: 'reply', key: bridgeKey, callId: call.callId, result: { servers: [...localServers] } });
+        } else if (call.op === 'export_json') {
+          await postAdmin({ action: 'reply', key: bridgeKey, callId: call.callId, result: { json: '{"mcpServers":{"remote_srv":{"command":"npx"}}}' } });
+        }
+      }
+      await delay(15);
+    }
+  })();
+  const remoteSave = await authedPost('/app/api/mcp-admin/manage', {
+    op: 'save',
+    device: bindingId,
+    config: { name: 'remote_srv', transport: 'stdio', enabled: true, command: 'npx', args: ['-y', 'demo'] },
+    description: 'добавлено с телефона',
+  });
+  assert.equal(remoteSave.status, 200, JSON.stringify(remoteSave));
+  assert.equal(remoteSave.data.mcpDescriptions[`${bindingId}/remote_srv`], 'добавлено с телефона');
+  const remoteExport = await authedPost('/app/api/mcp-admin/manage', { op: 'export_json', device: bindingId });
+  assert.equal(remoteExport.status, 200);
+  assert.match(remoteExport.data.json, /remote_srv/);
+  stopPoller2.stopped = true;
+  await poller2;
 });
 
 

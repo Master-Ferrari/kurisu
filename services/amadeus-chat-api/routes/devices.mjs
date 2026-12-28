@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { shortDescription } from "../public/modules/mcp-descriptions.js";
+import { numberDevices } from "../public/modules/workspace.js";
+import { BUILTIN_AMADEUS_MCPS } from "../sandbox.mjs";
 import {
   PROMPT_TAGS,
 } from "../public/modules/prompt-templates.js";
@@ -376,10 +378,24 @@ export async function handleDeviceAndMetaRoutes({
   pilotCache,
   pcApprovals,
   mcpAdmin = null,
+  eventBus = null,
   chatOrchestrator = null,
   pluginLlm = defaultPluginLlm, nodeLimitHistory = null,
   resolveOwnerUsername,
 }) {
+  if (req.method === "POST" && pathname === "/app/api/mcp-builtin-policy") {
+    const body = await readJsonBody(req, 4096);
+    const name = String(body?.name || "").trim().toLowerCase();
+    if (!BUILTIN_AMADEUS_MCPS.has(name) || typeof body?.allowed !== "boolean") {
+      sendJson(res, 400, { error: "неверное имя штатного мсп или значение allowed" });
+      return true;
+    }
+    const disabledBuiltinMcps = db.setBuiltinMcpAllowed(owner, name, body.allowed);
+    eventBus?.broadcast?.(owner, "sessions", { action: "mcp_policy", disabledBuiltinMcps });
+    sendJson(res, 200, { ok: true, disabledBuiltinMcps });
+    return true;
+  }
+
   if (req.method === "POST" && pathname === "/app/api/mcp-admin") {
     if (!mcpAdmin) {
       sendJson(res, 503, { error: "mcp-admin недоступен" });
@@ -392,6 +408,183 @@ export async function handleDeviceAndMetaRoutes({
       sendJson(res, err?.status || 400, { error: err?.message || "ошибка mcp-admin" });
     }
     return true;
+  }
+
+  if (req.method === "POST" && pathname === "/app/api/mcp-admin/manage") {
+    if (!mcpAdmin) {
+      sendJson(res, 503, { error: "удалённое управление мсп недоступно" });
+      return true;
+    }
+    const body = (await readJsonBody(req, 512 * 1024)) || {};
+    const op = String(body.op || "").trim().toLowerCase();
+    if (!["list", "save", "delete", "toggle", "import_json", "export_json", "test"].includes(op)) {
+      sendJson(res, 400, { error: "неизвестная операция мсп" });
+      return true;
+    }
+    const snap = await pilotCache.get(owner, { force: false }).catch(() => null);
+    const unified = snap ? buildUnifiedDevicesList(snap.d, snap.b) : { devices: [], pairedDevices: [] };
+    const numbered = numberDevices(unified.devices, unified.pairedDevices);
+    const resolved = mcpAdmin.resolveBridge(owner, {
+      device: typeof body.device === "string" ? body.device : "",
+      numberedDevices: numbered,
+    });
+    if (!resolved.ok) {
+      sendJson(res, 503, { error: resolved.error, bridges: resolved.bridges });
+      return true;
+    }
+    const bridge = resolved.bridge;
+    const meta =
+      numbered.find((d) => bridge.bindingId && d.bindingId === bridge.bindingId) ||
+      numbered.find((d) => bridge.deviceId && d.deviceId === bridge.deviceId) ||
+      numbered.find((d) => bridge.deviceLabel && d.label && d.label.toLowerCase() === bridge.deviceLabel.toLowerCase()) ||
+      null;
+    const sourceId = meta?.bindingId || bridge.bindingId || meta?.deviceId || bridge.deviceId || "";
+    const UUID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+
+    if (op === "list") {
+      const rpc = await mcpAdmin.invoke(bridge, "list", {}, { timeoutMs: 15_000, signal: controller.signal });
+      if (!rpc.ok) {
+        sendJson(res, 502, { error: rpc.error });
+        return true;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        servers: Array.isArray(rpc.data?.servers) ? rpc.data.servers : [],
+        mcpDescriptions: db.getMcpDescriptions(owner),
+      });
+      return true;
+    }
+    if (op === "save") {
+      const cfg = body.config && typeof body.config === "object" ? body.config : null;
+      const previousName = String(body.previousName || "").trim().toLowerCase();
+      if (!cfg || typeof cfg.name !== "string") {
+        sendJson(res, 400, { error: "некорректная конфигурация мсп" });
+        return true;
+      }
+      let cleanDesc;
+      if (body.description !== undefined) {
+        const rawDesc = String(body.description || "").trim();
+        if (rawDesc === "") cleanDesc = "";
+        else {
+          cleanDesc = shortDescription(rawDesc);
+          if (!cleanDesc) {
+            sendJson(res, 400, { error: "до 30 слов (240 симв.) или оставь поле пустым" });
+            return true;
+          }
+        }
+      }
+      const rpc = await mcpAdmin.invoke(
+        bridge,
+        "save",
+        { config: cfg, previousName },
+        { timeoutMs: 20_000, signal: controller.signal }
+      );
+      if (!rpc.ok) {
+        sendJson(res, 502, { error: rpc.error });
+        return true;
+      }
+      if (cleanDesc !== undefined && UUID_RE.test(sourceId)) {
+        db.saveMcpDescription(owner, sourceId, String(cfg.name).trim().toLowerCase(), cleanDesc, previousName);
+      }
+      pilotCache.invalidate(owner);
+      sendJson(res, 200, {
+        ok: true,
+        servers: Array.isArray(rpc.data?.servers) ? rpc.data.servers : [],
+        mcpDescriptions: db.getMcpDescriptions(owner),
+      });
+      return true;
+    }
+    if (op === "delete") {
+      const name = String(body.name || "").trim().toLowerCase();
+      if (!name) {
+        sendJson(res, 400, { error: "укажи имя мсп" });
+        return true;
+      }
+      const rpc = await mcpAdmin.invoke(bridge, "delete", { name }, { timeoutMs: 20_000, signal: controller.signal });
+      if (!rpc.ok) {
+        sendJson(res, 502, { error: rpc.error });
+        return true;
+      }
+      if (UUID_RE.test(sourceId)) {
+        db.saveMcpDescription(owner, sourceId, name, "");
+      }
+      pilotCache.invalidate(owner);
+      sendJson(res, 200, {
+        ok: true,
+        servers: Array.isArray(rpc.data?.servers) ? rpc.data.servers : [],
+        mcpDescriptions: db.getMcpDescriptions(owner),
+      });
+      return true;
+    }
+    if (op === "toggle") {
+      const name = String(body.name || "").trim().toLowerCase();
+      const rpc = await mcpAdmin.invoke(
+        bridge,
+        "toggle",
+        { name, enabled: Boolean(body.enabled) },
+        { timeoutMs: 20_000, signal: controller.signal }
+      );
+      if (!rpc.ok) {
+        sendJson(res, 502, { error: rpc.error });
+        return true;
+      }
+      pilotCache.invalidate(owner);
+      sendJson(res, 200, { ok: true, servers: Array.isArray(rpc.data?.servers) ? rpc.data.servers : [] });
+      return true;
+    }
+    if (op === "import_json") {
+      const rpc = await mcpAdmin.invoke(
+        bridge,
+        "import_json",
+        { json: String(body.json || "") },
+        { timeoutMs: 20_000, signal: controller.signal }
+      );
+      if (!rpc.ok) {
+        sendJson(res, 502, { error: rpc.error });
+        return true;
+      }
+      pilotCache.invalidate(owner);
+      sendJson(res, 200, { ok: true, servers: Array.isArray(rpc.data?.servers) ? rpc.data.servers : [] });
+      return true;
+    }
+    if (op === "export_json") {
+      const rpc = await mcpAdmin.invoke(bridge, "export_json", {}, { timeoutMs: 15_000, signal: controller.signal });
+      if (!rpc.ok) {
+        sendJson(res, 502, { error: rpc.error });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, json: typeof rpc.data?.json === "string" ? rpc.data.json : "" });
+      return true;
+    }
+    if (op === "test") {
+      let cfg = body.config && typeof body.config === "object" ? body.config : null;
+      if (!cfg && body.name) {
+        const listRpc = await mcpAdmin.invoke(bridge, "list", {}, { timeoutMs: 12_000, signal: controller.signal });
+        if (!listRpc.ok) {
+          sendJson(res, 502, { error: listRpc.error });
+          return true;
+        }
+        const targetName = String(body.name).trim().toLowerCase();
+        cfg = (listRpc.data?.servers || []).find((s) => String(s?.name || "").toLowerCase() === targetName) || null;
+        if (!cfg) {
+          sendJson(res, 404, { error: `мсп "${targetName}" не найден на устройстве` });
+          return true;
+        }
+      }
+      if (!cfg) {
+        sendJson(res, 400, { error: "укажи config или name для проверки" });
+        return true;
+      }
+      const rpc = await mcpAdmin.invoke(bridge, "test", { config: cfg }, { timeoutMs: 25_000, signal: controller.signal });
+      if (!rpc.ok) {
+        sendJson(res, 502, { error: rpc.error });
+        return true;
+      }
+      sendJson(res, 200, rpc.data || { ok: false, error: "пустой ответ проверки" });
+      return true;
+    }
   }
 
   if (req.method === "POST" && pathname.startsWith("/app/api/pc-approvals/")) {
@@ -461,10 +654,20 @@ export async function handleDeviceAndMetaRoutes({
       pilotCache.get(owner, { force }),
       resolveOwnerUsername(owner),
     ]);
-    const { folder, activeDevices, pairedDevices, devices } = buildUnifiedDevicesList(
+    const { folder, activeDevices, pairedDevices, devices: rawDevices } = buildUnifiedDevicesList(
       snap.d,
       snap.b
     );
+    const mcpAdminBridges = mcpAdmin ? mcpAdmin.listBridges(owner) : [];
+    const devices = rawDevices.map((dev) => {
+      const hasBridge = mcpAdminBridges.some(
+        (b) =>
+          (dev.bindingId && b.bindingId && b.bindingId === dev.bindingId) ||
+          (dev.deviceId && b.deviceId && b.deviceId === dev.deviceId) ||
+          (dev.label && b.deviceLabel && b.deviceLabel.toLowerCase() === dev.label.toLowerCase())
+      );
+      return hasBridge ? { ...dev, adminBridgeOnline: true } : dev;
+    });
     const limCfg = userLimits ? userLimits.getConfig(owner) : null;
     const accessible = nodes.list(owner);
     const codexEnabled = accessible.some(n => n.engines.includes("codex"));
@@ -489,6 +692,8 @@ export async function handleDeviceAndMetaRoutes({
       desktopLatestVersion: getDesktopLatestVersion(),
       helpSeenId: db.getHelpSeenId(owner),
       mcpDescriptions: db.getMcpDescriptions(owner),
+      disabledBuiltinMcps: db.getDisabledBuiltinMcps ? db.getDisabledBuiltinMcps(owner) : [],
+      mcpAdminBridges,
       folder,
       activeDevices,
       pairedDevices,

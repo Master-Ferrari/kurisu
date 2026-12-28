@@ -382,6 +382,7 @@ export function resolveExecutionWorkspace({
   bwrapBin = DEFAULT_BWRAP_BIN,
   clientMcps = null,
   sessionMcps = null,
+  disabledBuiltinMcps = null,
   numberedDevices = null,
   availableWorkspaces = null,
   clientDeviceId = "",
@@ -645,7 +646,12 @@ export function resolveExecutionWorkspace({
   }
 
   const usedNames = new Set();
-  const builtinSelected = normalizeSessionMcps(session?.mcps).filter(isBuiltinAmadeusMcp);
+  const disabledSet = Array.isArray(disabledBuiltinMcps) && disabledBuiltinMcps.length
+    ? new Set(disabledBuiltinMcps.map((n) => String(n || "").trim().toLowerCase()))
+    : null;
+  const builtinSelected = normalizeSessionMcps(session?.mcps).filter(
+    (item) => isBuiltinAmadeusMcp(item) && (!disabledSet || !disabledSet.has(item.name))
+  );
   if (builtinSelected.length > 0 && pcWorkspaceProxy && pcApiUrl) {
     const legacyUrl = pcApiUrl.replace(/\/internal\/pc-tools$/, "/internal/legacy-chat");
     const attachedBuiltins = [];

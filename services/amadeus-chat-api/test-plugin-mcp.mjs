@@ -219,19 +219,20 @@ test('install JS plugin, select MCP, call it over stdio and revoke on disable', 
   assert.equal(rt.getUnifiedList().some(row => row.id === 'notes' && row.installed), false);
 });
 
-test('MCP manager uses the frame and keeps chat and picker selections separate', async () => {
-  const session = { key: 'chat', mcps: [{ bindingId: 'plugin:notes', name: 'notebook' }] };
-  const state = { cols: 88, rows: 35, me: {}, sessions: [session] };
+test('MCP manager uses the frame, puts local MCPs first, and toggles global built-in allow/forbid policy', async () => {
+  const state = { cols: 88, rows: 35, me: { disabledBuiltinMcps: [] }, sessions: [] };
   const manager = { kind: 'mcp-manager' };
-  let writes = 0;
+  const calls = [];
   const ctx = {
-    state, draw() {}, activeSession: () => session, getNative: () => ({ listMcpServers() {} }),
+    state, draw() {}, getNative: () => ({ listMcpServers() {} }),
     api: async (path, { body }) => {
-      writes++;
-      assert.equal(path, '/app/api/sessions/mcps');
+      assert.equal(path, '/app/api/mcp-builtin-policy');
       const data = JSON.parse(body);
-      assert.equal(data.sessionKey, session.key);
-      return { mcps: data.mcps };
+      calls.push(data);
+      const next = new Set(state.me.disabledBuiltinMcps);
+      if (data.allowed) next.delete(data.name);
+      else next.add(data.name);
+      return { ok: true, disabledBuiltinMcps: [...next] };
     },
   };
   const render = () => buildMcpModal(ctx, manager, (id, w) => ({ id, type: 'button', x: Math.max(2, w - 5), y: 0, text: '[×]' }));
@@ -249,23 +250,21 @@ test('MCP manager uses the frame and keeps chat and picker selections separate',
     assert.equal(scroll.y, 1);
     assert.equal(scroll.height, height - 2);
     const headings = scroll.items.filter(i => i.id.endsWith('-heading'));
-    assert.deepEqual(headings.map(i => i.text.replace(/─/g, '')),
-      ['штатные мсп Amadeus', 'локальные мсп на этом пк', 'мсп плагинов']);
+    assert.deepEqual(headings.map(i => i.text.replace(/─/g, '').trim()),
+      ['локальные мсп на этом пк', 'штатные мсп Amadeus', 'мсп плагинов']);
     for (const heading of headings) {
-      assert.match(heading.text, /^─[^─]+─*$/);
+      assert.match(heading.text, /^─ [^─]+ ─*$/);
       assert.equal(heading.text.length, heading.width);
     }
+    const builtinLine = scroll.items.find(i => i.id === 'mcp-builtin-plugins');
+    assert.equal(builtinLine.text, '• plugins');
   }
+  assert.equal(toggle().text, '[запретить]');
   await toggle().onActivate();
-  assert.equal(toggle().text, '[выключить]');
-  assert.deepEqual(session.mcps.map(i => i.name), ['notebook', 'plugins']);
-  manager.returnToModal = { kind: 'mcp-picker', draftMcps: session.mcps, forParentModal: {} };
+  assert.equal(toggle().text, '[разрешить]');
+  assert.deepEqual(state.me.disabledBuiltinMcps, ['plugins']);
   await toggle().onActivate();
-  assert.equal(toggle().text, '[включить]');
-  assert.equal(writes, 1);
-  assert.equal(session.mcps.length, 2);
-  assert.equal(manager.returnToModal.draftMcps.length, 1);
-  delete manager.returnToModal;
-  await toggle().onActivate();
-  assert.deepEqual(session.mcps.map(i => i.name), ['notebook']);
+  assert.equal(toggle().text, '[запретить]');
+  assert.deepEqual(state.me.disabledBuiltinMcps, []);
+  assert.equal(calls.length, 2);
 });

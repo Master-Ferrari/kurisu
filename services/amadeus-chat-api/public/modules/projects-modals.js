@@ -5,7 +5,7 @@ import { formatWorkspaceBadge, sameWorkspace } from './workspace.js';
 import { PALETTE } from './constants.js';
 import { formatTokensShort } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.12';
-import { cloneMcpList, formatMcpBadge, sameMcpSelection } from './mcp-modal.js?v=3.0.2';
+import { cloneMcpList, formatMcpBadge, sameMcpSelection } from './mcp-modal.js?v=3.0.5';
 
 export const PERMISSION_MODES = [
   { id: 'readonly', label: 'только чтение', readOnly: true, autoApprove: false },
@@ -221,7 +221,7 @@ function buildDialogDefaultsSection({
   const ws = m.workspace || { mode: 'none' };
   const wsShort = fitButton(formatWorkspaceBadge(ws, state.me?.devices, fitText, 'пк', state.workspaces), leftWidth);
   const mcps = cloneMcpList(m.mcps);
-  const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText), rightWidth);
+  const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText, rightWidth), rightWidth);
 
   const curMirrorTg = m.mirrorTelegram !== undefined ? Boolean(m.mirrorTelegram) : true;
   const curPerm = permissionModeOf(m);

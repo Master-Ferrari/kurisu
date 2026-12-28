@@ -143,9 +143,13 @@ export function formatMcpSummary(list, devices = []) {
 
 export function formatMcpBadge(list, devices = [], fitTextFn = (s) => s, maxW = 24) {
   const items = cloneMcpList(list);
-  if (!items.length) return '[мсп]';
+  if (!items.length) return maxW >= 16 ? '[мсп этого чата]' : '[мсп]';
   const names = items.map((it) => it.name);
-  return `[мсп:${fitTextFn(names.join(', '), Math.max(4, maxW - 6), true)}]`;
+  const joined = names.join(', ');
+  if (maxW >= 24) {
+    return `[мсп этого чата:${fitTextFn(joined, Math.max(4, maxW - 17), true)}]`;
+  }
+  return `[мсп:${fitTextFn(joined, Math.max(4, maxW - 6), true)}]`;
 }
 
 // Splits a shell-style argument string into tokens while honoring single/double quotes and escapes.
@@ -406,6 +410,11 @@ function buildMcpPickerModal(ctx, m, modalCloseBtn) {
           ...baseDevicesList,
         ]
       : baseDevicesList;
+  const disabledBuiltins = new Set(
+    Array.isArray(state.me?.disabledBuiltinMcps)
+      ? state.me.disabledBuiltinMcps.map((n) => String(n || '').trim().toLowerCase())
+      : []
+  );
   const amadeusSource = {
     bindingId: BUILTIN_AMADEUS_BINDING_ID,
     deviceId: '',
@@ -413,7 +422,10 @@ function buildMcpPickerModal(ctx, m, modalCloseBtn) {
     online: true,
     mcpOnline: true,
     isBuiltin: true,
-    mcps: BUILTIN_AMADEUS_MCPS.map((srv) => ({ name: srv.name, transport: srv.transport })),
+    mcps: BUILTIN_AMADEUS_MCPS.filter((srv) => !disabledBuiltins.has(srv.name)).map((srv) => ({
+      name: srv.name,
+      transport: srv.transport,
+    })),
   };
   // Keep selected but offline plugin servers visible so they can be deselected.
   const pluginSources = new Map();
@@ -604,7 +616,7 @@ function buildMcpPickerModal(ctx, m, modalCloseBtn) {
       y: 0,
       width: w,
       height: h,
-      title: 'мсп',
+      title: 'мсп этого чата',
       color: borderCol,
       dividers: [footDivY],
     },
@@ -690,7 +702,8 @@ function buildMcpPickerModal(ctx, m, modalCloseBtn) {
     for (const sel of m.draftMcps || []) {
       if (!sameMcpPc(sel, activeRef, pcDevicesList)) continue;
       if (!mcpMap.has(sel.name)) {
-        mcpMap.set(sel.name, { name: sel.name, transport: '', unavailable: true });
+        const forbidden = Boolean(activeDev.isBuiltin && disabledBuiltins.has(sel.name));
+        mcpMap.set(sel.name, { name: sel.name, transport: '', unavailable: !forbidden, forbidden });
       }
     }
 
@@ -700,11 +713,13 @@ function buildMcpPickerModal(ctx, m, modalCloseBtn) {
     const rightItems = [];
 
     if (!mcpEntries.length) {
-      const emptyMsg = !online && !isThisMachine
-        ? 'пк офлайн — список мсп появится после подключения.'
-        : isThisMachine
-          ? 'на этом пк нет настроенных мсп. нажми «изменить доступные мсп» снизу.'
-          : 'на этом пк нет настроенных мсп.';
+      const emptyMsg = activeDev.isBuiltin
+        ? 'все штатные мсп запрещены в настройках.'
+        : !online && !isThisMachine
+          ? 'пк офлайн — список мсп появится после подключения.'
+          : isThisMachine
+            ? 'на этом пк нет настроенных мсп. нажми «изменить доступные мсп» снизу.'
+            : 'на этом пк нет настроенных мсп.';
       const wrapped = wrapWords(emptyMsg, Math.max(12, rightW));
       wrapped.slice(0, rightScrollH).forEach((line, li) => {
         rightItems.push({
@@ -723,6 +738,7 @@ function buildMcpPickerModal(ctx, m, modalCloseBtn) {
       mcpEntries.forEach((srv, si) => {
         const checked = hasMcpItem(m.draftMcps, activeRef, srv.name, pcDevicesList);
         const toggleThis = () => {
+          if (srv.forbidden && !checked) return;
           m.draftMcps = toggleMcpItem(
             m.draftMcps,
             { ...activeRef, name: srv.name },
@@ -731,8 +747,11 @@ function buildMcpPickerModal(ctx, m, modalCloseBtn) {
           draw();
         };
         const description = mcpDescription({ ...activeRef, ...srv }, state.me?.mcpDescriptions);
-        const suffix = srv.unavailable ? ' · недоступен' :
-          ' · ' + (description === srv.name ? srv.transport : description);
+        const suffix = srv.forbidden
+          ? ' · запрещён'
+          : srv.unavailable
+            ? ' · недоступен'
+            : ' · ' + (description === srv.name ? srv.transport : description);
         const nameMaxW = Math.max(6, rowW - 6);
         const nameTxt = fitText(srv.name, nameMaxW, true);
         const btnTxt = `[${nameTxt}]`;
@@ -855,7 +874,7 @@ function buildMcpPickerModal(ctx, m, modalCloseBtn) {
     y,
     width: w,
     height: h,
-    label: 'мсп',
+    label: 'мсп этого чата',
     onDismiss: dismiss,
     items,
   };
@@ -870,10 +889,105 @@ function resolveNumberedDevices(state) {
     : numberDevices(rawDevices, pairedDevices);
 }
 
+function listConfigurableTargets(state, native) {
+  const hasDesktopMcp = Boolean(native?.listMcpServers);
+  const numbered = resolveNumberedDevices(state);
+  const localDevLabel = String(state.pcMount?.deviceLabel || '').trim();
+  const localDevice = hasDesktopMcp
+    ? findWorkspaceDevice(
+        {
+          mode: 'pc',
+          bindingId: state.pcMount?.bindingId,
+          deviceId: state.pcMount?.deviceId,
+          deviceLabel: localDevLabel,
+        },
+        numbered
+      )
+    : null;
+
+  const targets = [];
+  const seenKeys = new Set();
+
+  if (hasDesktopMcp) {
+    const key =
+      localDevice?.bindingId ||
+      state.pcMount?.bindingId ||
+      localDevice?.deviceId ||
+      state.pcMount?.deviceId ||
+      '__local__';
+    seenKeys.add(key);
+    targets.push({
+      isLocal: true,
+      deviceKey: key,
+      tag: localDevice?.number ? `пк${localDevice.number}` : 'этот пк',
+      label: localDevLabel || localDevice?.label || 'этот пк',
+      bindingId: localDevice?.bindingId || state.pcMount?.bindingId || '',
+      deviceId: localDevice?.deviceId || state.pcMount?.deviceId || '',
+    });
+  }
+
+  for (const dev of numbered) {
+    if (localDevice && dev === localDevice) continue;
+    if (!dev.adminBridgeOnline) continue;
+    const key = dev.bindingId || dev.deviceId || dev.label;
+    if (!key || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    targets.push({
+      isLocal: false,
+      deviceKey: key,
+      tag: dev.number ? `пк${dev.number}` : (dev.label || 'пк').toLowerCase(),
+      label: dev.label || 'пк',
+      bindingId: dev.bindingId || '',
+      deviceId: dev.deviceId || '',
+    });
+  }
+
+  const bridges = Array.isArray(state.me?.mcpAdminBridges) ? state.me.mcpAdminBridges : [];
+  for (const b of bridges) {
+    if (hasDesktopMcp && b.clientId && state.clientId && b.clientId === state.clientId) continue;
+    const key = b.bindingId || b.deviceId || b.clientId;
+    if (!key || seenKeys.has(key)) continue;
+    if (
+      targets.some(
+        (t) =>
+          (b.bindingId && t.bindingId && t.bindingId === b.bindingId) ||
+          (b.deviceId && t.deviceId && t.deviceId === b.deviceId)
+      )
+    ) {
+      continue;
+    }
+    seenKeys.add(key);
+    targets.push({
+      isLocal: false,
+      deviceKey: key,
+      tag: (b.deviceLabel || 'пк').toLowerCase(),
+      label: b.deviceLabel || 'пк',
+      bindingId: b.bindingId || '',
+      deviceId: b.deviceId || '',
+      clientId: b.clientId || '',
+    });
+  }
+
+  return { targets, numbered, localDevice, localDevLabel };
+}
+
+async function callRemoteMcpManage(api, payload) {
+  if (typeof api !== 'function') {
+    throw new Error('api недоступен');
+  }
+  return api('/app/api/mcp-admin/manage', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 function buildMcpAddMenuModal(ctx, m, closeBtnFn) {
   const { state, frame, draw, showNotice, getNative, refreshLocalMcps, copyTextToClipboard } = ctx;
   const native = getNative?.();
   const hasDesktopMcp = Boolean(native?.listMcpServers);
+  const { targets } = listConfigurableTargets(state, native);
+  const canConfigure = targets.length > 0;
+  const defaultTarget = targets[0] || null;
 
   const back = () => {
     state.modal = m.returnToModal || null;
@@ -891,10 +1005,11 @@ function buildMcpAddMenuModal(ctx, m, closeBtnFn) {
   };
 
   const openFields = () => {
-    if (!hasDesktopMcp) return;
+    if (!canConfigure) return;
     state.modal = {
       kind: 'mcp-manager',
       view: 'form',
+      targetDevice: defaultTarget?.deviceKey || '',
       form: makeEmptyForm(),
       testResults: {},
       returnToModal: m.returnToModal || null,
@@ -904,10 +1019,11 @@ function buildMcpAddMenuModal(ctx, m, closeBtnFn) {
   };
 
   const openJson = () => {
-    if (!hasDesktopMcp) return;
+    if (!canConfigure) return;
     state.modal = {
       kind: 'mcp-manager',
       view: 'import',
+      targetDevice: defaultTarget?.deviceKey || '',
       jsonText: '',
       testResults: {},
       returnToModal: m.returnToModal || null,
@@ -917,24 +1033,59 @@ function buildMcpAddMenuModal(ctx, m, closeBtnFn) {
   };
 
   const openFile = async () => {
-    if (!hasDesktopMcp || !native?.openMcpConfigFile) return;
-    try {
-      await native.openMcpConfigFile();
-      showNotice?.('открыт mcp.json');
-      if (typeof refreshLocalMcps === 'function') {
-        setTimeout(() => refreshLocalMcps(), 1200);
+    if (!canConfigure) return;
+    if (hasDesktopMcp && native?.openMcpConfigFile) {
+      try {
+        await native.openMcpConfigFile();
+        showNotice?.('открыт mcp.json');
+        if (typeof refreshLocalMcps === 'function') {
+          setTimeout(() => refreshLocalMcps(), 1200);
+        }
+        back();
+      } catch (err) {
+        showNotice?.(err?.message || String(err));
+        draw?.();
       }
-      back();
+      return;
+    }
+    // Remote client (phone / web): open full mcp.json editor loaded from the online PC
+    const nextModal = {
+      kind: 'mcp-manager',
+      view: 'import',
+      targetDevice: defaultTarget?.deviceKey || '',
+      jsonText: '',
+      testResults: {},
+      busy: true,
+      returnToModal: m.returnToModal || null,
+    };
+    state.modal = nextModal;
+    draw?.();
+    try {
+      const res = await callRemoteMcpManage(ctx.api, {
+        op: 'export_json',
+        device: defaultTarget?.deviceKey || '',
+      });
+      if (state.modal === nextModal) {
+        nextModal.jsonText = typeof res?.json === 'string' ? res.json : '';
+        nextModal.error = '';
+      }
     } catch (err) {
-      showNotice?.(err?.message || String(err));
-      draw?.();
+      if (state.modal === nextModal) {
+        nextModal.error = err?.message || String(err);
+      }
+    } finally {
+      if (state.modal === nextModal) {
+        nextModal.busy = false;
+        draw?.();
+        setTimeout(() => frame?.focus?.('mcpi-ta'), 0);
+      }
     }
   };
 
   const btns = [
-    { id: 'mcp-add-fields', raw: 'раздельные поля', disabled: !hasDesktopMcp, onActivate: openFields },
-    { id: 'mcp-add-json', raw: 'вставить json', disabled: !hasDesktopMcp, onActivate: openJson },
-    { id: 'mcp-add-file', raw: 'найти полный mcp.json', disabled: !hasDesktopMcp, onActivate: openFile },
+    { id: 'mcp-add-fields', raw: 'раздельные поля', disabled: !canConfigure, onActivate: openFields },
+    { id: 'mcp-add-json', raw: 'вставить json', disabled: !canConfigure, onActivate: openJson },
+    { id: 'mcp-add-file', raw: 'найти полный mcp.json', disabled: !canConfigure, onActivate: openFile },
     { id: 'mcp-add-prompt', raw: 'скопировать промпт для агента', disabled: false, onActivate: copyPrompt },
   ];
 
@@ -1096,9 +1247,27 @@ export function buildMcpSettingsContent(ctx, { viewportW, modal, returnToModal =
     }
   };
 
+  const runRemoteTest = async (devKey, name, resultKey) => {
+    if (modal.busy) return;
+    modal.busy = true;
+    modal.error = '';
+    testResults[resultKey] = { testing: true, text: 'проверка подключения…' };
+    draw?.();
+    try {
+      const res = await callRemoteMcpManage(ctx.api, { op: 'test', device: devKey, name });
+      testResults[resultKey] = formatTestSummary(res);
+    } catch (err) {
+      testResults[resultKey] = { ok: false, text: '✗ ' + (err?.message || String(err)) };
+    } finally {
+      modal.busy = false;
+      draw?.();
+    }
+  };
+
   const section = (id, title) => {
     if (cy > 0) cy++;
-    const prefix = '─' + fitText(title, Math.max(6, innerW - 2), true);
+    const label = fitText(title, Math.max(6, innerW - 4), true);
+    const prefix = `─ ${label} `;
     items.push({
       id,
       type: 'text',
@@ -1174,58 +1343,8 @@ export function buildMcpSettingsContent(ctx, { viewportW, modal, returnToModal =
     cy++;
   }
 
-  // ==================== 1. ШТАТНЫЕ МСП AMADEUS ====================
-  section('mcp-builtin-heading', 'штатные мсп Amadeus');
-  const effectiveReturn = returnToModal || modal.returnToModal || null;
-  const picker = effectiveReturn?.kind === 'mcp-picker' ? effectiveReturn : null;
-  const session = picker ? null : ctx.activeSession?.();
-  const canToggle = Boolean(picker || (session?.key && !session.legacy && !session.key.startsWith('legacy:')));
-  const selected = picker ? picker.draftMcps : session?.mcps;
-  const scope = picker?.forParentModal ? 'для проекта' : canToggle ? 'для этого чата' : 'открой чат для выбора';
-  for (const srv of BUILTIN_AMADEUS_MCPS) {
-    const item = { name: srv.name, bindingId: BUILTIN_AMADEUS_BINDING_ID, builtin: true };
-    const enabled = hasMcpItem(selected, item, srv.name);
-    line('mcp-builtin-' + srv.name, '• ' + srv.name + ' · ' + scope, 0, PALETTE.foreground);
-    wrappedLines('mcp-builtin-desc-' + srv.name, mcpDescription(item), 2, PALETTE.muted, 2);
-    actions([
-      {
-        id: 'mcp-builtin-toggle-' + srv.name,
-        text: enabled ? '[выключить]' : '[включить]',
-        disabled: modal.busy || !canToggle,
-        onActivate: () =>
-          runAction(async () => {
-            if (!canToggle) return;
-            const mcps = toggleMcpItem(selected, item);
-            if (mcps.length > 32) throw new Error('уже выбрано 32 мсп');
-            if (picker) {
-              picker.draftMcps = mcps;
-              return;
-            }
-            const saved = await ctx.api('/app/api/sessions/mcps', {
-              method: 'POST',
-              body: JSON.stringify({ sessionKey: session.key, mcps }),
-            });
-            const current = state.sessions?.find((s) => s.key === session.key) || session;
-            current.mcps = cloneMcpList(saved.mcps);
-          }),
-      },
-    ]);
-  }
-
-  // ==================== 2. ЛОКАЛЬНЫЕ МСП (ТЕКУЩИЙ ПК + ДРУГИЕ УСТРОЙСТВА) ====================
-  const numbered = resolveNumberedDevices(state);
-  const localDevLabel = String(state.pcMount?.deviceLabel || '').trim();
-  const localDevice = hasDesktopMcp
-    ? findWorkspaceDevice(
-        {
-          mode: 'pc',
-          bindingId: state.pcMount?.bindingId,
-          deviceId: state.pcMount?.deviceId,
-          deviceLabel: localDevLabel,
-        },
-        numbered
-      )
-    : null;
+  // ==================== 1. ЛОКАЛЬНЫЕ МСП (ТЕКУЩИЙ ПК + ДРУГИЕ УСТРОЙСТВА) ====================
+  const { numbered, localDevice, localDevLabel } = listConfigurableTargets(state, native);
 
   if (hasDesktopMcp) {
     const localTag = localDevice?.number ? `пк${localDevice.number}` : 'этом пк';
@@ -1323,8 +1442,11 @@ export function buildMcpSettingsContent(ctx, { viewportW, modal, returnToModal =
           text: edtTxt,
           onActivate: () => {
             const nextForm = makeFormFromServer(srv, localDescription(state, srv.name));
+            const localKey =
+              localDevice?.bindingId || state.pcMount?.bindingId || localDevice?.deviceId || state.pcMount?.deviceId || '__local__';
             if (modal.kind === 'mcp-manager') {
               modal.view = 'form';
+              modal.targetDevice = localKey;
               modal.form = nextForm;
               modal.error = '';
               delete testResults.__form__;
@@ -1332,6 +1454,7 @@ export function buildMcpSettingsContent(ctx, { viewportW, modal, returnToModal =
               state.modal = {
                 kind: 'mcp-manager',
                 view: 'form',
+                targetDevice: localKey,
                 form: nextForm,
                 testResults: {},
                 returnToModal: modal,
@@ -1392,7 +1515,8 @@ export function buildMcpSettingsContent(ctx, { viewportW, modal, returnToModal =
     const dev = otherDevices[di];
     const devKey = dev.bindingId || dev.deviceId || `dev-${di}`;
     const devTag = dev.number ? `пк${dev.number}` : (dev.label || 'пк').toLowerCase();
-    const online = Boolean(state.clientConnected && (dev.mcpOnline || dev.online));
+    const online = Boolean(state.clientConnected && (dev.mcpOnline || dev.online || dev.adminBridgeOnline));
+    const canManageRemote = Boolean(dev.adminBridgeOnline);
     const devMcps = Array.isArray(dev.mcps) ? dev.mcps : [];
 
     section(`mcp-dev-heading-${devKey}`, `локальные мсп на ${devTag}`);
@@ -1436,6 +1560,76 @@ export function buildMcpSettingsContent(ctx, { viewportW, modal, returnToModal =
         if (desc && desc !== srv.name) {
           wrappedLines(`mcp-dev-desc-${devKey}-${srv.name}`, desc, 2, PALETTE.muted, 2);
         }
+        if (canManageRemote) {
+          const resKey = `${devKey}:${srv.name}`;
+          let bx = x0 + 2;
+          const maxRight = x0 + innerW;
+          const pushRemoteBtn = (spec) => {
+            const bw = textWidth(spec.text);
+            if (bx > x0 + 2 && bx + bw > maxRight) {
+              cy++;
+              bx = x0 + 2;
+            }
+            items.push({ type: 'button', x: bx, y: cy, disabled: Boolean(modal.busy), ...spec });
+            bx += bw + 1;
+          };
+          pushRemoteBtn({
+            id: `mcp-dev-tst-${devKey}-${srv.name}`,
+            text: '[тест]',
+            onActivate: () => runRemoteTest(devKey, srv.name, resKey),
+          });
+          pushRemoteBtn({
+            id: `mcp-dev-edt-${devKey}-${srv.name}`,
+            text: '[ред.]',
+            onActivate: () =>
+              runAction(async () => {
+                const res = await callRemoteMcpManage(ctx.api, { op: 'list', device: devKey });
+                const full = (res?.servers || []).find((s) => s?.name === srv.name) || srv;
+                const curDesc =
+                  res?.mcpDescriptions?.[`${dev.bindingId || dev.deviceId}/${srv.name}`] ||
+                  (desc !== srv.name ? desc : '');
+                state.modal = {
+                  kind: 'mcp-manager',
+                  view: 'form',
+                  targetDevice: devKey,
+                  form: makeFormFromServer(full, curDesc),
+                  testResults: {},
+                  returnToModal: modal,
+                };
+                setTimeout(() => frame?.focus?.('mcpf-name'), 0);
+              }),
+          });
+          pushRemoteBtn({
+            id: `mcp-dev-del-${devKey}-${srv.name}`,
+            text: '[удалить]',
+            intent: 'danger',
+            onActivate: () =>
+              runAction(async () => {
+                const res = await callRemoteMcpManage(ctx.api, { op: 'delete', device: devKey, name: srv.name });
+                if (res?.mcpDescriptions && state.me) state.me.mcpDescriptions = res.mcpDescriptions;
+                delete testResults[resKey];
+                refreshMe?.(true);
+                showNotice?.(`мсп "${srv.name}" удалён на ${devTag}`);
+              }),
+          });
+          cy++;
+          const tr = testResults[resKey];
+          if (tr) {
+            const lines = wrapWords(tr.text, Math.max(10, innerW - 2));
+            for (let i = 0; i < Math.min(2, lines.length); i++) {
+              items.push({
+                id: `mcp-dev-res-${devKey}-${srv.name}-${i}`,
+                type: 'text',
+                x: x0 + 2,
+                y: cy++,
+                width: innerW - 2,
+                text: lines[i],
+                color: tr.testing ? PALETTE.muted : tr.ok ? PALETTE.green : PALETTE.amber,
+              });
+            }
+          }
+          cy++;
+        }
       }
     }
   }
@@ -1443,6 +1637,44 @@ export function buildMcpSettingsContent(ctx, { viewportW, modal, returnToModal =
   if (!hasDesktopMcp && !otherDevices.length) {
     section('mcp-local-heading', 'локальные мсп');
     wrappedLines('mcp-empty', 'подключи десктоп-клиент Amadeus на пк, чтобы настраивать локальные мсп', 2, PALETTE.muted, 2);
+  }
+
+  // ==================== 2. ШТАТНЫЕ МСП AMADEUS ====================
+  section('mcp-builtin-heading', 'штатные мсп Amadeus');
+  const effectiveReturn = returnToModal || modal.returnToModal || null;
+  const disabledBuiltins = new Set(
+    Array.isArray(state.me?.disabledBuiltinMcps)
+      ? state.me.disabledBuiltinMcps.map((n) => String(n || '').trim().toLowerCase())
+      : []
+  );
+  for (const srv of BUILTIN_AMADEUS_MCPS) {
+    const item = { name: srv.name, bindingId: BUILTIN_AMADEUS_BINDING_ID, builtin: true };
+    const allowed = !disabledBuiltins.has(srv.name);
+    line(
+      'mcp-builtin-' + srv.name,
+      allowed ? '• ' + srv.name : '• ' + srv.name + ' · запрещён',
+      0,
+      allowed ? PALETTE.foreground : PALETTE.dim
+    );
+    wrappedLines('mcp-builtin-desc-' + srv.name, mcpDescription(item), 2, PALETTE.muted, 2);
+    actions([
+      {
+        id: 'mcp-builtin-toggle-' + srv.name,
+        text: allowed ? '[запретить]' : '[разрешить]',
+        label: `${allowed ? 'запретить' : 'разрешить'} ${srv.name}`,
+        disabled: Boolean(modal.busy),
+        onActivate: () =>
+          runAction(async () => {
+            const res = await ctx.api('/app/api/mcp-builtin-policy', {
+              method: 'POST',
+              body: JSON.stringify({ name: srv.name, allowed: !allowed }),
+            });
+            if (state.me && Array.isArray(res?.disabledBuiltinMcps)) {
+              state.me.disabledBuiltinMcps = res.disabledBuiltinMcps;
+            }
+          }),
+      },
+    ]);
   }
 
   // ==================== 3. МСП ПЛАГИНОВ ====================
@@ -1560,10 +1792,12 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     draw();
   };
 
-  if (!native || !native.listMcpServers) {
-    const naW = Math.max(26, Math.min(state.cols - 4, 48));
-    const naLines = wrapWords('мсп настраивается в десктоп приложении', Math.max(14, naW - 6));
-    const naH = 6 + naLines.length;
+  const { targets } = listConfigurableTargets(state, native);
+  const view = m.view || 'list';
+  if ((view === 'form' || view === 'import') && !targets.length) {
+    const naW = Math.max(26, Math.min(state.cols - 4, 52));
+    const naLines = wrapWords('открой десктоп-приложение Amadeus на нужном пк, чтобы настраивать локальные мсп', Math.max(14, naW - 6));
+    const naH = 5 + naLines.length;
     const naX = Math.floor((state.cols - naW) / 2);
     const naY = Math.max(1, Math.floor((state.rows - naH) / 2));
     return {
@@ -1573,10 +1807,10 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
       y: naY,
       width: naW,
       height: naH,
-      label: 'подключенные мсп',
+      label: 'мсп',
       onDismiss: closeModal,
       items: [
-        { id: 'mcp-box', type: 'box', x: 0, y: 0, width: naW, height: naH, title: 'подключенные мсп', color: PALETTE.muted },
+        { id: 'mcp-box', type: 'box', x: 0, y: 0, width: naW, height: naH, title: 'мсп', color: PALETTE.muted },
         closeBtnFn('mcp-close', naW, closeModal),
         ...naLines.map((line, idx) => ({
           id: `mcp-na-${idx}`,
@@ -1592,24 +1826,27 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     };
   }
 
-  const servers = Array.isArray(state.localMcps) ? state.localMcps : [];
-  const view = m.view || 'list';
+  const activeTarget = targets.find((t) => t.deviceKey === m.targetDevice) || targets[0] || null;
+  if (activeTarget && !m.targetDevice) m.targetDevice = activeTarget.deviceKey;
   const testResults = m.testResults || (m.testResults = {});
-  const devLabel = state.pcMount?.deviceLabel || 'этот пк';
 
   const applyServerList = (list) => {
-    state.localMcps = Array.isArray(list) ? list : [];
+    if (activeTarget?.isLocal) {
+      state.localMcps = Array.isArray(list) ? list : [];
+    }
     draw();
   };
 
   const runTest = async (cfg, resultKey) => {
-    if (m.busy) return;
+    if (m.busy || !activeTarget) return;
     m.busy = true;
     m.error = '';
     testResults[resultKey] = { testing: true, text: 'проверка подключения…' };
     draw();
     try {
-      const res = await native.testMcpServer(cfg);
+      const res = activeTarget.isLocal
+        ? await native.testMcpServer(cfg)
+        : await callRemoteMcpManage(ctx.api, { op: 'test', device: activeTarget.deviceKey, config: cfg });
       testResults[resultKey] = formatTestSummary(res);
     } catch (err) {
       testResults[resultKey] = { ok: false, text: '✗ ' + (err?.message || String(err)) };
@@ -1628,23 +1865,35 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
     const contentW = Math.max(20, w - 6);
 
     const submitForm = async () => {
-      if (m.busy) return;
+      if (m.busy || !activeTarget) return;
       const description = shortDescription(form.description);
       if (form.description?.trim() && !description) {
         m.error = 'до 30 слов (240 симв.) или оставь поле пустым';
         draw();
         return;
       }
-      const owner = state.me.owner;
+      const owner = state.me?.owner;
       const cfg = buildConfigFromForm(form);
       m.busy = true;
       m.error = '';
       draw();
       try {
-        const list = await native.saveMcpServer(cfg, form.previousName || '');
-        const synced = await queueDescription(state, ctx.api, owner, cfg.name, description, form.previousName);
-        applyServerList(list);
-        showNotice(synced ? `мсп "${cfg.name}" сохранён` : 'мсп сохранён · описание ждёт синхронизации');
+        if (activeTarget.isLocal) {
+          const list = await native.saveMcpServer(cfg, form.previousName || '');
+          const synced = await queueDescription(state, ctx.api, owner, cfg.name, description, form.previousName);
+          applyServerList(list);
+          showNotice?.(synced ? `мсп "${cfg.name}" сохранён` : 'мсп сохранён · описание ждёт синхронизации');
+        } else {
+          const res = await callRemoteMcpManage(ctx.api, {
+            op: 'save',
+            device: activeTarget.deviceKey,
+            config: cfg,
+            previousName: form.previousName || '',
+            description: description || '',
+          });
+          if (res?.mcpDescriptions && state.me) state.me.mcpDescriptions = res.mcpDescriptions;
+          showNotice?.(`мсп "${cfg.name}" сохранён на ${activeTarget.tag}`);
+        }
         if (m.returnToModal) {
           state.modal = m.returnToModal;
           refreshMe?.(true);
@@ -1664,6 +1913,45 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
 
     const formItems = [];
     let cy = 0;
+
+    if (activeTarget && (targets.length > 1 || !activeTarget.isLocal)) {
+      const targetText = `${activeTarget.tag} · ${activeTarget.label}`;
+      if (!isEdit && targets.length > 1) {
+        const btnTxt = `[${fitText(targetText, Math.max(8, contentW - 8), true)}]`;
+        formItems.push(
+          { id: 'mcpf-pc-lbl', type: 'text', x: 1, y: cy, width: 4, text: 'пк:', color: PALETTE.dim },
+          {
+            id: 'mcpf-pc-menu',
+            type: 'menu',
+            compact: true,
+            x: 5,
+            y: cy,
+            width: textWidth(btnTxt),
+            text: btnTxt,
+            label: 'выбор пк для мсп',
+            options: targets.map((t) => ({
+              text: (t.deviceKey === activeTarget.deviceKey ? '● ' : '  ') + `${t.tag} · ${t.label}`,
+              selected: t.deviceKey === activeTarget.deviceKey,
+              onActivate: () => {
+                m.targetDevice = t.deviceKey;
+                draw();
+              },
+            })),
+          }
+        );
+      } else {
+        formItems.push({
+          id: 'mcpf-pc-lbl',
+          type: 'text',
+          x: 1,
+          y: cy,
+          width: contentW,
+          text: fitText(`пк: ${targetText}`, contentW, true),
+          color: PALETTE.muted,
+        });
+      }
+      cy += 2;
+    }
 
     formItems.push(
       { id: 'mcpf-name-lbl', type: 'text', x: 1, y: cy, width: contentW, text: 'имя (латиница, цифры, - и _):', color: PALETTE.dim },
@@ -1934,16 +2222,27 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
 
   // ==================== VIEW 3: JSON IMPORT ====================
   if (view === 'import') {
-    const taH = Math.max(6, h - 6 - (m.error ? 1 : 0));
+    const showTargetRow = Boolean(activeTarget && (targets.length > 1 || !activeTarget.isLocal));
+    const taY = showTargetRow ? 5 : 4;
+    const taH = Math.max(5, h - (taY + 2) - (m.error ? 1 : 0));
     const submitImport = async () => {
-      if (m.busy) return;
+      if (m.busy || !activeTarget) return;
       m.busy = true;
       m.error = '';
       draw();
       try {
-        const list = await native.importMcpJson(m.jsonText || '');
-        applyServerList(list);
-        showNotice('мсп из json импортированы');
+        if (activeTarget.isLocal) {
+          const list = await native.importMcpJson(m.jsonText || '');
+          applyServerList(list);
+          showNotice?.('мсп из json импортированы');
+        } else {
+          await callRemoteMcpManage(ctx.api, {
+            op: 'import_json',
+            device: activeTarget.deviceKey,
+            json: m.jsonText || '',
+          });
+          showNotice?.(`мсп из json импортированы на ${activeTarget.tag}`);
+        }
         if (m.returnToModal) {
           state.modal = m.returnToModal;
           refreshMe?.(true);
@@ -2003,11 +2302,52 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         color: PALETTE.muted,
       },
       closeBtnFn('mcpi-close', w, closeModal),
+    ];
+
+    if (showTargetRow) {
+      const targetText = `${activeTarget.tag} · ${activeTarget.label}`;
+      if (targets.length > 1) {
+        const btnTxt = `[${fitText(targetText, Math.max(8, innerW - 6), true)}]`;
+        items.push(
+          { id: 'mcpi-pc-lbl', type: 'text', x: 3, y: 2, width: 4, text: 'пк:', color: PALETTE.dim },
+          {
+            id: 'mcpi-pc-menu',
+            type: 'menu',
+            compact: true,
+            x: 7,
+            y: 2,
+            width: textWidth(btnTxt),
+            text: btnTxt,
+            label: 'выбор пк для импорта мсп',
+            options: targets.map((t) => ({
+              text: (t.deviceKey === activeTarget.deviceKey ? '● ' : '  ') + `${t.tag} · ${t.label}`,
+              selected: t.deviceKey === activeTarget.deviceKey,
+              onActivate: () => {
+                m.targetDevice = t.deviceKey;
+                draw();
+              },
+            })),
+          }
+        );
+      } else {
+        items.push({
+          id: 'mcpi-pc-lbl',
+          type: 'text',
+          x: 3,
+          y: 2,
+          width: innerW,
+          text: fitText(`пк: ${targetText}`, innerW, true),
+          color: PALETTE.muted,
+        });
+      }
+    }
+
+    items.push(
       {
         id: 'mcpi-hint',
         type: 'text',
         x: 3,
-        y: 2,
+        y: showTargetRow ? 3 : 2,
         width: innerW,
         text: fitText('формат claude/cursor: {"mcpServers": {"name": {"command": "...", "args": [...]}}}', innerW, true),
         color: PALETTE.muted,
@@ -2016,7 +2356,7 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         id: 'mcpi-ta',
         type: 'textarea',
         x: 3,
-        y: 4,
+        y: taY,
         width: innerW,
         height: taH,
         noUnderline: true,
@@ -2024,8 +2364,8 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         placeholder: '{\n  "mcpServers": {\n    "blender": { "command": "uvx", "args": ["blender-mcp"] }\n  }\n}',
         label: 'json конфиг мсп',
         onInput: (v) => { m.jsonText = v; if (m.error) { m.error = ''; draw(); } },
-      },
-    ];
+      }
+    );
     if (m.error) {
       items.push({
         id: 'mcpi-err',
@@ -2048,10 +2388,15 @@ export function buildMcpModal(ctx, m, modalCloseBtn) {
         disabled: Boolean(m.busy),
         onActivate: async () => {
           try {
-            m.jsonText = await native.exportMcpJson();
+            if (activeTarget?.isLocal) {
+              m.jsonText = await native.exportMcpJson();
+            } else if (activeTarget) {
+              const res = await callRemoteMcpManage(ctx.api, { op: 'export_json', device: activeTarget.deviceKey });
+              m.jsonText = typeof res?.json === 'string' ? res.json : '';
+            }
             m.error = '';
             draw();
-            setTimeout(() => frame.focus('mcpi-ta'), 0);
+            setTimeout(() => frame?.focus?.('mcpi-ta'), 0);
           } catch (err) {
             m.error = err?.message || String(err);
             draw();

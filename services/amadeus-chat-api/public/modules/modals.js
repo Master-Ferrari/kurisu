@@ -48,12 +48,12 @@ import {
   permissionModeOf,
 } from './projects-modals.js?v=3.0.23';
 export { getUnreadProjectSessions };
-import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.4';
+import { buildMcpModal, formatMcpBadge } from './mcp-modal.js?v=3.0.5';
 import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.10';
 import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 import { buildClientsModal } from './clients-modal.js?v=1.0.9';
-import { buildSettingsModal } from './settings-modal.js?v=1.0.5';
+import { buildSettingsModal } from './settings-modal.js?v=1.0.6';
 import { buildViewerModalOverlay, createViewerZoomState } from './media-viewer.js';
 
 /**
@@ -1914,7 +1914,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const ws = m.workspace || { mode: 'none' };
     const wsShort = fitButton(formatWorkspaceBadge(ws, state.me?.devices, fitText, 'пк', state.workspaces), leftWidth);
     const mcps = Array.isArray(m.mcps) ? m.mcps : [];
-    const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText), rightWidth);
+    const mcpShort = fitButton(formatMcpBadge(mcps, state.me?.devices, fitText, rightWidth), rightWidth);
 
     const autoThinkLevels = ['', 'low', 'medium', 'high', 'xhigh'];
     const pickedModel = isAutoEngine

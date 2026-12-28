@@ -1116,6 +1116,7 @@ export function createChatOrchestrator(opts) {
         workspaceEnv = resolveExecutionWorkspace({
           session, userBase, pcWorkspaceProxy, pcApiUrl: opts.pcApiUrl,
           sessionMcps, numberedDevices,
+          disabledBuiltinMcps: db.getDisabledBuiltinMcps?.(ownerStr) || null,
           availableWorkspaces: opts.workspaces?.list?.(ownerStr) || null,
           clientDeviceId,
           tokenLease: { leaseId: currentLeaseId, requireActiveTurn: true },

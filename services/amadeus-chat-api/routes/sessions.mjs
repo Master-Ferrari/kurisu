@@ -1042,7 +1042,10 @@ export async function handleSessionRoutes({
       return true;
     }
 
-    const mcps = normalizeSessionMcps(body.mcps);
+    const disabledBuiltins = new Set(db.getDisabledBuiltinMcps?.(owner) || []);
+    const mcps = normalizeSessionMcps(body.mcps).filter(
+      (m) => !(m.builtin || m.bindingId === "amadeus") || !disabledBuiltins.has(m.name)
+    );
     const updated = db.patchSession(key, owner, {
       mcps,
       touchUpdatedAt: false,

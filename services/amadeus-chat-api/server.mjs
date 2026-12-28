@@ -815,6 +815,7 @@ export function createChatApiServer({
           pilotCache,
           pcApprovals,
           mcpAdmin,
+          eventBus,
           chatOrchestrator,
           nodeLimitHistory,
           resolveOwnerUsername,

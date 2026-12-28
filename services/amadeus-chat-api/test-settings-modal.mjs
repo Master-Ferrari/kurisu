@@ -749,13 +749,20 @@ test('settings modal includes dedicated mcp tab with built-in/local/other-pc sec
   const mcpScroll = mcpOv.items.find((i) => i.id === 'fm-scroll');
   const headings = mcpScroll.items.filter((i) => i.id.endsWith('-heading') || i.id.startsWith('mcp-dev-heading-'));
   assert.deepEqual(
-    headings.map((h) => h.text.replace(/─/g, '')),
-    ['штатные мсп Amadeus', 'локальные мсп на пк1', 'локальные мсп на пк2', 'мсп плагинов']
+    headings.map((h) => h.text.replace(/─/g, '').trim()),
+    ['локальные мсп на пк1', 'локальные мсп на пк2', 'штатные мсп Amadeus', 'мсп плагинов']
   );
+  for (const h of headings) {
+    assert.match(h.text, /^─ [^─]+ ─*$/, `heading must have spaces around title: ${h.text}`);
+  }
 
-  // All 4 штатные MCPs (plugins, clients, pages, mcp) are rendered
+  // All 4 штатные MCPs (plugins, clients, pages, mcp) are rendered with (запретить) and without "для этого чата"
   for (const name of ['plugins', 'clients', 'pages', 'mcp']) {
-    assert.ok(mcpScroll.items.some((i) => i.id === `mcp-builtin-${name}`), `missing builtin ${name}`);
+    const line = mcpScroll.items.find((i) => i.id === `mcp-builtin-${name}`);
+    assert.ok(line, `missing builtin ${name}`);
+    assert.equal(line.text, `• ${name}`);
+    const btn = mcpScroll.items.find((i) => i.id === `mcp-builtin-toggle-${name}`);
+    assert.equal(btn?.text, '[запретить]');
   }
   // Other user device's MCP is shown too
   assert.ok(mcpScroll.items.some((i) => i.id === 'mcp-dev-name-22222222-2222-2222-2222-222222222222-cinema4d'));
@@ -797,4 +804,62 @@ test('settings modal includes dedicated mcp tab with built-in/local/other-pc sec
   const addOv2 = buildMcpModal(ctx, ctx.state.modal);
   await addOv2.items.find((i) => i.id === 'mcp-add-file').onActivate();
   assert.equal(openedFile, 1);
+
+  // 4. Phone / web client (no native API) can still configure remote online PC via admin bridge
+  const remoteApiCalls = [];
+  const phoneCtx = makeCtx({
+    native: null,
+    showNotice() {},
+    api: async (url, init) => {
+      const body = JSON.parse(init.body);
+      remoteApiCalls.push({ url, body });
+      if (body.op === 'save') return { ok: true, servers: [body.config], mcpDescriptions: {} };
+      if (body.op === 'export_json') return { ok: true, json: '{"mcpServers":{}}' };
+      return { ok: true };
+    },
+    state: {
+      cols: 60,
+      rows: 26,
+      clientConnected: true,
+      me: {
+        owner: '1',
+        username: 'kurisu',
+        devices: [
+          {
+            bindingId: '11111111-1111-1111-1111-111111111111',
+            deviceId: 'dev-1',
+            number: 1,
+            label: 'DESKTOP-MAIN',
+            online: true,
+            mcpOnline: true,
+            adminBridgeOnline: true,
+            mcps: [{ name: 'blender', transport: 'stdio' }],
+          },
+        ],
+        pairedDevices: [{ id: '11111111-1111-1111-1111-111111111111', label: 'DESKTOP-MAIN' }],
+        mcpDescriptions: {},
+        disabledBuiltinMcps: [],
+      },
+      modal: { kind: 'footer-settings', tab: 'mcp' },
+    },
+  });
+  const phoneOv = buildSettingsModal(phoneCtx, phoneCtx.state.modal);
+  const phoneScroll = phoneOv.items.find((i) => i.id === 'fm-scroll');
+  assert.ok(phoneScroll.items.some((i) => i.id === 'mcp-dev-tst-11111111-1111-1111-1111-111111111111-blender'));
+  assert.ok(phoneScroll.items.some((i) => i.id === 'mcp-dev-edt-11111111-1111-1111-1111-111111111111-blender'));
+  assert.ok(phoneScroll.items.some((i) => i.id === 'mcp-dev-del-11111111-1111-1111-1111-111111111111-blender'));
+  phoneOv.items.find((i) => i.id === 'fm-foot-mcp-manual-add').onActivate();
+  const phoneAdd = buildMcpModal(phoneCtx, phoneCtx.state.modal);
+  assert.equal(phoneAdd.items.find((i) => i.id === 'mcp-add-fields').disabled, false);
+  assert.equal(phoneAdd.items.find((i) => i.id === 'mcp-add-json').disabled, false);
+  assert.equal(phoneAdd.items.find((i) => i.id === 'mcp-add-file').disabled, false);
+  phoneAdd.items.find((i) => i.id === 'mcp-add-fields').onActivate();
+  const formOv = buildMcpModal(phoneCtx, phoneCtx.state.modal);
+  const formItems = formOv.items.flatMap((i) => i.items || [i]);
+  formItems.find((i) => i.id === 'mcpf-name').onInput('github');
+  formItems.find((i) => i.id === 'mcpf-cmd').onInput('npx');
+  await formItems.find((i) => i.id === 'mcpf-save').onActivate();
+  assert.equal(remoteApiCalls[0].url, '/app/api/mcp-admin/manage');
+  assert.equal(remoteApiCalls[0].body.op, 'save');
+  assert.equal(remoteApiCalls[0].body.config.name, 'github');
 });

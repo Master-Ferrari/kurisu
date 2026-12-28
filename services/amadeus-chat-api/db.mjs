@@ -256,6 +256,13 @@ export function createAmadeusDb({ dbPath }) {
       updated_at INTEGER NOT NULL
     ) STRICT;
 
+    CREATE TABLE IF NOT EXISTS mcp_builtin_policy (
+      owner TEXT NOT NULL,
+      name TEXT NOT NULL,
+      disabled INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY(owner, name)
+    );
+
     CREATE TABLE IF NOT EXISTS mcp_descriptions (
       owner TEXT NOT NULL,
       source TEXT NOT NULL,
@@ -478,6 +485,28 @@ export function createAmadeusDb({ dbPath }) {
   function beginProjectVisit(sessionKey, projectId) {
     return db.prepare("INSERT OR IGNORE INTO session_project_visits (session_key, project_id) VALUES (?, ?)")
       .run(sessionKey, projectId).changes > 0;
+  }
+
+  function getDisabledBuiltinMcps(owner) {
+    const ownerStr = String(owner || "");
+    if (!ownerStr) return [];
+    return db
+      .prepare("SELECT name FROM mcp_builtin_policy WHERE owner = ? AND disabled = 1 ORDER BY name ASC")
+      .all(ownerStr)
+      .map((r) => String(r.name || "").trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  function setBuiltinMcpAllowed(owner, name, allowed) {
+    const ownerStr = String(owner || "");
+    const clean = String(name || "").trim().toLowerCase();
+    if (!ownerStr || !clean) return getDisabledBuiltinMcps(ownerStr);
+    if (allowed) {
+      db.prepare("DELETE FROM mcp_builtin_policy WHERE owner = ? AND name = ?").run(ownerStr, clean);
+    } else {
+      db.prepare("INSERT OR REPLACE INTO mcp_builtin_policy (owner, name, disabled) VALUES (?, ?, 1)").run(ownerStr, clean);
+    }
+    return getDisabledBuiltinMcps(ownerStr);
   }
 
   function getMcpDescriptions(owner) {
@@ -2856,6 +2885,8 @@ export function createAmadeusDb({ dbPath }) {
   return {
     rawDb: db,
     beginProjectVisit,
+    getDisabledBuiltinMcps,
+    setBuiltinMcpAllowed,
     getMcpDescriptions,
     saveMcpDescription,
     getHelpSeenId,

@@ -139,7 +139,7 @@ import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';
 import { syncDescriptions } from './modules/mcp-description-sync.js';
 import { createMcpAdminBridge } from './modules/mcp-admin-bridge.js?v=1.0.0';
-import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.4';
+import { cloneMcpList, formatMcpSummary } from './modules/mcp-modal.js?v=3.0.5';
 import {
   findWorkspaceDevice,
   formatWorkspaceSummary,
@@ -149,7 +149,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.108';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.109';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -11771,6 +11771,7 @@ async function handleStreamEvent(eventName, rawData) {
       return;
     }
     if (eventName === 'sessions') {
+      if (p.action === 'mcp_policy' && Array.isArray(p.disabledBuiltinMcps)) { if (state.me) state.me.disabledBuiltinMcps = p.disabledBuiltinMcps; draw(); return; }
       if (p.action === 'nodes_changed') {
         await refreshNodes({ reloadModels: false }).catch(() => {});
         scheduleSessionsSync();

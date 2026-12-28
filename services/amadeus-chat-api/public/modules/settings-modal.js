@@ -8,7 +8,7 @@ import {
   THEMES,
 } from './constants.js';
 import { isDesktopOutdated } from './formatters.js?v=3.0.3';
-import { buildMcpSettingsContent } from './mcp-modal.js?v=3.0.4';
+import { buildMcpSettingsContent } from './mcp-modal.js?v=3.0.5';
 
 export { SETTINGS_BODY_BOUNDS, SETTINGS_WIDE_MIN_COLS };
 

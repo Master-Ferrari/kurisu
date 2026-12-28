@@ -30,9 +30,12 @@ export function createMcpAccess({
 }) {
   async function catalog(owner, clientId, forceRefresh = true) {
     const devices = await pcWorkspaceProxy.listAvailableMcps(owner, { forceRefresh });
+    const disabledBuiltins = new Set(db.getDisabledBuiltinMcps?.(owner) || []);
     // The 32-server limit applies to the selection, not the whole catalog.
     const all = [
-      ...Array.from(BUILTIN_AMADEUS_MCPS, name => ({ name, builtin: true })),
+      ...Array.from(BUILTIN_AMADEUS_MCPS)
+        .filter(name => !disabledBuiltins.has(name))
+        .map(name => ({ name, builtin: true })),
       ...pluginMcps.list(owner, clientId).map(item => ({ ...item, deviceLabel: item.bindingId.slice(7) })),
       ...devices,
     ];
