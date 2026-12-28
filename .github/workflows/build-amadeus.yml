@@ -151,7 +151,7 @@ jobs:
         run: |
           go mod tidy
           go test -v ./...
-          go test -v -tags desktop,production -run TestDarwinWailsContextMediaPermissionInstalled .
+          CGO_LDFLAGS="-framework UniformTypeIdentifiers" go test -v -tags desktop,production -run TestDarwinWailsContextMediaPermissionInstalled .
 
       - name: Build macOS DMG (${{ matrix.goarch }})
         run: |
