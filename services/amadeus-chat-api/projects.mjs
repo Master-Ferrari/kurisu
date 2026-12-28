@@ -85,6 +85,8 @@ export function createProjectsStore({ filePath = null } = {}) {
   const ungroupedDefaults = new Map();
   /** @type {Map<string, string[]>} owner -> ordered group ids (project ids and "__ungrouped__") */
   const projectOrders = new Map();
+  /** @type {Map<string, string[]>} owner -> collapsed group ids (project ids and "__ungrouped__") */
+  const collapsedProjects = new Map();
 
   function normalizeOrder(rawOrder, owner) {
     if (!Array.isArray(rawOrder)) return [];
@@ -97,6 +99,26 @@ export function createProjectsStore({ filePath = null } = {}) {
     const seen = new Set();
     const out = [];
     for (const item of rawOrder) {
+      const id = typeof item === "string" ? item.trim() : "";
+      if (!id || seen.has(id)) continue;
+      if (id !== "__ungrouped__" && !validProjectIds.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
+
+  function normalizeCollapsed(rawList, owner) {
+    if (!Array.isArray(rawList)) return [];
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) return [];
+    const validProjectIds = new Set();
+    for (const p of projects.values()) {
+      if (p.owner === ownerStr) validProjectIds.add(p.id);
+    }
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
       const id = typeof item === "string" ? item.trim() : "";
       if (!id || seen.has(id)) continue;
       if (id !== "__ungrouped__" && !validProjectIds.has(id)) continue;
@@ -140,6 +162,18 @@ export function createProjectsStore({ filePath = null } = {}) {
           if (normalized.length) projectOrders.set(ownerStr, normalized);
         }
       }
+      if (
+        parsed &&
+        parsed.collapsedProjects &&
+        typeof parsed.collapsedProjects === "object" &&
+        !Array.isArray(parsed.collapsedProjects)
+      ) {
+        for (const [ow, rawCollapsed] of Object.entries(parsed.collapsedProjects)) {
+          const ownerStr = String(ow);
+          if (!isValidOwner(ownerStr) || !Array.isArray(rawCollapsed)) continue;
+          collapsedProjects.set(ownerStr, normalizeCollapsed(rawCollapsed, ownerStr));
+        }
+      }
     } catch {}
   }
 
@@ -152,6 +186,7 @@ export function createProjectsStore({ filePath = null } = {}) {
         projects: [...projects.values()],
         ungroupedDefaults: Object.fromEntries(ungroupedDefaults.entries()),
         projectOrders: Object.fromEntries(projectOrders.entries()),
+        collapsedProjects: Object.fromEntries(collapsedProjects.entries()),
       };
       fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", { mode: 0o600 });
       fs.renameSync(tmp, filePath);
@@ -171,6 +206,22 @@ export function createProjectsStore({ filePath = null } = {}) {
     const normalized = normalizeOrder(order, ownerStr);
     if (normalized.length) projectOrders.set(ownerStr, normalized);
     else projectOrders.delete(ownerStr);
+    persist();
+    return [...normalized];
+  }
+
+  function getCollapsedProjects(owner) {
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr) || !collapsedProjects.has(ownerStr)) return null;
+    return normalizeCollapsed(collapsedProjects.get(ownerStr), ownerStr);
+  }
+
+  function setCollapsedProjects(owner, collapsed = []) {
+    const ownerStr = String(owner || "");
+    if (!isValidOwner(ownerStr)) throw Object.assign(new Error("Invalid owner"), { status: 400 });
+    if (!Array.isArray(collapsed)) throw Object.assign(new Error("Invalid collapsed"), { status: 400 });
+    const normalized = normalizeCollapsed(collapsed, ownerStr);
+    collapsedProjects.set(ownerStr, normalized);
     persist();
     return [...normalized];
   }
@@ -325,6 +376,13 @@ export function createProjectsStore({ filePath = null } = {}) {
       if (filtered.length) projectOrders.set(rec.owner, filtered);
       else projectOrders.delete(rec.owner);
     }
+    if (collapsedProjects.has(rec.owner)) {
+      const existingCollapsed = collapsedProjects.get(rec.owner) || [];
+      collapsedProjects.set(
+        rec.owner,
+        existingCollapsed.filter((item) => item !== rec.id)
+      );
+    }
     persist();
     return format(rec);
   }
@@ -340,5 +398,7 @@ export function createProjectsStore({ filePath = null } = {}) {
     setUngroupedDefaults,
     getProjectOrder,
     setProjectOrder,
+    getCollapsedProjects,
+    setCollapsedProjects,
   };
 }

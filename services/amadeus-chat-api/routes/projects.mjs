@@ -47,6 +47,7 @@ export async function handleProjectRoutes({
       projects: projectsStore.listForOwner(owner).map(sanitizeProject),
       ungroupedDefaults: sanitizeDefaults(projectsStore.getUngroupedDefaults(owner)),
       projectOrder: projectsStore.getProjectOrder(owner),
+      collapsedProjects: projectsStore.getCollapsedProjects(owner),
     });
     return true;
   }
@@ -70,6 +71,29 @@ export async function handleProjectRoutes({
       clientId: String(body.clientId || ""),
     });
     sendJson(res, 200, { ok: true, projectOrder });
+    return true;
+  }
+
+  // POST /app/api/projects/collapsed
+  if (req.method === "POST" && pathname === "/app/api/projects/collapsed") {
+    const body = await readJsonBody(req);
+    const rawCollapsed =
+      body && Array.isArray(body.collapsed)
+        ? body.collapsed
+        : body && Array.isArray(body.collapsedProjects)
+          ? body.collapsedProjects
+          : null;
+    if (!rawCollapsed) {
+      sendJson(res, 400, { error: "collapsed must be an array" });
+      return true;
+    }
+    const collapsedProjects = projectsStore.setCollapsedProjects(owner, rawCollapsed);
+    eventBus.broadcast(owner, "sessions", {
+      action: "project_collapsed_changed",
+      collapsedProjects,
+      clientId: String(body?.clientId || ""),
+    });
+    sendJson(res, 200, { ok: true, collapsedProjects });
     return true;
   }
 
@@ -172,6 +196,7 @@ export async function handleProjectRoutes({
       deletedSessionsCount,
       projects: projectsStore.listForOwner(owner).map(sanitizeProject),
       projectOrder: projectsStore.getProjectOrder(owner),
+      collapsedProjects: projectsStore.getCollapsedProjects(owner),
     });
     return true;
   }

@@ -321,6 +321,7 @@ export async function handleSessionRoutes({
       projects: projectsStore.listForOwner(owner).map(sanitizeProject),
       ungroupedDefaults: sanitizeDefaults(projectsStore.getUngroupedDefaults(owner)),
       projectOrder: projectsStore.getProjectOrder(owner),
+      collapsedProjects: projectsStore.getCollapsedProjects(owner),
       seq: eventBus.currentSeq(owner),
     });
     return true;

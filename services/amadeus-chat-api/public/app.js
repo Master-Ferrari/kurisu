@@ -36,6 +36,21 @@ import { deliverPcApproval } from './modules/pc-approval.js';
 import { buildPaneSheet } from './modules/pane-sheet.js';
 import { PaneHistory } from './modules/pane-history.js';
 import {
+  captureChatScrollAnchor,
+  createChatScrollStore,
+  createResizeAnchorTracker,
+  resolveChatScrollAnchor,
+} from './modules/chat-scroll.js';
+import {
+  LEGACY_COLLAPSED_PROJECTS_KEY,
+  collapsedMapToIds,
+  collapsedProjectsPrefKey,
+  loadCollapsedProjectsFromStorage,
+  normalizeCollapsedMap,
+  reconcileServerCollapsedProjects,
+  saveCollapsedProjectsToStorage,
+} from './modules/collapsed-projects.js';
+import {
   formatBranchFooterRow,
   getBranchLimit,
   groupBranches,
@@ -307,14 +322,7 @@ const sharedState = {
   subagentsBySession: {},
   restoredAttachments: {},
   globalSearch: { open: false, query: '', loading: false, timer: null, reqId: 0, titleMatches: [], contentMatches: [] },
-  collapsedProjects: (() => {
-    try {
-      const parsed = JSON.parse(loadPref('amadeus.collapsedProjects', '{}'));
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-      return {};
-    }
-  })(),
+  collapsedProjects: loadCollapsedProjectsFromStorage(''),
   branchLimits: (() => {
     try {
       const parsed = JSON.parse(loadPref('amadeus.branchLimits', '{}'));
@@ -532,6 +540,142 @@ function createPane(id) {
   panes.set(id, pane);
   return pane;
 }
+
+const chatScrollStore = createChatScrollStore({ persistDelayMs: 180 });
+const resizeAnchorTracker = createResizeAnchorTracker();
+const pendingPreMetricsChatGeometry = new Map();
+
+function readPaneChatScrollInfo(pane) {
+  if (!pane || pane.screen !== 'main' || pane.rightView !== 'chat' || !pane.activeKey || pane.loadingHistory) {
+    return null;
+  }
+  const view = paneView(pane);
+  const node = view?.getNode('scroll-messages');
+  const metrics = view?.getScrollMetrics('scroll-messages');
+  if (!view || !node || !metrics) return null;
+  return {
+    view,
+    node,
+    metrics,
+    width: Number(node.item?.width) || 0,
+    height: Number(node.item?.height) || 0,
+    contentRows: Number(node.item?.contentRows) || 0,
+    cellHeight: Number(view.cellHeight || metrics.cellHeight) || 0,
+  };
+}
+
+function rememberPaneChatScroll(pane, { persist = true, metrics = null } = {}) {
+  if (!pane || pane.rightView !== 'chat' || !pane.activeKey || pane.loadingHistory) return false;
+  if (!Array.isArray(pane.messageRowMap) || (!pane.messageRowMap.length && !pane.messages.length && !pane.streamingRunId)) {
+    return false;
+  }
+  const view = paneView(pane);
+  const node = view?.getNode('scroll-messages');
+  const curMetrics = metrics || view?.getScrollMetrics('scroll-messages');
+  if (!curMetrics) return false;
+  const anchor = captureChatScrollAnchor(curMetrics, pane.messageRowMap, {
+    width: Number(node?.item?.width) || 0,
+    height: Number(node?.item?.height) || 0,
+    cellHeight: Number(view?.cellHeight || curMetrics.cellHeight) || 0,
+  });
+  if (!anchor) return false;
+  return chatScrollStore.remember(pane.paneId, pane.activeKey, anchor, { persist });
+}
+
+function rememberBeforeLeavingChat(pane = state) {
+  if (!pane) return;
+  if (pane.rightView === 'chat' && pane.activeKey && !pane.loadingHistory) {
+    rememberPaneChatScroll(pane, { persist: true });
+  }
+  resizeAnchorTracker.clear(pane.paneId);
+}
+
+function rememberAllVisibleChatScrolls() {
+  for (const pane of panes.values()) {
+    if (pane.screen === 'main' && pane.rightView === 'chat' && pane.activeKey && !pane.loadingHistory) {
+      rememberPaneChatScroll(pane, { persist: false });
+    }
+  }
+}
+
+function captureAllChatResizeAnchorsForMetricsChange() {
+  pendingPreMetricsChatGeometry.clear();
+  for (const pane of panes.values()) {
+    if (!Array.isArray(pane.messageRowMap) || !pane.messageRowMap.length) continue;
+    const info = readPaneChatScrollInfo(pane);
+    if (!info) continue;
+    const captured = resizeAnchorTracker.captureForDraw(pane.paneId, {
+      sessionKey: pane.activeKey,
+      metrics: info.metrics,
+      rowMap: pane.messageRowMap,
+      width: info.width,
+      height: info.height,
+      cellHeight: info.cellHeight,
+      contentRows: info.contentRows,
+    });
+    if (captured) {
+      pendingPreMetricsChatGeometry.set(pane.paneId, {
+        sessionKey: pane.activeKey,
+        prevGeometry: {
+          width: info.width,
+          height: info.height,
+          cellHeight: info.cellHeight,
+          contentRows: info.contentRows,
+        },
+      });
+    }
+  }
+}
+
+function applyResolvedChatScroll(pane, view, resolved) {
+  if (!pane || !view || !resolved) return;
+  const prevSuppress = Boolean(pane._suppressScrollRemember);
+  pane._suppressScrollRemember = true;
+  try {
+    if (resolved.mode === 'bottom') {
+      view.scrollToBottom('scroll-messages');
+    } else {
+      view.scrollTo('scroll-messages', resolved.row);
+    }
+  } finally {
+    pane._suppressScrollRemember = prevSuppress;
+  }
+}
+
+function restorePaneChatScroll(pane, { fallbackToBottom = true } = {}) {
+  if (!pane || pane.screen !== 'main' || pane.rightView !== 'chat' || !pane.activeKey || pane.loadingHistory) {
+    return false;
+  }
+  const view = paneView(pane);
+  const node = view?.getNode('scroll-messages');
+  const metrics = view?.getScrollMetrics('scroll-messages');
+  if (!view || !node || !metrics) return false;
+  resizeAnchorTracker.clear(pane.paneId);
+  const saved = chatScrollStore.get(pane.paneId, pane.activeKey);
+  if (!saved) {
+    if (fallbackToBottom) applyResolvedChatScroll(pane, view, { mode: 'bottom', row: metrics.maxRow });
+    return false;
+  }
+  const resolved = resolveChatScrollAnchor(saved, pane.messageRowMap, metrics, {
+    width: Number(node.item?.width) || 0,
+  });
+  applyResolvedChatScroll(pane, view, resolved);
+  return true;
+}
+
+function handlePaneChatScroll(pane, metrics) {
+  pane.scrollJump?.onScroll(metrics);
+  if (!pane || pane._suppressScrollRemember || pane.loadingHistory || pane.screen !== 'main' || pane.rightView !== 'chat' || !pane.activeKey) {
+    return;
+  }
+  rememberPaneChatScroll(pane, { persist: true, metrics });
+}
+
+function handlePaneChatUserScrollInput(pane) {
+  pane?.scrollJump?.onUserInput();
+  if (pane) resizeAnchorTracker.markUserScrolled(pane.paneId);
+}
+
 let state = createPane(layout.active);
 
 function getNative() {
@@ -941,6 +1085,7 @@ function commitFontSize(prev, clamped) {
     if (state.narrowSidebarOpen && !isMobileClient() && !isNarrowWindow()) {
       state.narrowSidebarOpen = false;
     }
+    captureAllChatResizeAnchorsForMetricsChange();
     frame.setMetricsAndGrid(metrics, state.cols, state.rows);
     draw();
   };
@@ -3598,7 +3743,11 @@ function applyMe(me) {
     Boolean(me.limitsRestricted) !== Boolean(state.me?.limitsRestricted) ||
     Boolean(me.allowExpensiveModels) !== Boolean(state.me?.allowExpensiveModels);
   if (ownerChanged) {
+    chatScrollStore.setOwner(me.owner);
+    resizeAnchorTracker.clear();
     resetProjectOrderSyncState();
+    resetCollapsedProjectsSyncState();
+    state.collapsedProjects = loadCollapsedProjectsFromStorage(me.owner);
     state.sidebarSessionLimits.clear();
     try {
       const order = JSON.parse(loadPref(`amadeus.projectOrder.${me.owner}`, '[]'));
@@ -4135,8 +4284,8 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
     label: 'сообщения чата',
     contentRows: msgBuilt.contentRows,
     liveIndicatorIds: msgBuilt.liveIndicatorIds || null,
-    onScroll: (m) => pane.scrollJump?.onScroll(m),
-    onUserScrollInput: () => pane.scrollJump?.onUserInput(),
+    onScroll: (m) => handlePaneChatScroll(pane, m),
+    onUserScrollInput: () => handlePaneChatUserScrollInput(pane),
     items: msgBuilt.items,
   });
   if (sheet) items.push(...sheet.items);
@@ -4147,7 +4296,10 @@ function buildChatPane(pane, rightW, chatBoxH, headerReserve, headerInset) {
       boxWidth: rightW,
       bottomY: msgBottomY,
       textWidth,
-      onActivate: () => pane.scrollJump?.activate(),
+      onActivate: () => {
+        handlePaneChatUserScrollInput(pane);
+        pane.scrollJump?.activate();
+      },
     });
     if (scrollBtn) items.push(scrollBtn);
   }
@@ -4322,6 +4474,10 @@ function serializePaneViews() {
         };
       }
     }
+    const nav = pane.navigation?.serialize?.();
+    if (nav && (nav.current || nav.back?.length || nav.forward?.length)) {
+      spec.navigation = nav;
+    }
     out[String(id)] = spec;
   }
   return out;
@@ -4378,6 +4534,12 @@ async function restorePendingPaneViews(epoch) {
   if (!savedPanes || typeof savedPanes !== 'object') return true;
   const targetActiveId = layout.active;
   const keepNarrow = isMobileClient() && state.narrowSidebarOpen;
+  const validSessionKeys = new Set(state.sessions.map((s) => s.key));
+  const selfKey = selfChatKey();
+  if (selfKey) validSessionKeys.add(selfKey);
+  const consoleAllowed = Boolean(state.me?.consoleEnabled || (state.workspaces && state.workspaces.length));
+  const isChatValid = (k) => Boolean(k && (validSessionKeys.has(k) || isLegacySessionKey(k)));
+  const isViewValid = (v) => v !== 'console' || consoleAllowed;
   const tasks = [];
   restoringPaneLayout = true;
   try {
@@ -4394,7 +4556,7 @@ async function restorePendingPaneViews(epoch) {
       } else if (spec.rightView === 'artifacts') {
         tasks.push(openArtifactsView(spec.artifactsTab || 'media'));
       } else if (spec.rightView === 'console') {
-        if (state.me?.consoleEnabled) openConsoleView();
+        if (consoleAllowed) openConsoleView();
       } else if (spec.rightView === 'plugins') {
         tasks.push(openPluginsView());
       } else if (spec.rightView === 'web-artifacts') {
@@ -4409,12 +4571,17 @@ async function restorePendingPaneViews(epoch) {
           : undefined;
         openViewerView(restored);
       } else if (spec.rightView === 'chat' && spec.activeKey) {
-        if (spec.activeKey === selfChatKey() || state.sessions.some((s) => s.key === spec.activeKey)) {
+        if (isChatValid(spec.activeKey)) {
           tasks.push(selectSession(spec.activeKey));
         }
       } else if (spec.rightView && spec.rightView !== 'chat') {
         pane.navigation.visit(spec.rightView);
         pane.rightView = spec.rightView;
+      }
+      if (spec.navigation) {
+        pane.navigation.restore(spec.navigation);
+        pane.navigation.prune({ isChatValid, isViewValid });
+        pane.navigation.reconcileCurrent(pane.rightView, pane.rightView === 'chat' ? pane.activeKey : null);
       }
     }
   } finally {
@@ -4492,12 +4659,14 @@ function closePane(id) {
   layout.remove(id);
   if (layout.active !== state.paneId) activatePane(layout.active);
   releasePane(pane);
+  chatScrollStore.forgetPane(id);
   panes.delete(id);
   savePaneLayout();
   draw();
 }
 
 function releasePane(pane) {
+  rememberBeforeLeavingChat(pane);
   pane.historyEpoch++;
   clearInterval(pane.streamWatchdog);
   cancelAnimationFrame(pane.streamRevealRaf);
@@ -4528,6 +4697,7 @@ function releasePane(pane) {
 
 function navigatePane(pane, direction) {
   if (pane !== state) return;
+  rememberBeforeLeavingChat(pane);
   const entry = pane.navigation.move(direction);
   if (!entry) return;
   if (entry.view === 'chat') return selectSession(entry.key);
@@ -6150,6 +6320,42 @@ function drawCore(reason = 'sync') {
   activeDrawStats = stats;
   try {
   paneGeometry = null;
+  const preDrawChatGeo = new Map();
+  if (state.screen === 'main') {
+    for (const pane of panes.values()) {
+      const preMetrics = pendingPreMetricsChatGeometry.get(pane.paneId);
+      if (preMetrics) {
+        if (pane.rightView === 'chat' && pane.activeKey === preMetrics.sessionKey && !pane.loadingHistory) {
+          preDrawChatGeo.set(pane.paneId, preMetrics);
+        }
+        continue;
+      }
+      if (!Array.isArray(pane.messageRowMap) || !pane.messageRowMap.length) continue;
+      const info = readPaneChatScrollInfo(pane);
+      if (!info) continue;
+      const captured = resizeAnchorTracker.captureForDraw(pane.paneId, {
+        sessionKey: pane.activeKey,
+        metrics: info.metrics,
+        rowMap: pane.messageRowMap,
+        width: info.width,
+        height: info.height,
+        cellHeight: info.cellHeight,
+        contentRows: info.contentRows,
+      });
+      if (captured) {
+        preDrawChatGeo.set(pane.paneId, {
+          sessionKey: pane.activeKey,
+          prevGeometry: {
+            width: info.width,
+            height: info.height,
+            cellHeight: info.cellHeight,
+            contentRows: info.contentRows,
+          },
+        });
+      }
+    }
+  }
+  pendingPreMetricsChatGeometry.clear();
   syncBlinkTimer();
   syncHeaderContextTimer();
   const rawItems = state.screen === 'splash' ? buildSplashItems() : buildMainItems();
@@ -6166,8 +6372,26 @@ function drawCore(reason = 'sync') {
   for (const pane of panes.values()) {
     if (visible.has('pane-' + pane.paneId)) continue;
     const view = paneView(pane);
-    if (view) pane.hiddenScroll = { key: pane.activeKey, tab: pane.rightView,
-      rows: [...view.nodes.values()].filter(n => n.item.type === 'scroll').map(n => [n.item.id, n.el.scrollTop / view.cellHeight]) };
+    if (view) {
+      let chatAnchor = null;
+      if (pane.rightView === 'chat' && pane.activeKey && !pane.loadingHistory) {
+        const msgNode = view.getNode('scroll-messages');
+        const msgMetrics = view.getScrollMetrics('scroll-messages');
+        if (msgNode && msgMetrics) {
+          chatAnchor = captureChatScrollAnchor(msgMetrics, pane.messageRowMap, {
+            width: Number(msgNode.item?.width) || 0,
+            height: Number(msgNode.item?.height) || 0,
+            cellHeight: Number(view.cellHeight || msgMetrics.cellHeight) || 0,
+          });
+        }
+      }
+      pane.hiddenScroll = {
+        key: pane.activeKey,
+        tab: pane.rightView,
+        chatAnchor,
+        rows: [...view.nodes.values()].filter(n => n.item.type === 'scroll').map(n => [n.item.id, n.el.scrollTop / view.cellHeight]),
+      };
+    }
   }
   const renderSpan = perfTracer.begin('frameRender');
   frame.render(items);
@@ -6181,13 +6405,57 @@ function drawCore(reason = 'sync') {
     frame.scrollToEndX?.('lm-chart-scroll');
   }
   paneDrag.afterRender();
+  const revealedPaneIds = new Set();
   for (const pane of panes.values()) {
     const saved = pane.hiddenScroll;
     if (!saved || !visible.has('pane-' + pane.paneId)) continue;
     if (saved.key === pane.activeKey && saved.tab === pane.rightView) {
-      for (const [id, row] of saved.rows) paneView(pane)?.scrollTo(id, row);
+      revealedPaneIds.add(pane.paneId);
+      const view = paneView(pane);
+      for (const [id, row] of saved.rows) {
+        if (id === 'scroll-messages' && saved.chatAnchor) {
+          const afterNode = view?.getNode('scroll-messages');
+          const afterMetrics = view?.getScrollMetrics('scroll-messages');
+          if (afterNode && afterMetrics) {
+            const resolved = resolveChatScrollAnchor(saved.chatAnchor, pane.messageRowMap, afterMetrics, {
+              width: Number(afterNode.item?.width) || 0,
+            });
+            applyResolvedChatScroll(pane, view, resolved);
+            continue;
+          }
+        }
+        view?.scrollTo(id, row);
+      }
     }
     pane.hiddenScroll = null;
+  }
+  for (const [paneId, captured] of preDrawChatGeo.entries()) {
+    if (revealedPaneIds.has(paneId)) continue;
+    const pane = panes.get(paneId);
+    if (!pane || pane.screen !== 'main' || pane.rightView !== 'chat' || pane.activeKey !== captured.sessionKey || pane.loadingHistory) {
+      continue;
+    }
+    if (!visible.has('pane-' + pane.paneId)) continue;
+    const after = readPaneChatScrollInfo(pane);
+    if (!after) continue;
+    const res = resizeAnchorTracker.resolveAfterDraw(pane.paneId, {
+      sessionKey: pane.activeKey,
+      prevGeometry: captured.prevGeometry,
+      nextGeometry: {
+        width: after.width,
+        height: after.height,
+        cellHeight: after.cellHeight,
+        contentRows: after.contentRows,
+      },
+      rowMap: pane.messageRowMap,
+      nextMetrics: after.metrics,
+    });
+    if (res) {
+      applyResolvedChatScroll(pane, after.view, res);
+      if (res.anchor) {
+        chatScrollStore.remember(pane.paneId, pane.activeKey, res.anchor, { persist: true });
+      }
+    }
   }
   markDisplayedChatRead();
   } finally {
@@ -6281,8 +6549,15 @@ async function logoutApp() {
   pendingSavedPaneViews = null;
   hasSavedPaneLayout = false;
   helpAutoShownKey = '';
+  rememberAllVisibleChatScrolls();
+  chatScrollStore.flush();
+  chatScrollStore.clearOwner();
+  resizeAnchorTracker.clear();
+  pendingPreMetricsChatGeometry.clear();
   resetProjectOrderSyncState();
+  resetCollapsedProjectsSyncState();
   state.sidebarProjectOrder = [];
+  state.collapsedProjects = {};
   state.consoleFavorites = [];
   for (const pane of panes.values()) releasePane(pane);
   panes.clear();
@@ -6380,8 +6655,12 @@ function enterWorkspace() {
   }
   draw();
   maybeOpenHelpModal();
+  for (const p of panes.values()) {
+    if (p.rightView === 'chat' && p.activeKey && !p.loadingHistory) {
+      restorePaneChatScroll(p, { fallbackToBottom: true });
+    }
+  }
   if (state.activeKey && !state.modal) {
-    frame.scrollToBottom('scroll-messages');
     setTimeout(() => frame.focus('composer'), 0);
   }
 }
@@ -6740,6 +7019,7 @@ async function refreshSessions() {
   const epoch = state.authEpoch;
   const request = ++sessionsRequest;
   const orderVersionAtRequest = projectOrderSaveVersion;
+  const collapsedVersionAtRequest = collapsedProjectsSaveVersion;
   const draftsAtRequest = { ...state.draftsBySession };
   const draftAttSigsAtRequest = Object.fromEntries(
     Object.keys(state.draftAttachmentsBySession).map((k) => [k, draftStateSignature('', state.draftAttachmentsBySession[k])])
@@ -6776,12 +7056,20 @@ async function refreshSessions() {
   if (needNodesSync) {
     refreshNodes({ reloadModels: false }).catch(() => {});
   }
+  let navPruned = false;
   for (const s of previousSessions) {
     if (!sessionKeys.has(s.key)) {
       delete state.subagentsBySession[s.key];
-      for (const pane of panes.values()) pane.navigation.forgetChat(s.key);
+      chatScrollStore.forgetChat(s.key);
+      for (const pane of panes.values()) {
+        const before = pane.navigation.back.length + pane.navigation.forward.length + (pane.navigation.current ? 1 : 0);
+        pane.navigation.forgetChat(s.key);
+        const after = pane.navigation.back.length + pane.navigation.forward.length + (pane.navigation.current ? 1 : 0);
+        if (after !== before) navPruned = true;
+      }
     }
   }
+  if (navPruned) savePaneLayout();
   if (state.sessions.some(s => !s.legacy && !s.hasActiveRun && s.lastTurnStatus === undefined)) {
     fillMissingTurnStatuses(state.sessions, epoch);
   } else {
@@ -6797,6 +7085,26 @@ async function refreshSessions() {
       applyServerProjectOrder(data.projectOrder);
     } else {
       maybeMigrateLocalProjectOrder();
+    }
+  }
+  if (
+    data.collapsedProjects !== undefined &&
+    !hasPendingCollapsedProjectsSave() &&
+    collapsedProjectsSaveVersion === collapsedVersionAtRequest
+  ) {
+    const validIds = (state.projects || []).map((p) => p.id);
+    const rec = reconcileServerCollapsedProjects({
+      serverCollapsed: data.collapsedProjects,
+      localMap: state.collapsedProjects,
+      validProjectIds: validIds,
+    });
+    state.collapsedProjects = rec.map;
+    persistLocalCollapsedProjects(rec.map);
+    if (rec.shouldMigrateToServer && state.me?.owner && collapsedProjectsMigratedOwner !== state.me.owner) {
+      collapsedProjectsMigratedOwner = state.me.owner;
+      queueCollapsedProjectsSave(0);
+    } else if (Array.isArray(data.collapsedProjects) && state.me?.owner) {
+      collapsedProjectsMigratedOwner = state.me.owner;
     }
   }
   if (data.ungroupedDefaults && typeof data.ungroupedDefaults === 'object') {
@@ -6995,6 +7303,101 @@ function moveSidebarProject(projectId, step) {
   draw();
 }
 
+let collapsedProjectsSaveTimer = null;
+let collapsedProjectsSaveInFlight = false;
+let collapsedProjectsRunToken = 0;
+let collapsedProjectsSaveVersion = 0;
+let collapsedProjectsSyncedVersion = 0;
+let collapsedProjectsMigratedOwner = '';
+
+function resetCollapsedProjectsSyncState() {
+  if (collapsedProjectsSaveTimer) {
+    clearTimeout(collapsedProjectsSaveTimer);
+    collapsedProjectsSaveTimer = null;
+  }
+  collapsedProjectsRunToken++;
+  collapsedProjectsSaveInFlight = false;
+  collapsedProjectsSaveVersion = 0;
+  collapsedProjectsSyncedVersion = 0;
+  collapsedProjectsMigratedOwner = '';
+}
+
+function hasPendingCollapsedProjectsSave() {
+  return Boolean(collapsedProjectsSaveTimer) || collapsedProjectsSaveInFlight || collapsedProjectsSyncedVersion < collapsedProjectsSaveVersion;
+}
+
+function persistLocalCollapsedProjects(map) {
+  saveCollapsedProjectsToStorage(state.me?.owner || '', map);
+}
+
+function applyServerCollapsedProjects(collapsedList) {
+  if (!Array.isArray(collapsedList)) return;
+  const next = normalizeCollapsedMap(collapsedList);
+  state.collapsedProjects = next;
+  persistLocalCollapsedProjects(next);
+}
+
+function queueCollapsedProjectsSave(delayMs = 150) {
+  if (!state.authed || !state.me?.owner) return;
+  collapsedProjectsSaveVersion++;
+  if (collapsedProjectsSaveTimer) clearTimeout(collapsedProjectsSaveTimer);
+  collapsedProjectsSaveTimer = setTimeout(() => {
+    collapsedProjectsSaveTimer = null;
+    void flushCollapsedProjects();
+  }, delayMs);
+}
+
+async function flushCollapsedProjects({ keepalive = false } = {}) {
+  if (keepalive) {
+    if (!state.authed || !state.me?.owner || !hasPendingCollapsedProjectsSave()) return;
+    if (collapsedProjectsSaveTimer) {
+      clearTimeout(collapsedProjectsSaveTimer);
+      collapsedProjectsSaveTimer = null;
+    }
+    const collapsed = collapsedMapToIds(state.collapsedProjects);
+    collapsedProjectsSyncedVersion = collapsedProjectsSaveVersion;
+    try {
+      fetch('/app/api/projects/collapsed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ collapsed, clientId: state.clientId }),
+        keepalive: true,
+        credentials: 'same-origin',
+      }).catch(() => {});
+    } catch {}
+    return;
+  }
+  if (collapsedProjectsSaveInFlight) return;
+  const runToken = ++collapsedProjectsRunToken;
+  collapsedProjectsSaveInFlight = true;
+  try {
+    while (collapsedProjectsSyncedVersion < collapsedProjectsSaveVersion) {
+      const epoch = state.authEpoch;
+      const owner = state.me?.owner;
+      if (!state.authed || !owner || collapsedProjectsRunToken !== runToken) break;
+      const targetVersion = collapsedProjectsSaveVersion;
+      const collapsed = collapsedMapToIds(state.collapsedProjects);
+      const res = await api('/app/api/projects/collapsed', {
+        method: 'POST',
+        body: JSON.stringify({ collapsed, clientId: state.clientId }),
+      });
+      if (epoch !== state.authEpoch || state.me?.owner !== owner || collapsedProjectsRunToken !== runToken) break;
+      collapsedProjectsSyncedVersion = Math.max(collapsedProjectsSyncedVersion, targetVersion);
+      if (collapsedProjectsSaveVersion === targetVersion && Array.isArray(res?.collapsedProjects)) {
+        applyServerCollapsedProjects(res.collapsedProjects);
+      }
+    }
+  } catch {
+    if (collapsedProjectsRunToken === runToken) {
+      collapsedProjectsSyncedVersion = collapsedProjectsSaveVersion;
+    }
+  } finally {
+    if (collapsedProjectsRunToken === runToken) {
+      collapsedProjectsSaveInFlight = false;
+    }
+  }
+}
+
 function toggleProjectCollapsed(projectId) {
   if (!projectId) return;
   const next = !state.collapsedProjects[projectId];
@@ -7002,7 +7405,9 @@ function toggleProjectCollapsed(projectId) {
     state.sidebarSessionLimits.delete(projectId);
     state.collapsedProjects[projectId] = true;
   } else delete state.collapsedProjects[projectId];
-  savePref('amadeus.collapsedProjects', JSON.stringify(state.collapsedProjects));
+  if (state.me?.owner) collapsedProjectsMigratedOwner = state.me.owner;
+  persistLocalCollapsedProjects(state.collapsedProjects);
+  queueCollapsedProjectsSave();
   draw();
 }
 
@@ -7400,6 +7805,9 @@ async function deleteCustomProject(projectId, mode = 'dissolve') {
     if (Array.isArray(res.projectOrder) && !hasPendingProjectOrderSave()) {
       applyServerProjectOrder(res.projectOrder);
     }
+    if (Array.isArray(res.collapsedProjects) && !hasPendingCollapsedProjectsSave()) {
+      applyServerCollapsedProjects(res.collapsedProjects);
+    }
     await refreshSessions();
     if (state.activeKey && !isSelfChatActive() && !state.sessions.some((s) => s.key === state.activeKey)) {
       state.activeKey = null;
@@ -7652,6 +8060,7 @@ async function setSessionPermissions(session, { readOnly = false, autoApprove = 
 
 function clearDeletedChat(key) {
   manualUnreadByKey.delete(key);
+  chatScrollStore.forgetChat(key);
   delete state.draftsBySession[key];
   delete state.draftAttachmentsBySession[key];
   delete state.uploadingAttachmentsBySession[key];
@@ -7798,9 +8207,21 @@ async function refreshActiveHistory(forceClearIfIdle = false, pane = state) {
       pane.streamingSteps = [];
       pane.activeTools = [];
     }
-    draw();
-    if (pane.screen === 'main' && (stickBottom || wasLoading)) {
-      paneView(pane)?.scrollToBottom('scroll-messages');
+    if (wasLoading) {
+      pane._suppressScrollRemember = true;
+      try {
+        draw();
+        if (pane.screen === 'main') {
+          restorePaneChatScroll(pane, { fallbackToBottom: true });
+        }
+      } finally {
+        pane._suppressScrollRemember = false;
+      }
+    } else {
+      draw();
+      if (pane.screen === 'main' && stickBottom) {
+        paneView(pane)?.scrollToBottom('scroll-messages');
+      }
     }
     return hist;
   } catch (err) {
@@ -7839,6 +8260,7 @@ function startStreamWatchdog(pane = state) {
 
 async function selectSession(key, opts = {}) {
   const pane = state;
+  rememberBeforeLeavingChat(pane);
   pane.selection = null;
   pane.hiddenScroll = null;
   const prevKey = pane.activeKey;
@@ -7974,9 +8396,11 @@ async function selectSession(key, opts = {}) {
     if (hist.hasActiveRun) {
       syncActiveRunFromHistory(hist, pane);
     }
-    draw();
-    if (pane.screen === 'main') {
-      const jt = opts?.jumpTo;
+    pane._suppressScrollRemember = true;
+    try {
+      draw();
+      if (pane.screen === 'main') {
+        const jt = opts?.jumpTo;
       if (jt && Array.isArray(pane.messageRowMap) && pane.messageRowMap.length) {
         const needle = String(jt.text || '').trim();
         let hit = jt.num ? pane.messageRowMap.find((r) => r.num && r.num === Number(jt.num)) : null;
@@ -8004,8 +8428,15 @@ async function selectSession(key, opts = {}) {
           pane.highlightMsg = null;
           showNotice(`сообщение #${jt.num} не найдено`);
         }
-        paneView(pane)?.scrollToBottom('scroll-messages');
+        if (jt?.num) {
+          paneView(pane)?.scrollToBottom('scroll-messages');
+        } else {
+          restorePaneChatScroll(pane, { fallbackToBottom: true });
+        }
       }
+      }
+    } finally {
+      pane._suppressScrollRemember = false;
     }
   } catch (err) {
     if (pane.activeKey === key && reqEpoch === pane.historyEpoch) {
@@ -9718,6 +10149,7 @@ window.addEventListener('message', (event) => {
 
 function openConsoleView() {
   if (!state.me?.consoleEnabled && !(state.workspaces && state.workspaces.length)) return;
+  rememberBeforeLeavingChat(state);
   state.narrowSidebarOpen = false;
   state.navigation.visit('console');
   state.rightView = 'console';
@@ -9741,6 +10173,7 @@ const snapshotsPane = createSnapshotsPane({
 });
 
 async function openSnapshotsView() {
+  rememberBeforeLeavingChat(state);
   state.narrowSidebarOpen = false;
   state.navigation.visit('snapshots');
   state.rightView = 'snapshots';
@@ -9897,6 +10330,7 @@ async function revokeChatSnapshot(id, sessionKey = '') {
 }
 
 async function openWebArtifacts() {
+  rememberBeforeLeavingChat(state);
   state.narrowSidebarOpen = false;
   state.navigation.visit('web-artifacts');
   state.rightView = 'web-artifacts';
@@ -9909,6 +10343,7 @@ async function openArtifactsView(tab = null) {
     await openStorageView();
     return;
   }
+  rememberBeforeLeavingChat(state);
   state.narrowSidebarOpen = false;
   state.navigation.visit('artifacts');
   state.rightView = 'artifacts';
@@ -9923,6 +10358,7 @@ async function openArtifactsView(tab = null) {
 }
 
 async function openStorageView(relPath = null, highlightRel = '', root = null) {
+  rememberBeforeLeavingChat(state);
   state.narrowSidebarOpen = false;
   state.navigation.visit('storage');
   state.rightView = 'storage';
@@ -9992,6 +10428,7 @@ window.addEventListener('pagehide', event => {
 });
 
 async function openPluginsView() {
+  rememberBeforeLeavingChat(state);
   state.pluginAction = null;
   state.narrowSidebarOpen = false;
   state.navigation.visit('plugins');
@@ -10109,6 +10546,7 @@ function loadViewerTextFromUrl(doc) {
 }
 
 function openViewerView(file = undefined, opts = {}) {
+  rememberBeforeLeavingChat(state);
   state.narrowSidebarOpen = false;
   state.navigation.visit('viewer');
   state.rightView = 'viewer';
@@ -11344,6 +11782,14 @@ async function handleStreamEvent(eventName, rawData) {
         }
         return;
       }
+      if (p.action === 'project_collapsed_changed') {
+        if (p.clientId && p.clientId === state.clientId) return;
+        if (!hasPendingCollapsedProjectsSave() && Array.isArray(p.collapsedProjects)) {
+          applyServerCollapsedProjects(p.collapsedProjects);
+          draw();
+        }
+        return;
+      }
       if (p.action === 'waits_changed') {
         const session = state.sessions.find((s) => s.key === p.sessionKey);
         if (session) {
@@ -11847,13 +12293,28 @@ window.addEventListener('focus', onWindowActivated, { passive: true });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     flushActiveDraft({ keepalive: true });
+    rememberAllVisibleChatScrolls();
+    chatScrollStore.flush();
+    flushCollapsedProjects({ keepalive: true });
+    savePaneLayout();
   } else {
     onWindowActivated();
   }
 });
 window.addEventListener('beforeunload', () => {
   flushActiveDraft({ keepalive: true });
+  rememberAllVisibleChatScrolls();
+  chatScrollStore.flush();
+  flushCollapsedProjects({ keepalive: true });
   savePaneLayout();
+});
+window.addEventListener('storage', (ev) => {
+  if (!ev || !ev.key) return;
+  const ownerKey = collapsedProjectsPrefKey(state.me?.owner || '');
+  if ((ev.key === ownerKey || (!state.me?.owner && ev.key === LEGACY_COLLAPSED_PROJECTS_KEY)) && !hasPendingCollapsedProjectsSave()) {
+    state.collapsedProjects = loadCollapsedProjectsFromStorage(state.me?.owner || '');
+    draw();
+  }
 });
 
 // Global two-finger pinch-to-zoom gesture on touch devices: gradually changes font size anywhere in the app
@@ -12089,7 +12550,11 @@ window.__amadeusBack = () => {
     state.navigation.visit('chat', state.activeKey);
     state.rightView = 'chat';
     if (state.sidebarCollapsed) state.narrowSidebarOpen = true;
+    savePaneLayout();
     draw();
+    if (state.activeKey && !state.loadingHistory) {
+      restorePaneChatScroll(state, { fallbackToBottom: true });
+    }
     return true;
   }
   if (state.sidebarCollapsed && !state.narrowSidebarOpen) {

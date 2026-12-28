@@ -792,7 +792,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
         wholeVariants.delete(wholeCacheKey);
         wholeVariants.set(wholeCacheKey, hit);
         if (perfCounters) perfCounters.messageCacheHits += 1;
-        rowMap.push({ idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: hit.trimmedText, y });
+        const msgHeight = Math.max(1, Number(hit.height) || 1);
+        rowMap.push({ idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: hit.trimmedText, y, endY: y + msgHeight, height: msgHeight });
         emitShiftedCachedItems(items, hit.relItems, y);
         y += hit.height;
         continue;
@@ -804,7 +805,12 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const msgStartItem = items.length;
     let msgHasDynamicBlock = false;
     const trimmedMsgText = String(m.text || '').trim();
-    const rowMapEntry = { idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: trimmedMsgText, y, quoteRow: -1 };
+    const rowMapEntry = { idx, num: msgNum, entryId: m.entryId || '', timestamp: Number(m.timestamp || 0), text: trimmedMsgText, y, endY: y + 1, height: 1, quoteRow: -1 };
+    const finalizeRowMapEntry = () => {
+      const endY = Math.max(msgStartY + 1, y);
+      rowMapEntry.endY = endY;
+      rowMapEntry.height = endY - msgStartY;
+    };
     rowMap.push(rowMapEntry);
     if (isWait) {
       const w = m.wait;
@@ -987,6 +993,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       });
       applyMessageTextBg(items, msgStartItem, PALETTE.background);
       y += 2;
+      finalizeRowMapEntry();
       continue;
     }
     if (isCompaction) {
@@ -1036,6 +1043,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       }
       applyMessageTextBg(items, msgStartItem, PALETTE.background);
       y++;
+      finalizeRowMapEntry();
       continue;
     }
     const railColor = isHighlighted ? PALETTE.muted : PALETTE.dim;
@@ -1694,6 +1702,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       })
     );
     y += 2;
+    finalizeRowMapEntry();
 
     if (canCacheWhole && !msgHasDynamicBlock) {
       let wholeVariants = wholeMessageCache.get(m);
