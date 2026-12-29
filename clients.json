@@ -35,5 +35,18 @@
         "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-desktop-72/Amadeus-macOS-x86_64.dmg"
       }
     }
+  },
+  "ios": {
+    "version": "2.4.0",
+    "commit": "40cf6e2bba3fef3685524cc468b8848856c2f4c0",
+    "build": 7,
+    "tag": "amadeus-ios-7",
+    "files": {
+      "Amadeus-iOS.ipa": {
+        "sha256": "1961046acf779f7118248590da42b2c970287678dd4e13d5ea5c762aea2e0364",
+        "size": 252037,
+        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-ios-7/Amadeus-iOS.ipa"
+      }
+    }
   }
 }
