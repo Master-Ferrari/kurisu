@@ -1098,7 +1098,7 @@ update() {
     mode=$(parse_restart_mode "$1") || die "invalid update flag: $1 (expected --normal, --fast, or --hard)"
   fi
   hub_base=${hub:-https://amadeus-hub.master-ferrari.com}
-  if [[ $hub_base == 'https://amadeus-hub.master-ferrari.com' && -n ${mirror:-} ]]; then
+  if [[ $hub_base == 'https://amadeus-hub.master-ferrari.com' && ${mirror:-} == https://* ]]; then
     hub_base=$mirror
   fi
   hub_base=${hub_base%/}

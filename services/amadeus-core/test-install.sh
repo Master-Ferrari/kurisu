@@ -16,6 +16,24 @@ trap cleanup EXIT
 bash -n "$src/install.sh"
 bash -n "$src/amadeus"
 
+# The in-container Hub client can use a local HTTP mirror. CLI downloads require HTTPS.
+(
+  export AMADEUS_CORE_DIR="$work/update" AMADEUS_HUB_CHANNEL=beta
+  mkdir "$AMADEUS_CORE_DIR"
+  curl() { printf '%s\n' "${!#}" > request; return 22; }
+  export -f curl
+  for mirror in http://127.0.0.1:24880 https://mirror.example.org; do
+    printf '%s\n' "$ENGINE" "$NAME" image example.org none 0 24993 1 \
+      https://amadeus-hub.master-ferrari.com '' "$mirror" '' > "$AMADEUS_CORE_DIR/config"
+    expected=https://amadeus-hub.master-ferrari.com
+    if [[ $mirror == https://* ]]; then expected=$mirror; fi
+    rc=0
+    bash "$src/amadeus" update --normal || rc=$?
+    test "$rc" = 22
+    test "$(cat "$AMADEUS_CORE_DIR/request")" = "$expected/core/beta/install.sh"
+  done
+)
+
 unset DOMAIN DOMAINS LAN_ONLY LAN_ADDRESS LAN_ENABLED LAN_NODES ADMIN_ID PORT CADDY BOT_FILE TEST_ONLY
 printf '\n9\n3\n\nhttps://bad/path\ncore.example.org\nabc\n123456789\n\n70000\n\033[200~ 24993 \r\033[201~\ninvalid-token\n12345:abcdefghijklmnopqrstuvwxy\n' | NONINTERACTIVE=0 bash "$src/install.sh" --local
 cli="$AMADEUS_CORE_DIR/amadeus"
