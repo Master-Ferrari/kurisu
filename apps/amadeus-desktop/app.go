@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
+	"os"
 	goruntime "runtime"
 	"strings"
 	"sync"
@@ -19,22 +21,62 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+type resettableCookieJar struct {
+	mu  sync.RWMutex
+	jar *cookiejar.Jar
+}
+
+func newResettableCookieJar() *resettableCookieJar {
+	jar, _ := cookiejar.New(nil)
+	return &resettableCookieJar{jar: jar}
+}
+
+func (j *resettableCookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	j.mu.RLock()
+	jar := j.jar
+	j.mu.RUnlock()
+	if jar != nil {
+		jar.SetCookies(u, cookies)
+	}
+}
+
+func (j *resettableCookieJar) Cookies(u *url.URL) []*http.Cookie {
+	j.mu.RLock()
+	jar := j.jar
+	j.mu.RUnlock()
+	if jar == nil {
+		return nil
+	}
+	return jar.Cookies(u)
+}
+
+func (j *resettableCookieJar) Reset() {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return
+	}
+	j.mu.Lock()
+	j.jar = jar
+	j.mu.Unlock()
+}
+
 type pendingPcApproval struct {
 	decision chan string
 	done     chan struct{}
 }
 
 type App struct {
-	desktop      *desktopLink
-	headless     bool
-	plugins      pluginSessions
-	ctx          context.Context
-	cfg          localConfig
-	httpClient   *http.Client
-	ws           *workspaceManager
-	localConsole *localConsoleManager
-	mcp          *mcpManager
-	winCtrl      winWindowCtrl
+	desktop       *desktopLink
+	headless      bool
+	plugins       pluginSessions
+	ctx           context.Context
+	cfg           localConfig
+	pendingInvite string
+	httpClient    *http.Client
+	ws            *workspaceManager
+	localConsole  *localConsoleManager
+	mcp           *mcpManager
+	winCtrl       winWindowCtrl
 
 	sseMu     sync.Mutex
 	sseCancel context.CancelFunc
@@ -54,7 +96,7 @@ type App struct {
 }
 
 func NewApp() (*App, error) {
-	jar, _ := cookiejar.New(nil)
+	jar := newResettableCookieJar()
 	var cfg localConfig
 	var link *desktopLink
 	if dialDesktop != nil {
@@ -149,12 +191,16 @@ func (a *App) shutdown(ctx context.Context) {
 	a.ws.Disconnect()
 }
 
-func (a *App) startMcpWatcher() {
-	if a.ctx == nil || a.mcp == nil {
-		return
-	}
+func (a *App) mcpMgr() *mcpManager {
 	a.mcpWatchMu.Lock()
-	if a.mcpWatchCancel != nil {
+	defer a.mcpWatchMu.Unlock()
+	return a.mcp
+}
+
+func (a *App) startMcpWatcher() {
+	a.mcpWatchMu.Lock()
+	mgr := a.mcp
+	if a.ctx == nil || mgr == nil || a.mcpWatchCancel != nil {
 		a.mcpWatchMu.Unlock()
 		return
 	}
@@ -162,7 +208,7 @@ func (a *App) startMcpWatcher() {
 	a.mcpWatchCancel = cancel
 	a.mcpWatchMu.Unlock()
 
-	go func() {
+	go func(m *mcpManager) {
 		ticker := time.NewTicker(1500 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -170,12 +216,12 @@ func (a *App) startMcpWatcher() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if changed, list := a.mcp.ReloadIfChanged(); changed {
+				if changed, list := m.ReloadIfChanged(); changed {
 					a.afterMcpChange(list)
 				}
 			}
 		}
-	}()
+	}(mgr)
 }
 
 // startEventStream opens a direct streaming SSE connection to /app/api/events
@@ -210,7 +256,7 @@ func (a *App) startEventStream() {
 }
 
 func (a *App) consumeSSEOnce(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, relayOrigin+"/app/api/events", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, getCoreOrigin()+"/app/api/events", nil)
 	if err != nil {
 		return err
 	}
@@ -278,10 +324,190 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "3.13.10"
+const appVersion = "3.14.10"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
+}
+
+func (a *App) resetCookies() {
+	if a.httpClient == nil {
+		return
+	}
+	if rj, ok := a.httpClient.Jar.(*resettableCookieJar); ok {
+		rj.Reset()
+		return
+	}
+	if jar, err := cookiejar.New(nil); err == nil {
+		a.httpClient.Jar = jar
+	}
+}
+
+func (a *App) GetCoreOrigin() string {
+	return getCoreOrigin()
+}
+
+func (a *App) ConsumePendingInvite() string {
+	persist := strings.TrimSpace(os.Getenv("AMADEUS_PUBLIC_URL")) == ""
+	selPath, _ := selectedCoreConfigPath()
+	return a.consumePendingInviteWithSelectionPath(selPath, persist)
+}
+
+func (a *App) consumePendingInviteWithSelectionPath(selPath string, persistSelection bool) string {
+	coreMu.Lock()
+	defer coreMu.Unlock()
+	tok := strings.TrimSpace(a.pendingInvite)
+	a.pendingInvite = ""
+	if persistSelection && selPath != "" {
+		if sel, err := readCoreSelectionFile(selPath); err == nil && sel.PendingInvite != "" {
+			if tok == "" {
+				tok = strings.TrimSpace(sel.PendingInvite)
+			}
+			sel.PendingInvite = ""
+			if strings.TrimSpace(sel.CoreOrigin) == "" {
+				sel.CoreOrigin = relayOrigin
+			}
+			_ = writeCoreSelectionFile(selPath, sel)
+		}
+	}
+	if !inviteTokenRe.MatchString(tok) {
+		return ""
+	}
+	return tok
+}
+
+func (a *App) SetCoreOrigin(raw string) (map[string]string, error) {
+	persist := strings.TrimSpace(os.Getenv("AMADEUS_PUBLIC_URL")) == ""
+	selPath, _ := selectedCoreConfigPath()
+	return a.setCoreOriginWithSelectionPath(raw, selPath, persist)
+}
+
+func (a *App) setCoreOriginWithSelectionPath(raw, selPath string, persistSelection bool) (map[string]string, error) {
+	origin, wsURL, suffix, inviteToken, err := parseCoreInput(raw)
+	if err != nil {
+		return nil, err
+	}
+	a.updateMu.Lock()
+	updating := a.updating
+	a.updateMu.Unlock()
+	if updating {
+		return nil, errors.New("дождитесь завершения обновления")
+	}
+
+	coreMu.Lock()
+	a.pendingInvite = inviteToken
+	prevOrigin := relayOrigin
+	if persistSelection && selPath != "" {
+		_ = writeCoreSelectionFile(selPath, coreSelectionConfig{
+			CoreOrigin:    origin,
+			PendingInvite: inviteToken,
+		})
+	}
+	coreMu.Unlock()
+
+	if origin != prevOrigin {
+		a.sseMu.Lock()
+		if a.sseCancel != nil {
+			a.sseCancel()
+			a.sseCancel = nil
+		}
+		a.sseMu.Unlock()
+
+		if a.ws != nil {
+			a.ws.Disconnect()
+		}
+
+		a.mcpWatchMu.Lock()
+		if a.mcpWatchCancel != nil {
+			a.mcpWatchCancel()
+			a.mcpWatchCancel = nil
+		}
+		a.mcpWatchMu.Unlock()
+
+		if a.desktop != nil {
+			cfg, _ := a.desktop.switchCore(func() {
+				setCoreGlobals(origin, wsURL, suffix)
+			})
+			a.cfg = cfg
+		} else {
+			setCoreGlobals(origin, wsURL, suffix)
+			a.cfg, _ = loadOrCreateConfig()
+		}
+
+		a.resetCookies()
+		if a.ws != nil {
+			a.ws.setStatus(FolderStatus{})
+		}
+		if a.mcpMgr() != nil {
+			nextMcp := newMcpManager("")
+			a.mcpWatchMu.Lock()
+			a.mcp = nextMcp
+			a.mcpWatchMu.Unlock()
+			if a.ws != nil {
+				a.ws.SetMcpManager(nextMcp)
+			}
+			a.startMcpWatcher()
+		}
+	}
+
+	targetPath := "/app/"
+	if inviteToken != "" {
+		targetPath = "/app/#" + inviteToken
+	}
+	return map[string]string{
+		"origin":      origin,
+		"inviteToken": inviteToken,
+		"targetPath":  targetPath,
+	}, nil
+}
+
+func (a *App) AcceptAuth(invite string) error {
+	trimmed := strings.TrimSpace(invite)
+	if err := validateInvite(trimmed); err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]string{"invite": trimmed})
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, getCoreOrigin()+"/app/login", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Amadeus/2.0")
+	var jar http.CookieJar
+	if a.httpClient != nil {
+		jar = a.httpClient.Jar
+	}
+	c := &http.Client{Jar: jar, Timeout: 12 * time.Second}
+	res, err := c.Do(req)
+	if err != nil {
+		return errors.New("не удалось подключиться к серверу Amadeus")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return errors.New("не удалось авторизоваться по инвайту Amadeus")
+	}
+
+	_ = a.ConsumePendingInvite()
+	if a.desktop != nil {
+		if _, err := a.desktop.request(DesktopRequest{Op: "login", Value: trimmed}); err != nil {
+			return err
+		}
+	} else {
+		a.cfg.DeviceKey = normalizeDeviceKey(a.cfg.DeviceKey, trimmed)
+	}
+	a.cfg.Invite = trimmed
+	if a.desktop == nil {
+		_ = saveConfig(a.cfg)
+	}
+	a.startEventStream()
+	if a.desktop != nil {
+		_, err := a.desktop.request(DesktopRequest{Op: "start"})
+		return err
+	}
+	if a.ws != nil {
+		a.autoConnectStartup()
+	}
+	return nil
 }
 
 func (a *App) HasAuth() bool {
@@ -295,7 +521,9 @@ func (a *App) Logout() error {
 		a.sseCancel = nil
 	}
 	a.sseMu.Unlock()
-	a.ws.Disconnect()
+	if a.ws != nil {
+		a.ws.Disconnect()
+	}
 	if a.desktop != nil {
 		if _, err := a.desktop.request(DesktopRequest{Op: "logout"}); err != nil {
 			return err
@@ -305,9 +533,7 @@ func (a *App) Logout() error {
 	if a.desktop == nil {
 		_ = saveConfig(a.cfg)
 	}
-	if jar, err := cookiejar.New(nil); err == nil {
-		a.httpClient.Jar = jar
-	}
+	a.resetCookies()
 	return nil
 }
 
@@ -317,7 +543,7 @@ func (a *App) LoginWithCode(code string) error {
 		return errors.New("Вставь код из Telegram")
 	}
 	payload, _ := json.Marshal(map[string]string{"code": trimmed})
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, relayOrigin+"/app/login-code", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, getCoreOrigin()+"/app/login-code", bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -349,6 +575,7 @@ func (a *App) LoginWithCode(code string) error {
 	if err := validateInvite(parsed.Invite); err != nil {
 		return errors.New("Сервер вернул некорректный инвайт")
 	}
+	_ = a.ConsumePendingInvite()
 	if a.desktop != nil {
 		if _, err := a.desktop.request(DesktopRequest{Op: "login", Value: parsed.Invite}); err != nil {
 			return err
@@ -391,7 +618,7 @@ func (a *App) EnsureAuth() error {
 		return err
 	}
 	payload, _ := json.Marshal(map[string]string{"invite": a.cfg.Invite})
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, relayOrigin+"/app/login", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, getCoreOrigin()+"/app/login", bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -495,7 +722,8 @@ func (a *App) afterMcpChange(list []McpServerConfig) {
 	if a.desktop != nil {
 		return
 	}
-	if a.mcp.HasEnabled() && !a.ws.IsTunnelActive() && a.ctx != nil && validateInvite(a.cfg.Invite) == nil {
+	mgr := a.mcpMgr()
+	if mgr != nil && mgr.HasEnabled() && !a.ws.IsTunnelActive() && a.ctx != nil && validateInvite(a.cfg.Invite) == nil {
 		_ = a.ws.connect(a.ctx, a.cfg, "", false)
 		return
 	}
@@ -505,7 +733,11 @@ func (a *App) afterMcpChange(list []McpServerConfig) {
 }
 
 func (a *App) ListMcpServers() []McpServerConfig {
-	changed, list := a.mcp.ReloadIfChanged()
+	mgr := a.mcpMgr()
+	if mgr == nil {
+		return nil
+	}
+	changed, list := mgr.ReloadIfChanged()
 	if changed {
 		a.afterMcpChange(list)
 	}
@@ -516,7 +748,7 @@ func (a *App) SaveMcpServer(cfg McpServerConfig, previousName string) ([]McpServ
 	if a.desktop != nil {
 		return a.sharedMcpChange(DesktopRequest{Op: "mcp-save", Server: cfg, Value: previousName})
 	}
-	list, err := a.mcp.Save(cfg, previousName)
+	list, err := a.mcpMgr().Save(cfg, previousName)
 	if err != nil {
 		return nil, err
 	}
@@ -528,7 +760,7 @@ func (a *App) DeleteMcpServer(name string) ([]McpServerConfig, error) {
 	if a.desktop != nil {
 		return a.sharedMcpChange(DesktopRequest{Op: "mcp-delete", Value: name})
 	}
-	list, err := a.mcp.Delete(name)
+	list, err := a.mcpMgr().Delete(name)
 	if err != nil {
 		return nil, err
 	}
@@ -540,7 +772,7 @@ func (a *App) ToggleMcpServer(name string, enabled bool) ([]McpServerConfig, err
 	if a.desktop != nil {
 		return a.sharedMcpChange(DesktopRequest{Op: "mcp-toggle", Value: name, Enabled: enabled})
 	}
-	list, err := a.mcp.Toggle(name, enabled)
+	list, err := a.mcpMgr().Toggle(name, enabled)
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +784,7 @@ func (a *App) ImportMcpJson(raw string) ([]McpServerConfig, error) {
 	if a.desktop != nil {
 		return a.sharedMcpChange(DesktopRequest{Op: "mcp-import", Value: raw})
 	}
-	list, err := a.mcp.ImportJSON(raw)
+	list, err := a.mcpMgr().ImportJSON(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -561,7 +793,7 @@ func (a *App) ImportMcpJson(raw string) ([]McpServerConfig, error) {
 }
 
 func (a *App) ExportMcpJson() (string, error) {
-	return a.mcp.ExportJSON()
+	return a.mcpMgr().ExportJSON()
 }
 
 func (a *App) TestMcpServer(cfg McpServerConfig) McpTestResult {
@@ -569,11 +801,11 @@ func (a *App) TestMcpServer(cfg McpServerConfig) McpTestResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return a.mcp.TestServer(ctx, cfg, a.ws.Status().LocalPath)
+	return a.mcpMgr().TestServer(ctx, cfg, a.ws.Status().LocalPath)
 }
 
 func (a *App) OpenMcpConfigFile() error {
-	p, err := a.mcp.EnsureConfigFile()
+	p, err := a.mcpMgr().EnsureConfigFile()
 	if err != nil {
 		return err
 	}
@@ -796,7 +1028,7 @@ func (a *App) ProxyHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		targetURL := relayOrigin + targetPath
+		targetURL := getCoreOrigin() + targetPath
 		if r.URL.RawQuery != "" {
 			targetURL += "?" + r.URL.RawQuery
 		}

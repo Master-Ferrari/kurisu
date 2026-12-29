@@ -54,10 +54,19 @@ function sleep(ms) {
 
 export function createTelegramBridge({
   db,
+  authAccounts = null,
   getBotToken,
   mediaStore = null,
   fetchImpl = globalThis.fetch,
 }) {
+  function resolveChatId(owner) {
+    const mapped = authAccounts?.getTelegramIdForUser?.(owner);
+    if (mapped) return String(mapped);
+    const raw = String(owner || "");
+    if (authAccounts && raw.length >= 15) return "";
+    return raw;
+  }
+
   /** @type {Map<string, Promise<any>>} sessionKey -> sequential outbox promise */
   const sessionQueues = new Map();
 
@@ -121,9 +130,11 @@ export function createTelegramBridge({
   function startTurnFeedback(session, messageId) {
     const { key, owner, tgThreadId } = session;
     if (!isTgLinked(session)) return null;
+    const chatId = resolveChatId(owner);
+    if (!chatId) return null;
     const expectedTid = Number(tgThreadId);
     return createTurnFeedback({
-      owner,
+      owner: chatId,
       threadId: expectedTid,
       messageId,
       async call(method, payload, signal) {
@@ -144,6 +155,8 @@ export function createTelegramBridge({
   async function ensureTopicForSession(sessionKey, owner) {
     const sess = db.getSession(sessionKey, owner);
     if (!sess) return null;
+    const chatId = resolveChatId(owner);
+    if (!chatId) return null;
     if (sess.tgThreadId && sess.tgThreadId > 0) {
       if (!sess.tgMirrorEnabled) {
         return db.patchSession(sessionKey, owner, {
@@ -156,7 +169,7 @@ export function createTelegramBridge({
 
     const topicName = shortenTopicTitle(sess.title || "Amadeus", 56) || "Amadeus";
     const created = await callBotWithRetry("createForumTopic", {
-      chat_id: owner,
+      chat_id: chatId,
       name: topicName,
     });
     const tid = Number(created?.result?.message_thread_id || 0);
@@ -173,10 +186,12 @@ export function createTelegramBridge({
 
   async function renameTopicIfLinked(session, newTitle) {
     if (!session?.tgThreadId || !newTitle) return false;
+    const chatId = resolveChatId(session.owner);
+    if (!chatId) return false;
     const topicName = shortenTopicTitle(newTitle, 56);
     if (!topicName) return false;
     const res = await callBotWithRetry("editForumTopic", {
-      chat_id: session.owner,
+      chat_id: chatId,
       message_thread_id: session.tgThreadId,
       name: topicName,
     });
@@ -185,6 +200,8 @@ export function createTelegramBridge({
 
   async function sendSingleEntryToTopic(session, message, { mediaEntries = [] } = {}) {
     if (session.tgThreadId === null || session.tgThreadId === undefined || !message?.entryId) return 0;
+    const chatId = resolveChatId(session.owner);
+    if (!chatId) return 0;
     const tid = Number(session.tgThreadId);
     if (!Number.isInteger(tid) || tid < 0) return 0;
 
@@ -210,7 +227,7 @@ export function createTelegramBridge({
 
     for (const chunk of chunks) {
       const sent = await callBotWithRetry("sendMessage", {
-        chat_id: session.owner,
+        chat_id: chatId,
         ...(tid > 0 ? { message_thread_id: tid } : {}),
         text: chunk,
       });
@@ -249,7 +266,7 @@ export function createTelegramBridge({
       for (const entry of mediaEntries) {
         const fileRes = await telegramSendFile(
           token,
-          { chatId: session.owner, threadId: tid, entry },
+          { chatId, threadId: tid, entry },
           fetchImpl
         );
         const fMsgId = Number(fileRes?.message_id || 0);
@@ -352,14 +369,15 @@ export function createTelegramBridge({
 
   async function deleteRewoundMessages(owner, tgMessagesToDelete = []) {
     const token = typeof getBotToken === "function" ? getBotToken() : getBotToken;
-    if (!token || !Array.isArray(tgMessagesToDelete) || !tgMessagesToDelete.length) return 0;
+    const chatId = resolveChatId(owner);
+    if (!token || !chatId || !Array.isArray(tgMessagesToDelete) || !tgMessagesToDelete.length) return 0;
     let deleted = 0;
     for (const item of tgMessagesToDelete) {
       if (!item?.tgMessageId) continue;
       const res = await telegramCall(
         token,
         "deleteMessage",
-        { chat_id: owner, message_id: item.tgMessageId },
+        { chat_id: chatId, message_id: item.tgMessageId },
         fetchImpl
       ).catch(() => null);
       if (res) deleted += 1;

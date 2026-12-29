@@ -2,7 +2,12 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"testing"
 )
 
@@ -236,4 +241,207 @@ func TestParseCoreOrigin(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestParseCoreInput(t *testing.T) {
+	const validTok = "inv_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+
+	t.Run("empty returns default", func(t *testing.T) {
+		origin, wsURL, suffix, tok, err := parseCoreInput("   ")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if origin != defaultCoreOrigin || wsURL != "wss://amadeus.master-ferrari.com/device/next" || suffix != "" || tok != "" {
+			t.Fatalf("got (%q, %q, %q, %q)", origin, wsURL, suffix, tok)
+		}
+	})
+
+	t.Run("public domain without scheme and full HTTPS invite URLs", func(t *testing.T) {
+		cases := []struct {
+			raw        string
+			wantOrigin string
+			wantWS     string
+			wantTok    string
+		}{
+			{"core.example.com", "https://core.example.com", "wss://core.example.com/device/next", ""},
+			{"Core.Example.Org:8443/app/", "https://core.example.org:8443", "wss://core.example.org:8443/device/next", ""},
+			{"https://core.example.com/app/#" + validTok, "https://core.example.com", "wss://core.example.com/device/next", validTok},
+			{"https://core.example.com/app#" + validTok, "https://core.example.com", "wss://core.example.com/device/next", validTok},
+			{"https://core.example.com/#" + validTok, "https://core.example.com", "wss://core.example.com/device/next", validTok},
+			{"https://core.example.com#" + validTok, "https://core.example.com", "wss://core.example.com/device/next", validTok},
+			{"https://amadeus.master-ferrari.com/app/#" + validTok, defaultCoreOrigin, "wss://amadeus.master-ferrari.com/device/next", validTok},
+			{"https://core.example.com/app/#", "https://core.example.com", "wss://core.example.com/device/next", ""},
+		}
+		for _, tc := range cases {
+			origin, wsURL, _, tok, err := parseCoreInput(tc.raw)
+			if err != nil {
+				t.Errorf("parseCoreInput(%q) unexpected error: %v", tc.raw, err)
+				continue
+			}
+			if origin != tc.wantOrigin || wsURL != tc.wantWS || tok != tc.wantTok {
+				t.Errorf("parseCoreInput(%q) = (%q, %q, %q), want (%q, %q, %q)", tc.raw, origin, wsURL, tok, tc.wantOrigin, tc.wantWS, tc.wantTok)
+			}
+		}
+	})
+
+	t.Run("LAN and Tailscale HTTP origins and invite links", func(t *testing.T) {
+		cases := []struct {
+			raw        string
+			wantOrigin string
+			wantWS     string
+			wantTok    string
+		}{
+			{"100.64.1.2:24881/app/#" + validTok, "http://100.64.1.2:24881", "ws://100.64.1.2:24881/device/next", validTok},
+			{"http://100.64.0.10:24881/app/#" + validTok, "http://100.64.0.10:24881", "ws://100.64.0.10:24881/device/next", validTok},
+			{"192.168.1.50:24881", "http://192.168.1.50:24881", "ws://192.168.1.50:24881/device/next", ""},
+			{"http://192.168.1.50:24881/app", "http://192.168.1.50:24881", "ws://192.168.1.50:24881/device/next", ""},
+			{"localhost:24881/app/", "http://localhost:24881", "ws://localhost:24881/device/next", ""},
+			{"[::1]:24881/app/#" + validTok, "http://[::1]:24881", "ws://[::1]:24881/device/next", validTok},
+			{"::1/app/", "http://[::1]", "ws://[::1]/device/next", ""},
+			{"my-pc.local:24881/app/#" + validTok, "http://my-pc.local:24881", "ws://my-pc.local:24881/device/next", validTok},
+		}
+		for _, tc := range cases {
+			origin, wsURL, suffix, tok, err := parseCoreInput(tc.raw)
+			if err != nil {
+				t.Errorf("parseCoreInput(%q) unexpected error: %v", tc.raw, err)
+				continue
+			}
+			if origin != tc.wantOrigin || wsURL != tc.wantWS || tok != tc.wantTok {
+				t.Errorf("parseCoreInput(%q) = (%q, %q, %q), want (%q, %q, %q)", tc.raw, origin, wsURL, tok, tc.wantOrigin, tc.wantWS, tc.wantTok)
+			}
+			if suffix == "" {
+				t.Errorf("parseCoreInput(%q) expected non-empty profile suffix", tc.raw)
+			}
+		}
+	})
+
+	t.Run("reject public HTTP, credentials, extra paths, query, and malformed fragments", func(t *testing.T) {
+		rejected := []string{
+			"http://example.com/app/#" + validTok,
+			"http://example.com",
+			"http://8.8.8.8:24881/app/#" + validTok,
+			"https://user:pass@example.com/app/#" + validTok,
+			"https://user@example.com",
+			"http://admin:secret@192.168.1.50:24881/app/",
+			"https://example.com/other",
+			"https://example.com/app/chat",
+			"http://192.168.1.50:24881/api",
+			"https://example.com/app/?x=1",
+			"https://example.com/app/?#" + validTok,
+			"https://example.com/app/#not_an_invite",
+			"https://example.com/app/#inv_short",
+			"#" + validTok,
+			"ftp://example.com/app/",
+			"http://::1/app/",
+		}
+		for _, raw := range rejected {
+			if origin, _, _, tok, err := parseCoreInput(raw); err == nil {
+				t.Errorf("parseCoreInput(%q) succeeded with (%q, %q), want error", raw, origin, tok)
+			}
+		}
+	})
+}
+
+func TestCoreSelectionIsolationAndAcceptAuth(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("AppData", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+
+	origOrigin, origWS, origSuffix := relayOrigin, relayWSURL, profileSuffix
+	defer setCoreGlobals(origOrigin, origWS, origSuffix)
+
+	selPath := filepath.Join(tmp, "Amadeus", "selected-core.json")
+	if err := writeCoreSelectionFile(selPath, coreSelectionConfig{CoreOrigin: "https://self.example.org"}); err != nil {
+		t.Fatalf("writeCoreSelectionFile failed: %v", err)
+	}
+
+	// AMADEUS_PUBLIC_URL takes priority when set
+	envOrigin, _, _, err := resolveInitialCoreOrigin("https://override.example.org", selPath)
+	if err != nil || envOrigin != "https://override.example.org" {
+		t.Fatalf("expected env override, got (%q, %v)", envOrigin, err)
+	}
+
+	// Otherwise selected-core.json is used
+	diskOrigin, _, diskSuffix, err := resolveInitialCoreOrigin("", selPath)
+	if err != nil || diskOrigin != "https://self.example.org" || diskSuffix == "" {
+		t.Fatalf("expected selected-core.json origin, got (%q, %q, %v)", diskOrigin, diskSuffix, err)
+	}
+
+	const inviteA = "101.0.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+	const tokA = "inv_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+
+	newMockRelay := func(expectedInvite, cookieVal string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/app/login" {
+				http.NotFound(w, r)
+				return
+			}
+			var body struct {
+				Invite string `json:"invite"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Invite != expectedInvite {
+				http.Error(w, "invalid invite", http.StatusUnauthorized)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "amadeus_app", Value: cookieVal, Path: "/"})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+	}
+
+	srvA := newMockRelay(inviteA, "sess_a")
+	defer srvA.Close()
+	srvB := newMockRelay(sampleInvite, "sess_b")
+	defer srvB.Close()
+
+	app := &App{
+		httpClient: &http.Client{Jar: newResettableCookieJar()},
+	}
+
+	res, err := app.setCoreOriginWithSelectionPath(srvA.URL+"/app/#"+tokA, selPath, true)
+	if err != nil {
+		t.Fatalf("setCoreOrigin srvA failed: %v", err)
+	}
+	if res["origin"] != srvA.URL || res["inviteToken"] != tokA || res["targetPath"] != "/app/#"+tokA {
+		t.Fatalf("unexpected setCoreOrigin result: %+v", res)
+	}
+	if got := app.consumePendingInviteWithSelectionPath(selPath, true); got != tokA {
+		t.Fatalf("consumePendingInvite = %q, want %q", got, tokA)
+	}
+	if got := app.consumePendingInviteWithSelectionPath(selPath, true); got != "" {
+		t.Fatalf("second consumePendingInvite = %q, want empty", got)
+	}
+
+	if err := app.AcceptAuth(inviteA); err != nil {
+		t.Fatalf("AcceptAuth failed: %v", err)
+	}
+	if app.cfg.Invite != inviteA {
+		t.Fatalf("cfg.Invite = %q, want %q", app.cfg.Invite, inviteA)
+	}
+	keyA := app.cfg.DeviceKey
+	uA, _ := url.Parse(srvA.URL + "/app/")
+	if cookies := app.httpClient.Jar.Cookies(uA); len(cookies) != 1 || cookies[0].Value != "sess_a" {
+		t.Fatalf("expected sess_a cookie in jar, got %+v", cookies)
+	}
+
+	// Switch to Core B: profile and cookie jar must be isolated
+	if _, err := app.setCoreOriginWithSelectionPath(srvB.URL, selPath, true); err != nil {
+		t.Fatalf("setCoreOrigin srvB failed: %v", err)
+	}
+	if app.cfg.Invite != "" {
+		t.Fatalf("expected empty invite on fresh Core B profile, got %q", app.cfg.Invite)
+	}
+	if cookies := app.httpClient.Jar.Cookies(uA); len(cookies) != 0 {
+		t.Fatalf("expected cookie jar to be cleared on Core switch, got %+v", cookies)
+	}
+
+	// Switch back to Core A: saved invite and device key must be restored
+	if _, err := app.setCoreOriginWithSelectionPath(srvA.URL, selPath, true); err != nil {
+		t.Fatalf("setCoreOrigin back to srvA failed: %v", err)
+	}
+	if app.cfg.Invite != inviteA || app.cfg.DeviceKey != keyA {
+		t.Fatalf("expected Core A config restored (%q, %q), got (%q, %q)", inviteA, keyA, app.cfg.Invite, app.cfg.DeviceKey)
+	}
 }

@@ -97,6 +97,7 @@ export async function notifyAdminsAccessRequest({
   adminService,
   accessRequests,
   accReq,
+  getTelegramId = (id) => (String(id || "").length <= 13 ? String(id) : ""),
   fetchImpl = globalThis.fetch,
 }) {
   if (!botToken || !accReq || !adminService) return [];
@@ -115,13 +116,15 @@ export async function notifyAdminsAccessRequest({
   };
   const sentMsgs = [];
   for (const adminId of admins) {
+    const chatId = getTelegramId(adminId);
+    if (!chatId) continue;
     const sent = await telegramSend(
       botToken,
-      { chat_id: adminId, text, parse_mode: "HTML", reply_markup: replyMarkup },
+      { chat_id: chatId, text, parse_mode: "HTML", reply_markup: replyMarkup },
       fetchImpl
     ).catch(() => null);
     if (sent?.message_id) {
-      sentMsgs.push({ chatId: String(adminId), messageId: sent.message_id });
+      sentMsgs.push({ chatId: String(chatId), messageId: sent.message_id });
     }
   }
   if (sentMsgs.length && accessRequests) {
@@ -182,7 +185,11 @@ export async function resolveAccessRequest({
   actorOwner,
   adminService,
   accessRequests,
+  authAccounts = null,
+  inviteOrigin = "",
+  issueInvite = false,
   botToken,
+  botUsername = "",
   fetchImpl = globalThis.fetch,
   resolveOwnerUsername = null,
   lookupUsernameOwner = null,
@@ -218,12 +225,42 @@ export async function resolveAccessRequest({
   if (!targetId && accReq.username) {
     targetId = lookupUsernameOwner?.(accReq.username) || "";
   }
+  if ((!targetId || issueInvite || !botToken) && authAccounts) {
+    const issued = authAccounts.issueInvite({
+      actorOwner,
+      preset: {
+        admin: accReq.scope === "admin",
+        note: accReq.username || accReq.rawTarget || "",
+      },
+    });
+    accessRequests.markResolved(accReq.id, { status: "approved", resolvedBy: actorOwner });
+    await updateAccessRequestAdminMessages({
+      botToken,
+      accReq,
+      status: "approved",
+      actorLabel,
+      fetchImpl,
+    });
+    const base = String(inviteOrigin || "").replace(/\/+$/, "");
+    const invitation = base ? `${base}/app/#${issued.token}` : issued.token;
+    return {
+      ok: true,
+      status: "approved",
+      viaInvite: true,
+      inviteId: issued.inviteId,
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+      invitation,
+    };
+  }
   if (!targetId) {
+    const cleanBot = String(botUsername || "").trim().replace(/^@+/, "");
+    const botLabel = cleanBot ? `@${cleanBot}` : "боту Core";
     return {
       ok: false,
       status: 409,
       needsStart: true,
-      error: `ID для ${accReq.username || accReq.rawTarget} пока не найден — пользователь ещё не писал /start боту @KurisuMakise17Bot. Как только напишет, нажми «Одобрить» ещё раз или добавь его ID вручную в Kurisu Admin.`,
+      error: `ID для ${accReq.username || accReq.rawTarget} пока не найден — пользователь ещё не писал /start ${botLabel}. Выдай ему ссылку-приглашение или дождись /start.`,
     };
   }
 
@@ -232,6 +269,10 @@ export async function resolveAccessRequest({
     username: accReq.username || "",
     allowed: true,
     ...(accReq.scope === "admin" ? { admin: true } : {}),
+  });
+  authAccounts?.syncLegacyTelegramUsers?.({
+    allowList: adminService.getAllowList(),
+    getSavedUsername: adminService.getSavedUsername,
   });
   accessRequests.markResolved(accReq.id, { status: "approved", resolvedBy: actorOwner, telegramId: targetId });
   await updateAccessRequestAdminMessages({
@@ -361,6 +402,14 @@ export async function readRawBody(req, maxBytes = 10 * 1024 * 1024) {
 }
 
 export async function readJsonBody(req, maxBytes = 256 * 1024) {
+  const ct = String(req?.headers?.["content-type"] || "").trim().toLowerCase();
+  const isProxied = req?.headers?.["x-amadeus-proxied"] === "1";
+  if (
+    isProxied &&
+    (ct.startsWith("application/x-www-form-urlencoded") || ct.startsWith("multipart/form-data"))
+  ) {
+    throw Object.assign(new Error("Expected application/json"), { status: 415 });
+  }
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {

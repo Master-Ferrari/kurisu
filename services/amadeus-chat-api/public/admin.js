@@ -18,6 +18,21 @@ import {
 } from '/app/modules/limit-chart.js?v=1.0.2';
 import { formatDownloadProgressNotice, saveBlobNative } from '/app/modules/native-download.js?v=1.1.0';
 import { ROUTING_TAB_ID, createRoutingState, buildRoutingTabItems } from '/app/modules/admin-routing.js';
+import {
+  buildAdminLoginItems,
+  buildEmailConfigPayload,
+  buildHubEmailTabRows,
+  createAdminAuthState,
+  createEmailDraftFromMasked,
+  focusAdminLoginPrimary,
+  formatUserAuthMethods,
+  invitesModal,
+  loadAdminAuthConfig,
+  openAdminInvitesModal,
+  resolveHeaderBotUsername,
+  saveHubEmailConfig,
+  testHubEmailConfig,
+} from '/app/modules/admin-auth.js';
 
 function loadAdminPref(key, fallback) {
   try {
@@ -103,17 +118,7 @@ const state = {
   nodeSortBy: 'access', // 'access' | 'name' (used for non-admin node owners)
   nodeFilterBy: 'all', // 'all' | 'granted'
   search: '',
-  loginMode: 'tg',  // 'tg' | 'token'
-  loginStep: 'target', // 'target' | 'code'
-  loginTarget: '',
-  loginDisplay: '',
-  loginCode: '',
-  loginToken: '',
-  loginBusy: false,
-  loginError: '',
-  loginInfo: '',
-  loginCanRequestAccess: false,
-  loginAccessSent: false,
+  ...createAdminAuthState(),
   notice: '',
   noticeTimer: null,
   modal: null,
@@ -276,6 +281,9 @@ async function loadUsers(forceRefresh = false) {
     state.me = { ...me, ...data.me, admin: isAdmin, nodeOwner: ownsNode, ownsWorkspace };
     state.users = data.users || [];
     state.accessRequests = Array.isArray(data.accessRequests) ? data.accessRequests : [];
+    if (Array.isArray(data.invites)) state.invites = data.invites;
+    if (Array.isArray(data.inviteOrigins)) state.inviteOrigins = data.inviteOrigins;
+    if (data.lanEnabled !== undefined) state.inviteLanEnabled = Boolean(data.lanEnabled);
     state.summary = data.summary || state.summary;
     if (data.userDefaults) state.coreDefaults = data.userDefaults;
     if (forceRefresh) state.panels = {};
@@ -292,124 +300,6 @@ async function loadUsers(forceRefresh = false) {
     }
   } finally {
     state.loading = false;
-    draw();
-  }
-}
-
-async function requestAdminCode() {
-  const target = state.loginTarget.trim();
-  if (!target) {
-    state.loginError = 'введи логин Telegram';
-    state.loginCanRequestAccess = false;
-    state.loginInfo = '';
-    draw();
-    setTimeout(() => frame.focus('lg-target'), 0);
-    return;
-  }
-  state.loginBusy = true;
-  state.loginError = '';
-  state.loginInfo = '';
-  state.loginCanRequestAccess = false;
-  state.loginAccessSent = false;
-  draw();
-  try {
-    const res = await api('/admin/auth/request-code', {
-      method: 'POST',
-      body: JSON.stringify({ target }),
-    });
-    state.loginStep = 'code';
-    state.loginDisplay = res.display || target;
-    state.loginCode = '';
-    state.loginError = '';
-    state.loginInfo = '';
-    state.loginBusy = false;
-    draw();
-    setTimeout(() => frame.focus('lg-code'), 0);
-  } catch (err) {
-    state.loginBusy = false;
-    state.loginError = err.message || 'ошибка проверки логина';
-    state.loginCanRequestAccess = Boolean(err?.data?.canRequestAccess);
-    draw();
-    setTimeout(() => frame.focus('lg-target'), 0);
-  }
-}
-
-async function requestAdminAccess() {
-  const target = state.loginTarget.trim();
-  if (!target || state.loginBusy) return;
-  state.loginBusy = true;
-  state.loginError = '';
-  draw();
-  try {
-    const res = await api('/admin/auth/request-access', {
-      method: 'POST',
-      body: JSON.stringify({ target }),
-    });
-    state.loginBusy = false;
-    if (res.alreadyAllowed) {
-      state.loginCanRequestAccess = false;
-      state.loginInfo = res.message || 'права уже есть — запроси код входа!';
-    } else {
-      state.loginAccessSent = true;
-      state.loginCanRequestAccess = false;
-      state.loginInfo = res.message || 'запрос отправлен админам в Telegram.';
-    }
-    draw();
-  } catch (err) {
-    state.loginBusy = false;
-    state.loginError = err.message || 'не удалось отправить запрос админам';
-    draw();
-  }
-}
-
-async function verifyAdminCode() {
-  const target = state.loginTarget.trim();
-  const code = state.loginCode.trim();
-  if (!code) {
-    state.loginError = 'введи код из Telegram';
-    draw();
-    setTimeout(() => frame.focus('lg-code'), 0);
-    return;
-  }
-  state.loginBusy = true;
-  state.loginError = '';
-  state.loginInfo = '';
-  draw();
-  try {
-    await api('/admin/auth/verify-code', {
-      method: 'POST',
-      body: JSON.stringify({ target, code }),
-    });
-    state.loginCode = '';
-    state.loginStep = 'target';
-    state.loginBusy = false;
-    await loadUsers();
-  } catch (err) {
-    state.loginBusy = false;
-    state.loginError = err.message || 'неверный код';
-    draw();
-    setTimeout(() => frame.focus('lg-code'), 0);
-  }
-}
-
-async function loginByToken() {
-  const token = state.loginToken.trim();
-  if (!token) {
-    state.loginError = 'введи токен администратора';
-    draw();
-    return;
-  }
-  state.loginBusy = true;
-  state.loginError = '';
-  draw();
-  try {
-    await api('/admin/auth/login-token', { method: 'POST', body: JSON.stringify({ token }) });
-    state.loginToken = '';
-    await loadUsers();
-  } catch (err) {
-    state.loginError = err.message;
-  } finally {
-    state.loginBusy = false;
     draw();
   }
 }
@@ -547,6 +437,8 @@ async function logout() {
   state.authed = false;
   state.authChecking = false;
   state.users = [];
+  state.accessRequests = [];
+  state.invites = [];
   state.search = '';
   state.filterBy = 'all';
   state.nodeFilterBy = 'all';
@@ -557,7 +449,17 @@ async function logout() {
   state.panels = {};
   state.tab = state.panel = null;
   state.modal = null;
+  state.loginCode = '';
+  state.loginToken = '';
+  state.loginChallengeId = '';
+  state.loginStep = 'target';
+  state.loginRecovery = false;
+  state.loginError = '';
+  state.loginInfo = '';
+  state.loginCanRequestAccess = false;
+  state.loginAccessSent = false;
   draw();
+  void loadAdminAuthConfig({ state, api, draw });
 }
 
 async function refreshActivePanel() {
@@ -623,7 +525,7 @@ async function refreshAccessRequests({ notifyNew = false, silent = true } = {}) 
   }
 }
 
-async function resolveAccessRequestUi(req, decision) {
+async function resolveAccessRequestUi(req, decision, { issueInvite = false } = {}) {
   const m = state.modal;
   if (!req || (m && m.kind === 'access-requests' && m.busyId)) return;
   if (m && m.kind === 'access-requests') {
@@ -631,20 +533,46 @@ async function resolveAccessRequestUi(req, decision) {
     draw();
   }
   try {
+    const payload = { id: req.id, decision };
+    if (issueInvite) {
+      payload.issueInvite = true;
+      if (state.preferredInviteOrigin) payload.origin = state.preferredInviteOrigin;
+    }
     const res = await api('/admin/api/users/access-requests/resolve', {
       method: 'POST',
-      body: JSON.stringify({ id: req.id, decision }),
+      body: JSON.stringify(payload),
     });
     if (Array.isArray(res.accessRequests)) {
       state.accessRequests = res.accessRequests;
     } else {
       state.accessRequests = (state.accessRequests || []).filter(r => r.id !== req.id);
     }
+    if (Array.isArray(res.invites)) {
+      state.invites = res.invites;
+    }
     if (m && m.kind === 'access-requests') m.busyId = null;
-    showNotice(decision === 'approve' ? 'доступ одобрен' : 'запрос отклонён');
     if (decision === 'approve') {
-      await loadUsers();
+      if (res.invitation) {
+        const copied = await copyTextToClipboard(res.invitation);
+        await loadUsers();
+        openAdminInvitesModal({
+          state,
+          api,
+          draw,
+          createdInvite: {
+            inviteId: res.inviteId || '',
+            invitation: res.invitation,
+            expiresAt: res.expiresAt || 0,
+            origin: res.origin || '',
+          },
+        });
+        showNotice(copied ? 'приглашение выдано и скопировано' : 'приглашение выдано');
+      } else {
+        showNotice('доступ одобрен');
+        await loadUsers();
+      }
     } else {
+      showNotice('запрос отклонён');
       draw();
     }
   } catch (err) {
@@ -745,7 +673,7 @@ function getFilteredSortedNodeUsers(panel) {
 
 function getFilteredSortedUsers() {
   const query = state.search.trim().toLowerCase();
-  let list = state.users.filter(u => !query || [u.id, u.username, userNote(u)]
+  let list = state.users.filter(u => !query || [u.id, u.username, u.handle, userNote(u)]
     .some(v => v && String(v).toLowerCase().includes(query)));
   if (state.filterBy === 'limited') list = list.filter(u => u.allowed && (u.limits?.enabled || u.limits?.restrictModels));
   if (state.filterBy === 'allowed') list = list.filter((u) => u.allowed);
@@ -838,209 +766,17 @@ function buildCheckingItems() {
 }
 
 function buildLoginItems() {
-  const cols = state.cols;
-  const rows = state.rows;
-  const items = [];
-  buildHeaderBar(items);
-
-  const w = Math.min(cols - 2, 56);
-  const innerW = Math.max(20, w - 6);
-  const isToken = state.loginMode === 'token';
-  const step = state.loginStep || 'target';
-  const errLines = state.loginError ? wrapWords('✗ ' + state.loginError, innerW).slice(0, 3) : [];
-  const infoLines = state.loginInfo ? wrapWords('✦ ' + state.loginInfo, innerW).slice(0, 4) : [];
-  const showReqBtn = !isToken && step === 'target' && state.loginCanRequestAccess && !state.loginAccessSent;
-
-  let extraH = 0;
-  if (errLines.length) extraH += 1 + errLines.length;
-  if (showReqBtn) extraH += 2;
-  if (infoLines.length) extraH += 1 + infoLines.length;
-  const h = 9 + extraH;
-  const x = Math.floor((cols - w) / 2);
-  const y = Math.max(2, Math.floor((rows - h) / 2));
-
-  const title = isToken
-    ? 'вход по токену'
-    : step === 'target'
-      ? 'вход'
-      : 'код из Telegram';
-
-  items.push({ id: 'lg-box', type: 'box', x, y, width: w, height: h, title, color: PALETTE.muted });
-
-  if (isToken) {
-    const backTxt = w < 42 ? '[назад]' : '[через ТГ]';
-    items.push(
-      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'токен администратора', color: PALETTE.muted },
-      {
-        id: 'lg-token',
-        type: 'input',
-        inputType: 'password',
-        x: x + 3,
-        y: y + 4,
-        width: innerW,
-        value: state.loginToken,
-        placeholder: 'ka_...',
-        label: 'токен администратора',
-        maxLength: 128,
-        onInput: (v) => { state.loginToken = v; },
-        onSubmit: () => loginByToken(),
-      },
-      {
-        id: 'lg-ok',
-        type: 'button',
-        x: x + 3,
-        y: y + 6,
-        text: state.loginBusy ? '[проверка…]' : '[войти]',
-        disabled: state.loginBusy,
-        onActivate: () => loginByToken(),
-      },
-      {
-        id: 'lg-mode-tg',
-        type: 'button',
-        x: x + w - textWidth(backTxt) - 3,
-        y: y + 6,
-        text: backTxt,
-        onActivate: () => {
-          state.loginMode = 'tg';
-          state.loginStep = 'target';
-          state.loginError = '';
-          state.loginInfo = '';
-          draw();
-          setTimeout(() => frame.focus('lg-target'), 0);
-        },
-      }
-    );
-  } else if (step === 'target') {
-    const tokTxt = '[по токену]';
-    items.push(
-      { id: 'lg-lbl', type: 'text', x: x + 3, y: y + 2, width: innerW, text: 'логин в ТГ', color: PALETTE.muted },
-      {
-        id: 'lg-target',
-        type: 'input',
-        x: x + 3,
-        y: y + 4,
-        width: innerW,
-        value: state.loginTarget,
-        placeholder: '@username',
-        label: 'логин Telegram',
-        maxLength: 80,
-        onInput: (v) => {
-          state.loginTarget = v;
-          if (state.loginError || state.loginCanRequestAccess || state.loginInfo || state.loginAccessSent) {
-            state.loginError = '';
-            state.loginInfo = '';
-            state.loginCanRequestAccess = false;
-            state.loginAccessSent = false;
-            draw();
-          }
-        },
-        onSubmit: () => requestAdminCode(),
-      },
-      {
-        id: 'lg-req',
-        type: 'button',
-        x: x + 3,
-        y: y + 6,
-        text: state.loginBusy ? '[отправка…]' : w < 36 ? '[код]' : '[получить код]',
-        disabled: state.loginBusy,
-        onActivate: () => requestAdminCode(),
-      },
-      {
-        id: 'lg-mode-tok',
-        type: 'button',
-        x: x + w - textWidth(tokTxt) - 3,
-        y: y + 6,
-        text: tokTxt,
-        onActivate: () => {
-          state.loginMode = 'token';
-          state.loginError = '';
-          state.loginInfo = '';
-          state.loginCanRequestAccess = false;
-          draw();
-          setTimeout(() => frame.focus('lg-token'), 0);
-        },
-      }
-    );
-  } else {
-    items.push(
-      {
-        id: 'lg-sub',
-        type: 'text',
-        x: x + 3,
-        y: y + 2,
-        width: innerW,
-        text: fitText('код в ЛС · ' + (state.loginDisplay || state.loginTarget), innerW, true),
-        color: PALETTE.muted,
-      },
-      {
-        id: 'lg-code',
-        type: 'input',
-        x: x + 3,
-        y: y + 4,
-        width: innerW,
-        value: state.loginCode,
-        placeholder: '123456',
-        label: 'код из Telegram',
-        maxLength: 16,
-        onInput: (v) => {
-          state.loginCode = v;
-          if (state.loginError) {
-            state.loginError = '';
-            draw();
-          }
-        },
-        onSubmit: () => verifyAdminCode(),
-      },
-      {
-        id: 'lg-verify',
-        type: 'button',
-        x: x + 3,
-        y: y + 6,
-        text: state.loginBusy ? '[проверка…]' : '[войти]',
-        disabled: state.loginBusy,
-        onActivate: () => verifyAdminCode(),
-      }
-    );
-  }
-
-  let curY = y + 8;
-  errLines.forEach((line, i) => {
-    items.push({
-      id: `lg-err-${i}`,
-      type: 'text',
-      x: x + 3,
-      y: curY++,
-      width: innerW,
-      text: line,
-      color: PALETTE.negative,
-    });
+  return buildAdminLoginItems({
+    state,
+    PALETTE,
+    frame,
+    api,
+    draw,
+    loadUsers,
+    showNotice,
+    buildHeaderBar,
+    buildFooterBar,
   });
-  if (showReqBtn) {
-    curY++;
-    items.push({
-      id: 'lg-ask-access',
-      type: 'button',
-      x: x + 3,
-      y: curY,
-      text: state.loginBusy ? '[отправка…]' : '[запросить доступ]',
-      disabled: state.loginBusy,
-      onActivate: () => requestAdminAccess(),
-    });
-    curY += 2;
-  }
-  infoLines.forEach((line, i) => {
-    items.push({
-      id: `lg-info-${i}`,
-      type: 'text',
-      x: x + 3,
-      y: curY++,
-      width: innerW,
-      text: line,
-      color: PALETTE.green,
-    });
-  });
-  buildFooterBar(items, false);
-  return items;
 }
 
 // FrameMono centers a grid of at least 76 columns, even on phones.
@@ -2247,11 +1983,13 @@ function accessRequestsModal(m) {
       const y = idx * stride;
       const busy = Boolean(m.busyId);
       const isThisBusy = m.busyId === req.id;
-      const scopeTag = req.scope === 'admin' ? 'ADMIN · ' : '';
+      const tgBotEnabled = state.authConfig ? Boolean(state.authConfig?.methods?.telegram?.enabled) : true;
+      const needsInviteOnly = !req.telegramId || !tgBotEnabled;
+      const scopeTag = req.scope === 'admin' ? 'админ · ' : '';
       const who = req.username
         ? `${req.username}${req.telegramId ? ' · ' + req.telegramId : ''}`
         : req.telegramId
-          ? `ID ${req.telegramId}`
+          ? `id ${req.telegramId}`
           : req.display || req.rawTarget || req.id;
       const ts = formatDateTime(req.createdAt);
       const tsW = textWidth(ts);
@@ -2264,15 +2002,24 @@ function accessRequestsModal(m) {
         rows.push(caption('ar-ts-' + req.id, 2 + inner - tsW, y, tsW, ts, PALETTE.muted));
       }
 
-      const appText = isThisBusy ? '[…]' : '[одобрить]';
-      const denyText = '[отклонить]';
+      const tightRow = inner < 28;
+      const appText = isThisBusy ? '[…]' : (tightRow ? '[одобр.]' : '[одобрить]');
+      const invText = '[приглос]';
+      const denyText = inner < 32 ? '[откл.]' : '[отклонить]';
       const appW = textWidth(appText);
-      const denyX = 2 + appW + 1;
+      const invX = 2 + appW + 1;
+      const invW = textWidth(invText);
+      const denyX = invX + invW + 1;
       rows.push(
-        action('ar-approve-' + req.id, 2, y + 1, appText, () => resolveAccessRequestUi(req, 'approve'), {
+        action('ar-approve-' + req.id, 2, y + 1, appText, () => resolveAccessRequestUi(req, 'approve', { issueInvite: needsInviteOnly }), {
           color: PALETTE.positive,
           disabled: busy,
-          label: 'одобрить ' + who,
+          label: needsInviteOnly ? 'одобрить ссылкой-приглашением ' + who : 'одобрить ' + who,
+        }),
+        action('ar-invite-' + req.id, invX, y + 1, invText, () => resolveAccessRequestUi(req, 'approve', { issueInvite: true }), {
+          color: PALETTE.muted,
+          disabled: busy,
+          label: 'выдать приглашение ' + who,
         }),
         action('ar-deny-' + req.id, denyX, y + 1, denyText, () => resolveAccessRequestUi(req, 'deny'), {
           color: PALETTE.muted,
@@ -2281,8 +2028,8 @@ function accessRequestsModal(m) {
         }),
       );
       const hintX = denyX + textWidth(denyText) + 2;
-      if (!req.telegramId && hintX + 9 <= 2 + inner) {
-        rows.push(caption('ar-nostart-' + req.id, hintX, y + 1, 2 + inner - hintX, 'нет /start', PALETTE.dim));
+      if (!req.telegramId && hintX + 10 <= 2 + inner) {
+        rows.push(caption('ar-nostart-' + req.id, hintX, y + 1, 2 + inner - hintX, tgBotEnabled ? 'нет /start' : 'через приглос', PALETTE.dim));
       }
       if (idx < list.length - 1) {
         rows.push({
@@ -2329,6 +2076,22 @@ function buildModalOverlay() {
   if (!m) return null;
 
   if (m.kind === 'hub-settings') return hubSettingsModal(m);
+  if (m.kind === 'invites') {
+    return invitesModal(m, {
+      state,
+      PALETTE,
+      frame,
+      api,
+      draw,
+      showNotice,
+      copyTextToClipboard,
+      formatDateTime,
+      modalCloseBtn,
+      rightActions,
+      action,
+      caption,
+    });
+  }
   if (m.kind === 'access-requests') return accessRequestsModal(m);
   if (m.kind === 'user-note' && m.user) return userNoteModal(m);
   if (m.kind === 'core-defaults') return coreDefaultsModal(m);
@@ -2626,14 +2389,29 @@ function buildModalOverlay() {
     const footer = (...buttons) => rightActions(items, w - 2, h - 1, buttons);
     const save = (id, fn) => action(id, 0, 0, '[сохранить]', fn, { disabled: !u.allowed });
     if (tab === 'profile') {
-      pair('id', 6, 'ID', u.id);
+      pair('id', 6, 'id', u.id);
       pair('active', 7, inner < 30 ? 'активен' : 'активность', formatDateTime(usage.lastActiveAt));
-      line('nl', 9, 'заметка');
-      input('ud-note', 'note', 10, 'заметка', u.note || '', inner, saveNote);
-      line('storage', 12, 'диск · ' + fmtBytes(stInfo.usedBytes) + ' из ' + fmtBytes(stInfo.quotaBytes));
-      line('quota-name', 14, 'квота в МБ');
-      input('ud-quota', 'quotaMb', 14, 'квота в МБ', defaultQuotaMb, 8, saveQuota);
-      items.push(action('ud-qsave', 3, 16, '[задать квоту]', saveQuota, { disabled: !u.allowed }));
+      const authSummary = formatUserAuthMethods(u, Math.max(6, inner - 6));
+      const hasLinkedAuth = Boolean(
+        u.authMethods?.totp?.linked || u.authMethods?.email?.linked || u.authMethods?.telegram?.linked
+      );
+      items.push({
+        id: 'ud-auth-methods',
+        type: 'rich',
+        x: 3,
+        y: 8,
+        width: inner,
+        runs: [
+          { text: 'вход: ', color: PALETTE.muted },
+          { text: authSummary, color: hasLinkedAuth ? PALETTE.foreground : PALETTE.dim },
+        ],
+      });
+      line('nl', 10, 'заметка');
+      input('ud-note', 'note', 11, 'заметка', u.note || '', inner, saveNote);
+      line('storage', 13, 'диск · ' + fmtBytes(stInfo.usedBytes) + ' из ' + fmtBytes(stInfo.quotaBytes));
+      line('quota-name', 15, 'квота в мб');
+      input('ud-quota', 'quotaMb', 15, 'квота в мб', defaultQuotaMb, 8, saveQuota);
+      items.push(action('ud-qsave', 3, 17, '[задать квоту]', saveQuota, { disabled: !u.allowed }));
       footer(action('ud-nodes', 0, 0, '[ноды]', () => nodeAction(m, 'list'), { disabled: !u.allowed }),
         action('ud-nsave', 0, 0, w < 34 ? '[сохранить]' : '[сохранить заметку]', saveNote));
     } else if (tab === 'rights') {
@@ -3327,6 +3105,12 @@ function normalizeUiUpdateMode(raw) {
 function applyCoreSettingsToModal(m, s) {
   const prevSafeRestart = m.settings?.safeRestart || null;
   m.settings = { ...s, safeRestart: s?.safeRestart || s?.restart || prevSafeRestart };
+  if (typeof s?.botUsername === 'string') {
+    state.coreBotUsername = s.botUsername.trim().replace(/^@+/, '');
+  }
+  if (s?.email && !m.emailDirty) {
+    m.email = createEmailDraftFromMasked(s.email);
+  }
   if (!s?.supported) return;
   m.domains = Array.isArray(s.domains) ? [...s.domains] : (s.domain ? [s.domain] : []);
   m.lanEnabled = Boolean(s.lanEnabled);
@@ -3497,12 +3281,19 @@ async function openHub() {
     busy: '',
     restarting: false,
     logsText: null,
+    email: createEmailDraftFromMasked(null),
+    emailDirty: false,
+    emailTestTo: '',
   };
   state.modal = m;
   draw();
   try {
     const settings = await api('/admin/api/core/settings');
     const cfg = settings.hub || await api('/admin/api/hub');
+    if (!settings?.email) {
+      const emRes = await api('/admin/api/core/email').catch(() => null);
+      if (emRes?.email) settings.email = emRes.email;
+    }
     if (state.modal !== m) return;
     applyCoreSettingsToModal(m, settings);
     applyHubStatusToModal(m, { ...cfg, safeRestart: settings.safeRestart });
@@ -3561,10 +3352,12 @@ function hubSettingsModal(m) {
   const tabSpecs = coreSupported
     ? [
         { key: 'access', full: 'адреса и доступ', short: 'доступ' },
+        { key: 'email', full: 'почта', short: 'почта' },
         { key: 'hub', full: 'хаб и обновления', short: 'хаб' },
         { key: 'service', full: 'обслуживание', short: 'сервис' },
       ]
     : [
+        { key: 'email', full: 'почта', short: 'почта' },
         { key: 'hub', full: 'хаб и обновления', short: 'хаб' },
         { key: 'service', full: 'обслуживание', short: 'сервис' },
       ];
@@ -3731,7 +3524,7 @@ function hubSettingsModal(m) {
     setStatus('подготовка бэкапа бд…', 'muted');
     draw();
     try {
-      const res = await fetch(ADMIN_BASE + '/api/backup/db', { credentials: 'include' });
+      const res = await fetch(ADMIN_BASE + '/api/backup/db', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
         throw new Error(d.error || `HTTP ${res.status}`);
@@ -3878,6 +3671,16 @@ function hubSettingsModal(m) {
     setStatus('сохранение…', 'muted');
     draw();
     try {
+      if (m.emailDirty) {
+        const emRes = await api('/admin/api/core/email', {
+          method: 'POST',
+          body: JSON.stringify({ email: buildEmailConfigPayload(m.email) }),
+        });
+        if (emRes?.email) {
+          m.email = createEmailDraftFromMasked(emRes.email);
+        }
+        m.emailDirty = false;
+      }
       const savedHub = await api('/admin/api/hub', { method: 'POST', body: JSON.stringify(hubBody) });
       let restarted = false;
       if (coreSupported) {
@@ -3897,6 +3700,7 @@ function hubSettingsModal(m) {
         applyCoreSettingsToModal(m, coreRes);
       }
       applyHubStatusToModal(m, { ...savedHub, safeRestart: m.settings?.safeRestart || savedHub.safeRestart || null });
+      void loadAdminAuthConfig({ state, api, draw });
       if (state.modal !== m) return;
       m.busy = '';
       if (restarted) {
@@ -4241,6 +4045,24 @@ function hubSettingsModal(m) {
       m.poll = !m.poll;
       draw();
     });
+  } else if (tab === 'email') {
+    buildHubEmailTabRows(m, {
+      rows,
+      lx,
+      inner,
+      busy,
+      PALETTE,
+      draw,
+      nextR: () => r++,
+      addGap: () => {
+        r++;
+      },
+      pushText,
+      pushDivider,
+      pushButtonWrap,
+      onSaveEmail: () => saveHubEmailConfig(m, { state, api, draw, setStatus }),
+      onTestEmail: () => testHubEmailConfig(m, { state, api, draw, setStatus }),
+    });
   } else if (tab === 'hub') {
     pushText('hs-hub-url-lbl', 'адрес хаба', PALETTE.muted);
     rows.push({
@@ -4563,12 +4385,16 @@ function buildHeaderBar(items) {
   const { cols } = state;
   const narrow = cols < 68;
   const appText = narrow ? '[Amadeus]' : '[webapp: Amadeus]';
-  const tgText = narrow ? '[tg]' : '[tg: @KurisuMakise17Bot]';
-  const showBot = typeof document === 'undefined' || !document.querySelector?.('meta[name="core-only"]');
-  const tgW = showBot ? textWidth(tgText) : 0;
   const appW = textWidth(appText);
+  const botUsername = resolveHeaderBotUsername(state);
+  const showBot = Boolean(botUsername);
+  const tgFull = showBot ? `[tg: @${botUsername}]` : '';
+  const tgText = !showBot
+    ? ''
+    : (narrow || textWidth(tgFull) > Math.max(12, cols - appW - 14) ? '[tg]' : tgFull);
+  const tgW = showBot ? textWidth(tgText) : 0;
   const tgX = Math.max(1, cols - 1 - tgW);
-  const appX = Math.max(1, tgX - 1 - appW);
+  const appX = showBot ? Math.max(1, tgX - 1 - appW) : Math.max(1, cols - 1 - appW);
   const brand = 'Kurisu';
   const brandW = Math.min(textWidth(brand), Math.max(4, appX - 2));
   items.push(
@@ -4591,33 +4417,33 @@ function buildHeaderBar(items) {
       );
     }
   }
-  items.push(
-    {
-      id: 'tb-app',
-      type: 'link',
-      x: appX,
-      y: 0,
-      text: appText,
-      href: '/app/',
-      color: PALETTE.muted,
-      label: 'открыть Amadeus',
-    },
-    {
+  items.push({
+    id: 'tb-app',
+    type: 'link',
+    x: appX,
+    y: 0,
+    text: appText,
+    href: '/app/',
+    color: PALETTE.muted,
+    label: 'открыть Amadeus',
+  });
+  if (showBot) {
+    const tgHref = `https://t.me/${botUsername}`;
+    items.push({
       id: 'tb-tg',
       type: 'link',
       x: tgX,
       y: 0,
       text: tgText,
-      href: 'https://t.me/KurisuMakise17Bot',
+      href: tgHref,
       color: PALETTE.muted,
-      label: 'открыть @KurisuMakise17Bot в Telegram',
+      label: `открыть @${botUsername} в telegram`,
       onActivate: (e) => {
         e?.preventDefault?.();
-        window.open('https://t.me/KurisuMakise17Bot', '_blank', 'noopener');
+        window.open(tgHref, '_blank', 'noopener');
       },
-    },
-  );
-  if (!showBot) items.pop();
+    });
+  }
 }
 
 function buildFooterBar(items, showAuth = true) {
@@ -5387,11 +5213,25 @@ function buildSettingsIsland(items, x, y, w, h, refresh, plotRows = 5) {
       color: PALETTE.muted,
       dividers: [2],
     });
-    const addText = w < 44 ? '[+ контакт]' : '[+ добавить контакт]';
-    items.push(action('cfg-add-user', ix, y + 1, addText, addContact, { color: PALETTE.positive, label: 'добавить контакт' }));
-    const tokText = w < 54 ? '[мой токен]' : '[выдать токен админа]';
+    const invText = w < 32 ? '[+ приглос]' : '[+ пригласить]';
+    const invW = textWidth(invText);
+    items.push(
+      action('cfg-invites', ix, y + 1, invText, () => openAdminInvitesModal({ state, api, draw }), {
+        color: PALETTE.positive,
+        label: 'приглашения пользователей',
+      })
+    );
+    const btnGap = w >= 52 ? 2 : 1;
+    const addX = ix + invW + btnGap;
+    const addText = '[+ контакт]';
+    const addW = textWidth(addText);
+    if (addX + addW <= x + w - 2) {
+      items.push(action('cfg-add-user', addX, y + 1, addText, addContact, { color: PALETTE.muted, label: 'добавить контакт' }));
+    }
+    const tokText = w < 64 ? '[мой токен]' : '[выдать токен админа]';
     const tokW = textWidth(tokText);
-    if (ix + textWidth(addText) + 2 + tokW <= x + w - 2) {
+    const leftUsedEnd = addX + addW <= x + w - 2 ? addX + addW : ix + invW;
+    if (leftUsedEnd + 2 + tokW <= x + w - 2) {
       items.push(action('cfg-issue-tok', x + w - 2 - tokW, y + 1, tokText,
         () => issueTokenForAdmin(state.me.owner), { label: 'выдать токен администратора' }));
     }
@@ -5948,10 +5788,13 @@ window.addEventListener('resize', () => {
 async function init() {
   await frame.fontReady;
   draw();
-  await loadUsers();
+  await Promise.all([
+    loadAdminAuthConfig({ state, api, draw }),
+    loadUsers(),
+  ]);
   state.authChecking = false;
   draw();
-  if (!state.authed) setTimeout(() => frame.focus('lg-target'), 0);
+  if (!state.authed) setTimeout(() => focusAdminLoginPrimary(state, frame), 0);
   if (typeof setInterval === 'function') {
     setInterval(() => {
       if (state.authed && state.me?.admin && (typeof document === 'undefined' || !document.hidden)) {

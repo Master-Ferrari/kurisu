@@ -219,7 +219,7 @@ const BRIDGE_JS = String.raw`(() => {
         btn.textContent = 'выйти';
       } else {
         label.textContent = 'Amadeus';
-        btn.textContent = opts.loginLabel || 'войти через telegram';
+        btn.textContent = opts.loginLabel || 'войти';
       }
     }
 
@@ -547,16 +547,41 @@ const SHELL_JS = `(() => {
   const pagePath = document.querySelector('meta[name="amadeus-page-path"]')?.content || location.pathname;
   const frame = document.getElementById('amadeus-page-frame');
   const modal = document.getElementById('amadeus-auth-modal');
-  const targetInput = document.getElementById('am-target');
-  const codeInput = document.getElementById('am-code');
-  const codeWrap = document.getElementById('am-code-wrap');
   const statusEl = document.getElementById('am-status');
-  const sendBtn = document.getElementById('am-send');
-  const verifyBtn = document.getElementById('am-verify');
   const ssoBtn = document.getElementById('am-sso');
   const closeBtn = document.getElementById('am-close');
 
+  const tabTotp = document.getElementById('am-tab-totp');
+  const tabTg = document.getElementById('am-tab-tg');
+  const tabEmail = document.getElementById('am-tab-email');
+  const paneTotp = document.getElementById('am-pane-totp');
+  const paneTg = document.getElementById('am-pane-tg');
+  const paneEmail = document.getElementById('am-pane-email');
+
+  const totpHandle = document.getElementById('am-totp-handle');
+  const totpCode = document.getElementById('am-totp-code');
+  const totpSubmit = document.getElementById('am-totp-submit');
+  const totpRecToggle = document.getElementById('am-totp-rec');
+
+  const tgHint = document.getElementById('am-tg-hint');
+  const tgTarget = document.getElementById('am-tg-target');
+  const tgSend = document.getElementById('am-tg-send');
+  const tgCodeWrap = document.getElementById('am-tg-code-wrap');
+  const tgCode = document.getElementById('am-tg-code');
+  const tgVerify = document.getElementById('am-tg-verify');
+
+  const emailTarget = document.getElementById('am-email-target');
+  const emailSend = document.getElementById('am-email-send');
+  const emailCodeWrap = document.getElementById('am-email-code-wrap');
+  const emailCode = document.getElementById('am-email-code');
+  const emailVerify = document.getElementById('am-email-verify');
+
   let loginResolver = null;
+  let activeMethod = 'totp';
+  let useRecovery = false;
+  let emailChallengeId = '';
+  let botUsername = '';
+  let configLoaded = false;
 
   async function apiJson(url, opts = {}) {
     const res = await fetch(url, {
@@ -565,14 +590,49 @@ const SHELL_JS = `(() => {
       ...opts,
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || ('http ' + res.status));
+    if (!res.ok) throw new Error((data.error || ('http ' + res.status)).toLowerCase());
     return data;
   }
 
   function setStatus(text, isErr) {
     if (!statusEl) return;
-    statusEl.textContent = text || '';
+    statusEl.textContent = text ? String(text).toLowerCase() : '';
     statusEl.style.color = isErr ? '#ff6b98' : '#9b83ad';
+  }
+
+  function setMethod(method) {
+    activeMethod = method;
+    setStatus('');
+    if (tabTotp) tabTotp.classList.toggle('is-active', method === 'totp');
+    if (tabTg) tabTg.classList.toggle('is-active', method === 'tg');
+    if (tabEmail) tabEmail.classList.toggle('is-active', method === 'email');
+    if (paneTotp) paneTotp.hidden = method !== 'totp';
+    if (paneTg) paneTg.hidden = method !== 'tg';
+    if (paneEmail) paneEmail.hidden = method !== 'email';
+    if (method === 'totp' && totpHandle) totpHandle.focus();
+    if (method === 'tg' && tgTarget) tgTarget.focus();
+    if (method === 'email' && emailTarget) emailTarget.focus();
+  }
+
+  async function ensureAuthConfig() {
+    if (configLoaded) return;
+    configLoaded = true;
+    try {
+      const cfg = await apiJson('/_page-api/auth/config');
+      const methods = cfg?.methods || {};
+      const totpOn = methods.totp?.enabled !== false;
+      const tgOn = Boolean(methods.telegram?.enabled);
+      const emailOn = Boolean(methods.email?.enabled);
+      botUsername = String(methods.telegram?.botUsername || '').trim().replace(/^@+/, '').toLowerCase();
+      if (tabTotp) tabTotp.hidden = !totpOn;
+      if (tabTg) tabTg.hidden = !tgOn;
+      if (tabEmail) tabEmail.hidden = !emailOn;
+      if (tgHint) {
+        tgHint.textContent = botUsername ? ('код от бота @' + botUsername) : 'код из telegram';
+      }
+      if (!totpOn && tgOn) setMethod('tg');
+      else if (!totpOn && emailOn) setMethod('email');
+    } catch {}
   }
 
   function openLoginModal() {
@@ -580,10 +640,14 @@ const SHELL_JS = `(() => {
       if (loginResolver) loginResolver(null);
       loginResolver = resolve;
       setStatus('');
-      if (codeWrap) codeWrap.hidden = true;
-      if (codeInput) codeInput.value = '';
+      if (tgCodeWrap) tgCodeWrap.hidden = true;
+      if (tgCode) tgCode.value = '';
+      if (emailCodeWrap) emailCodeWrap.hidden = true;
+      if (emailCode) emailCode.value = '';
+      if (totpCode) totpCode.value = '';
       if (modal) modal.hidden = false;
-      if (targetInput) targetInput.focus();
+      void ensureAuthConfig();
+      setMethod(activeMethod);
     });
   }
 
@@ -597,53 +661,145 @@ const SHELL_JS = `(() => {
     if (r) r(user);
   }
 
+  async function completePageLogin() {
+    const user = await apiJson('/_page-api/' + encodeURIComponent(pageId) + '/me');
+    finishLogin(user);
+  }
+
+  if (tabTotp) tabTotp.addEventListener('click', () => setMethod('totp'));
+  if (tabTg) tabTg.addEventListener('click', () => setMethod('tg'));
+  if (tabEmail) tabEmail.addEventListener('click', () => setMethod('email'));
+
   if (closeBtn) closeBtn.addEventListener('click', () => finishLogin(null));
   if (ssoBtn) {
     ssoBtn.addEventListener('click', () => {
       location.href = '/app/page-sso?next=' + encodeURIComponent(pagePath);
     });
   }
-  if (sendBtn) {
-    sendBtn.addEventListener('click', async () => {
-      const target = (targetInput?.value || '').trim();
-      if (!target) { setStatus('введите @username или telegram id', true); return; }
-      sendBtn.disabled = true;
-      setStatus('отправка кода в telegram…');
-      try {
-        const res = await apiJson('/_page-api/auth/request-code', {
-          method: 'POST',
-          body: JSON.stringify({ target }),
-        });
-        setStatus(res.message || 'код отправлен в telegram (@KurisuMakise17Bot)');
-        if (codeWrap) codeWrap.hidden = false;
-        if (codeInput) codeInput.focus();
-      } catch (err) {
-        setStatus(err.message, true);
-      } finally {
-        sendBtn.disabled = false;
+
+  if (totpRecToggle) {
+    totpRecToggle.addEventListener('click', () => {
+      useRecovery = !useRecovery;
+      if (totpCode) {
+        totpCode.value = '';
+        totpCode.placeholder = useRecovery ? 'XXXX-XXXX-XXXX' : 'код 2fa';
+        totpCode.focus();
       }
+      totpRecToggle.textContent = useRecovery ? 'ввести код 2fa' : 'резервный код';
+      setStatus('');
     });
   }
-  if (verifyBtn) {
-    verifyBtn.addEventListener('click', async () => {
-      const code = (codeInput?.value || '').trim();
-      if (!code) { setStatus('введите код из telegram', true); return; }
-      verifyBtn.disabled = true;
-      setStatus('проверка кода…');
-      try {
-        await apiJson('/_page-api/auth/verify-code', {
-          method: 'POST',
-          body: JSON.stringify({ code }),
-        });
-        const user = await apiJson('/_page-api/' + encodeURIComponent(pageId) + '/me');
-        finishLogin(user);
-      } catch (err) {
-        setStatus(err.message, true);
-      } finally {
-        verifyBtn.disabled = false;
-      }
-    });
+
+  async function submitTotp() {
+    const handle = (totpHandle?.value || '').trim();
+    const code = (totpCode?.value || '').trim();
+    if (!handle) { setStatus('введите ник', true); totpHandle?.focus(); return; }
+    if (!code) { setStatus(useRecovery ? 'введите резервный код' : 'введите код 2fa', true); totpCode?.focus(); return; }
+    if (totpSubmit) totpSubmit.disabled = true;
+    setStatus('проверка…');
+    try {
+      const endpoint = useRecovery ? '/_page-api/auth/login-recovery' : '/_page-api/auth/login-totp';
+      await apiJson(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ handle, code, scope: 'page' }),
+      });
+      await completePageLogin();
+    } catch (err) {
+      setStatus(err.message, true);
+    } finally {
+      if (totpSubmit) totpSubmit.disabled = false;
+    }
   }
+  if (totpSubmit) totpSubmit.addEventListener('click', submitTotp);
+  if (totpHandle) totpHandle.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); totpCode?.focus(); } });
+  if (totpCode) totpCode.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void submitTotp(); } });
+
+  async function requestTg() {
+    const target = (tgTarget?.value || '').trim();
+    if (!target) { setStatus('введите ник или @username', true); tgTarget?.focus(); return; }
+    if (tgSend) tgSend.disabled = true;
+    setStatus('отправка кода в telegram…');
+    try {
+      const res = await apiJson('/_page-api/auth/request-code', {
+        method: 'POST',
+        body: JSON.stringify({ target }),
+      });
+      const fallbackMsg = botUsername ? ('код отправлен в telegram (@' + botUsername + ')') : 'код отправлен в telegram';
+      setStatus(res.message || fallbackMsg);
+      if (tgCodeWrap) tgCodeWrap.hidden = false;
+      if (tgCode) tgCode.focus();
+    } catch (err) {
+      setStatus(err.message, true);
+    } finally {
+      if (tgSend) tgSend.disabled = false;
+    }
+  }
+
+  async function verifyTg() {
+    const target = (tgTarget?.value || '').trim();
+    const code = (tgCode?.value || '').trim();
+    if (!code) { setStatus('введите код из telegram', true); tgCode?.focus(); return; }
+    if (tgVerify) tgVerify.disabled = true;
+    setStatus('проверка кода…');
+    try {
+      await apiJson('/_page-api/auth/verify-code', {
+        method: 'POST',
+        body: JSON.stringify({ target, code }),
+      });
+      await completePageLogin();
+    } catch (err) {
+      setStatus(err.message, true);
+    } finally {
+      if (tgVerify) tgVerify.disabled = false;
+    }
+  }
+  if (tgSend) tgSend.addEventListener('click', requestTg);
+  if (tgVerify) tgVerify.addEventListener('click', verifyTg);
+  if (tgTarget) tgTarget.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void requestTg(); } });
+  if (tgCode) tgCode.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void verifyTg(); } });
+
+  async function requestEmail() {
+    const target = (emailTarget?.value || '').trim();
+    if (!target) { setStatus('введите почту или ник', true); emailTarget?.focus(); return; }
+    if (emailSend) emailSend.disabled = true;
+    setStatus('отправка письма…');
+    try {
+      const res = await apiJson('/_page-api/auth/email/request-code', {
+        method: 'POST',
+        body: JSON.stringify({ target, scope: 'page' }),
+      });
+      emailChallengeId = res.challengeId || '';
+      setStatus(res.message || ('код отправлен на ' + (res.maskedEmail || 'почту')));
+      if (emailCodeWrap) emailCodeWrap.hidden = false;
+      if (emailCode) emailCode.focus();
+    } catch (err) {
+      setStatus(err.message, true);
+    } finally {
+      if (emailSend) emailSend.disabled = false;
+    }
+  }
+
+  async function verifyEmail() {
+    const code = (emailCode?.value || '').trim();
+    if (!code) { setStatus('введите код из письма', true); emailCode?.focus(); return; }
+    if (emailVerify) emailVerify.disabled = true;
+    setStatus('проверка кода…');
+    try {
+      await apiJson('/_page-api/auth/email/verify-code', {
+        method: 'POST',
+        body: JSON.stringify({ challengeId: emailChallengeId, code, scope: 'page' }),
+      });
+      await completePageLogin();
+    } catch (err) {
+      setStatus(err.message, true);
+    } finally {
+      if (emailVerify) emailVerify.disabled = false;
+    }
+  }
+  if (emailSend) emailSend.addEventListener('click', requestEmail);
+  if (emailVerify) emailVerify.addEventListener('click', verifyEmail);
+  if (emailTarget) emailTarget.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void requestEmail(); } });
+  if (emailCode) emailCode.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void verifyEmail(); } });
 
   window.addEventListener('message', async (ev) => {
     if (!frame || ev.source !== frame.contentWindow) return;
@@ -734,15 +890,21 @@ function renderShellHtml({ pageId, title, pagePath }) {
   html,body{margin:0;padding:0;height:100%;background:#130e20;overflow:hidden}
   #amadeus-page-frame{display:block;border:0;width:100%;height:100dvh;background:#fff}
   #amadeus-auth-modal{position:fixed;inset:0;z-index:9999;background:rgba(12,8,22,.78);display:flex;align-items:center;justify-content:center;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#eee2ee}
-  #amadeus-auth-modal[hidden]{display:none}
-  .am-card{width:min(380px,92vw);background:#1b132e;border:1px solid #594473;border-radius:8px;padding:18px;box-sizing:border-box}
+  #amadeus-auth-modal[hidden],.am-pane[hidden],.am-row[hidden],.am-btn[hidden]{display:none}
+  .am-card{width:min(390px,92vw);background:#1b132e;border:1px solid #594473;border-radius:8px;padding:18px;box-sizing:border-box}
   .am-title{font-size:14px;font-weight:700;margin:0 0 6px}
   .am-sub{font-size:12px;color:#9b83ad;margin:0 0 14px}
+  .am-tabs{display:flex;gap:6px;margin:8px 0 10px;flex-wrap:wrap}
+  .am-tab{flex:1;min-width:64px;text-align:center;padding:6px 10px}
+  .am-tab.is-active{border-color:#8ee0a8;color:#8ee0a8}
+  .am-hint{font-size:11px;color:#9b83ad;margin:4px 0}
   .am-row{display:flex;gap:8px;margin:8px 0}
   .am-input{flex:1;min-width:0;font:inherit;font-size:13px;padding:8px 10px;border-radius:5px;border:1px solid #594473;background:#130e20;color:#eee2ee}
   .am-btn{font:inherit;font-size:12px;padding:8px 12px;border-radius:5px;border:1px solid #6e5882;background:#261b40;color:#eee2ee;cursor:pointer}
-  .am-btn:hover{border-color:#ffb4d1;color:#ffb4d1}
+  .am-btn:hover{border-color:#8ee0a8;color:#8ee0a8}
   .am-btn-primary{width:100%;border-color:#8ee0a8;color:#8ee0a8}
+  .am-link{background:none;border:0;padding:2px 0;color:#9b83ad;font:inherit;font-size:11px;cursor:pointer;text-decoration:underline}
+  .am-link:hover{color:#8ee0a8}
   .am-sep{text-align:center;font-size:11px;color:#6e5882;margin:10px 0}
   .am-status{font-size:12px;min-height:18px;margin-top:8px;color:#9b83ad}
   .am-foot{display:flex;justify-content:flex-end;margin-top:10px}
@@ -752,17 +914,45 @@ function renderShellHtml({ pageId, title, pagePath }) {
 <iframe id="amadeus-page-frame" title="${safeTitle}" sandbox="allow-scripts allow-downloads allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock" referrerpolicy="no-referrer" src="/_page-frame/${safeId}"></iframe>
 <div id="amadeus-auth-modal" hidden>
   <div class="am-card">
-    <p class="am-title">вход через telegram Amadeus</p>
+    <p class="am-title">вход в Amadeus</p>
     <p class="am-sub">${safePath}</p>
     <button id="am-sso" type="button" class="am-btn am-btn-primary">войти через открытый Amadeus</button>
-    <div class="am-sep">или по коду от @KurisuMakise17Bot</div>
-    <div class="am-row">
-      <input id="am-target" class="am-input" placeholder="@username или telegram id" autocomplete="username">
-      <button id="am-send" type="button" class="am-btn">код</button>
+    <div class="am-sep">или другой способ входа</div>
+    <div class="am-tabs">
+      <button id="am-tab-totp" type="button" class="am-btn am-tab is-active">2fa</button>
+      <button id="am-tab-tg" type="button" class="am-btn am-tab" hidden>тг</button>
+      <button id="am-tab-email" type="button" class="am-btn am-tab" hidden>почта</button>
     </div>
-    <div id="am-code-wrap" class="am-row" hidden>
-      <input id="am-code" class="am-input" placeholder="XXXX-XXXX" autocomplete="one-time-code">
-      <button id="am-verify" type="button" class="am-btn">войти</button>
+    <div id="am-pane-totp" class="am-pane">
+      <div class="am-row">
+        <input id="am-totp-handle" class="am-input" placeholder="ник" autocomplete="username">
+      </div>
+      <div class="am-row">
+        <input id="am-totp-code" class="am-input" placeholder="код 2fa" autocomplete="one-time-code">
+        <button id="am-totp-submit" type="button" class="am-btn">войти</button>
+      </div>
+      <button id="am-totp-rec" type="button" class="am-link">резервный код</button>
+    </div>
+    <div id="am-pane-tg" class="am-pane" hidden>
+      <div id="am-tg-hint" class="am-hint">код из telegram</div>
+      <div class="am-row">
+        <input id="am-tg-target" class="am-input" placeholder="ник или @username" autocomplete="username">
+        <button id="am-tg-send" type="button" class="am-btn">код</button>
+      </div>
+      <div id="am-tg-code-wrap" class="am-row" hidden>
+        <input id="am-tg-code" class="am-input" placeholder="XXXX-XXXX" autocomplete="one-time-code">
+        <button id="am-tg-verify" type="button" class="am-btn">войти</button>
+      </div>
+    </div>
+    <div id="am-pane-email" class="am-pane" hidden>
+      <div class="am-row">
+        <input id="am-email-target" class="am-input" placeholder="почта или ник" autocomplete="username">
+        <button id="am-email-send" type="button" class="am-btn">код</button>
+      </div>
+      <div id="am-email-code-wrap" class="am-row" hidden>
+        <input id="am-email-code" class="am-input" placeholder="XXXX-XXXX" autocomplete="one-time-code">
+        <button id="am-email-verify" type="button" class="am-btn">войти</button>
+      </div>
     </div>
     <div id="am-status" class="am-status"></div>
     <div class="am-foot"><button id="am-close" type="button" class="am-btn">закрыть</button></div>
@@ -777,7 +967,7 @@ function renderGateHtml({ pagePath, title, viewAccess, viewer }) {
   const safePath = escapeHtml(pagePath);
   const safeTitle = escapeHtml(title || pagePath);
   const viewerLabel = viewer?.loggedIn
-    ? escapeHtml(viewer.username ? "@" + viewer.username : `id:${viewer.userId}`)
+    ? escapeHtml(viewer.username ? "@" + String(viewer.username).toLowerCase() : `id:${viewer.userId}`)
     : "";
   const accessText =
     viewAccess === "owner"
@@ -796,11 +986,18 @@ function renderGateHtml({ pagePath, title, viewAccess, viewer }) {
   .card{width:min(400px,92vw);background:#1b132e;border:1px solid #594473;border-radius:8px;padding:20px;box-sizing:border-box}
   h1{font-size:15px;margin:0 0 6px}
   p{font-size:12px;color:#9b83ad;margin:0 0 12px;line-height:1.5}
+  .tabs{display:flex;gap:6px;margin:8px 0 10px;flex-wrap:wrap}
+  .tab{flex:1;min-width:64px;text-align:center;padding:6px 10px}
+  .tab.is-active{border-color:#8ee0a8;color:#8ee0a8}
+  .pane[hidden],.row[hidden],button[hidden]{display:none}
+  .hint{font-size:11px;color:#9b83ad;margin:4px 0}
   .row{display:flex;gap:8px;margin:8px 0}
   input{flex:1;min-width:0;font:inherit;font-size:13px;padding:8px 10px;border-radius:5px;border:1px solid #594473;background:#130e20;color:#eee2ee}
   button{font:inherit;font-size:12px;padding:8px 12px;border-radius:5px;border:1px solid #6e5882;background:#261b40;color:#eee2ee;cursor:pointer}
-  button:hover{border-color:#ffb4d1;color:#ffb4d1}
+  button:hover{border-color:#8ee0a8;color:#8ee0a8}
   .primary{width:100%;border-color:#8ee0a8;color:#8ee0a8}
+  .link-btn{background:none;border:0;padding:2px 0;color:#9b83ad;font:inherit;font-size:11px;cursor:pointer;text-decoration:underline}
+  .link-btn:hover{color:#8ee0a8}
   .sep{text-align:center;font-size:11px;color:#6e5882;margin:10px 0}
   .status{font-size:12px;min-height:18px;margin-top:8px;color:#9b83ad}
   .warn{color:#ffb4d1}
@@ -815,14 +1012,42 @@ function renderGateHtml({ pagePath, title, viewAccess, viewer }) {
       ? `<p class="warn">вы вошли как ${viewerLabel}, но у этого аккаунта нет доступа.</p>
          <button id="gate-logout" type="button" class="primary">выйти и войти под другим аккаунтом</button>`
       : `<button id="gate-sso" type="button" class="primary">войти через Amadeus</button>
-         <div class="sep">или по коду в telegram (@KurisuMakise17Bot)</div>
-         <div class="row">
-           <input id="gate-target" placeholder="@username или telegram id" autocomplete="username">
-           <button id="gate-send" type="button">код</button>
+         <div class="sep">или другой способ входа</div>
+         <div class="tabs">
+           <button id="gate-tab-totp" type="button" class="tab is-active">2fa</button>
+           <button id="gate-tab-tg" type="button" class="tab" hidden>тг</button>
+           <button id="gate-tab-email" type="button" class="tab" hidden>почта</button>
          </div>
-         <div id="gate-code-wrap" class="row" hidden>
-           <input id="gate-code" placeholder="XXXX-XXXX" autocomplete="one-time-code">
-           <button id="gate-verify" type="button">войти</button>
+         <div id="gate-pane-totp" class="pane">
+           <div class="row">
+             <input id="gate-totp-handle" placeholder="ник" autocomplete="username">
+           </div>
+           <div class="row">
+             <input id="gate-totp-code" placeholder="код 2fa" autocomplete="one-time-code">
+             <button id="gate-totp-submit" type="button">войти</button>
+           </div>
+           <button id="gate-totp-rec" type="button" class="link-btn">резервный код</button>
+         </div>
+         <div id="gate-pane-tg" class="pane" hidden>
+           <div id="gate-tg-hint" class="hint">код из telegram</div>
+           <div class="row">
+             <input id="gate-tg-target" placeholder="ник или @username" autocomplete="username">
+             <button id="gate-tg-send" type="button">код</button>
+           </div>
+           <div id="gate-tg-code-wrap" class="row" hidden>
+             <input id="gate-tg-code" placeholder="XXXX-XXXX" autocomplete="one-time-code">
+             <button id="gate-tg-verify" type="button">войти</button>
+           </div>
+         </div>
+         <div id="gate-pane-email" class="pane" hidden>
+           <div class="row">
+             <input id="gate-email-target" placeholder="почта или ник" autocomplete="username">
+             <button id="gate-email-send" type="button">код</button>
+           </div>
+           <div id="gate-email-code-wrap" class="row" hidden>
+             <input id="gate-email-code" placeholder="XXXX-XXXX" autocomplete="one-time-code">
+             <button id="gate-email-verify" type="button">войти</button>
+           </div>
          </div>`
   }
   <div id="gate-status" class="status"></div>
@@ -831,13 +1056,24 @@ function renderGateHtml({ pagePath, title, viewAccess, viewer }) {
 (() => {
   const nextPath = ${JSON.stringify(pagePath)};
   const st = document.getElementById('gate-status');
-  const show = (t, err) => { st.textContent = t || ''; st.style.color = err ? '#ff6b98' : '#9b83ad'; };
-  async function post(url, body) {
-    const res = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  const show = (t, err) => {
+    if (!st) return;
+    st.textContent = t ? String(t).toLowerCase() : '';
+    st.style.color = err ? '#ff6b98' : '#9b83ad';
+  };
+  async function reqJson(method, url, body) {
+    const opts = { method, credentials: 'same-origin' };
+    if (body !== undefined) {
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = JSON.stringify(body || {});
+    }
+    const res = await fetch(url, opts);
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || ('http ' + res.status));
+    if (!res.ok) throw new Error((data.error || ('http ' + res.status)).toLowerCase());
     return data;
   }
+  const post = (url, body) => reqJson('POST', url, body || {});
+
   const logoutBtn = document.getElementById('gate-logout');
   if (logoutBtn) {
     logoutBtn.onclick = async () => {
@@ -849,38 +1085,151 @@ function renderGateHtml({ pagePath, title, viewAccess, viewer }) {
   if (ssoBtn) {
     ssoBtn.onclick = () => { location.href = '/app/page-sso?next=' + encodeURIComponent(nextPath); };
   }
-  const sendBtn = document.getElementById('gate-send');
-  const targetIn = document.getElementById('gate-target');
-  const codeWrap = document.getElementById('gate-code-wrap');
-  const codeIn = document.getElementById('gate-code');
-  const verifyBtn = document.getElementById('gate-verify');
-  if (sendBtn) {
-    sendBtn.onclick = async () => {
-      const target = targetIn.value.trim();
-      if (!target) return show('введите @username или telegram id', true);
-      sendBtn.disabled = true;
-      show('отправка кода…');
-      try {
-        const r = await post('/_page-api/auth/request-code', { target });
-        show(r.message || 'код отправлен в telegram');
-        codeWrap.hidden = false;
-        codeIn.focus();
-      } catch (e) { show(e.message, true); }
-      finally { sendBtn.disabled = false; }
-    };
+
+  const tabTotp = document.getElementById('gate-tab-totp');
+  const tabTg = document.getElementById('gate-tab-tg');
+  const tabEmail = document.getElementById('gate-tab-email');
+  const paneTotp = document.getElementById('gate-pane-totp');
+  const paneTg = document.getElementById('gate-pane-tg');
+  const paneEmail = document.getElementById('gate-pane-email');
+  if (!tabTotp) return;
+
+  let useRecovery = false;
+  let emailChallengeId = '';
+  let botUsername = '';
+
+  function setMethod(m) {
+    show('');
+    tabTotp.classList.toggle('is-active', m === 'totp');
+    tabTg.classList.toggle('is-active', m === 'tg');
+    tabEmail.classList.toggle('is-active', m === 'email');
+    paneTotp.hidden = m !== 'totp';
+    paneTg.hidden = m !== 'tg';
+    paneEmail.hidden = m !== 'email';
   }
-  if (verifyBtn) {
-    verifyBtn.onclick = async () => {
-      const code = codeIn.value.trim();
-      if (!code) return show('введите код из telegram', true);
-      verifyBtn.disabled = true;
-      show('проверка кода…');
-      try {
-        await post('/_page-api/auth/verify-code', { code });
-        location.reload();
-      } catch (e) { show(e.message, true); verifyBtn.disabled = false; }
-    };
-  }
+  tabTotp.onclick = () => setMethod('totp');
+  tabTg.onclick = () => setMethod('tg');
+  tabEmail.onclick = () => setMethod('email');
+
+  reqJson('GET', '/_page-api/auth/config').then((cfg) => {
+    const methods = cfg?.methods || {};
+    const totpOn = methods.totp?.enabled !== false;
+    const tgOn = Boolean(methods.telegram?.enabled);
+    const emailOn = Boolean(methods.email?.enabled);
+    botUsername = String(methods.telegram?.botUsername || '').trim().replace(/^@+/, '').toLowerCase();
+    tabTotp.hidden = !totpOn;
+    tabTg.hidden = !tgOn;
+    tabEmail.hidden = !emailOn;
+    const tgHint = document.getElementById('gate-tg-hint');
+    if (tgHint) tgHint.textContent = botUsername ? ('код от бота @' + botUsername) : 'код из telegram';
+    if (!totpOn && tgOn) setMethod('tg');
+    else if (!totpOn && emailOn) setMethod('email');
+  }).catch(() => {});
+
+  const totpHandle = document.getElementById('gate-totp-handle');
+  const totpCode = document.getElementById('gate-totp-code');
+  const totpSubmit = document.getElementById('gate-totp-submit');
+  const totpRec = document.getElementById('gate-totp-rec');
+
+  totpRec.onclick = () => {
+    useRecovery = !useRecovery;
+    totpCode.value = '';
+    totpCode.placeholder = useRecovery ? 'XXXX-XXXX-XXXX' : 'код 2fa';
+    totpRec.textContent = useRecovery ? 'ввести код 2fa' : 'резервный код';
+    show('');
+    totpCode.focus();
+  };
+
+  const submitTotp = async () => {
+    const handle = totpHandle.value.trim();
+    const code = totpCode.value.trim();
+    if (!handle) return show('введите ник', true);
+    if (!code) return show(useRecovery ? 'введите резервный код' : 'введите код 2fa', true);
+    totpSubmit.disabled = true;
+    show('проверка…');
+    try {
+      const ep = useRecovery ? '/_page-api/auth/login-recovery' : '/_page-api/auth/login-totp';
+      await post(ep, { handle, code, scope: 'page' });
+      location.reload();
+    } catch (e) {
+      show(e.message, true);
+      totpSubmit.disabled = false;
+    }
+  };
+  totpSubmit.onclick = submitTotp;
+  totpHandle.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); totpCode.focus(); } };
+  totpCode.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); void submitTotp(); } };
+
+  const tgTarget = document.getElementById('gate-tg-target');
+  const tgSend = document.getElementById('gate-tg-send');
+  const tgCodeWrap = document.getElementById('gate-tg-code-wrap');
+  const tgCode = document.getElementById('gate-tg-code');
+  const tgVerify = document.getElementById('gate-tg-verify');
+
+  const sendTg = async () => {
+    const target = tgTarget.value.trim();
+    if (!target) return show('введите ник или @username', true);
+    tgSend.disabled = true;
+    show('отправка кода…');
+    try {
+      const r = await post('/_page-api/auth/request-code', { target });
+      const fb = botUsername ? ('код отправлен в telegram (@' + botUsername + ')') : 'код отправлен в telegram';
+      show(r.message || fb);
+      tgCodeWrap.hidden = false;
+      tgCode.focus();
+    } catch (e) { show(e.message, true); }
+    finally { tgSend.disabled = false; }
+  };
+  const verifyTg = async () => {
+    const target = tgTarget.value.trim();
+    const code = tgCode.value.trim();
+    if (!code) return show('введите код из telegram', true);
+    tgVerify.disabled = true;
+    show('проверка кода…');
+    try {
+      await post('/_page-api/auth/verify-code', { target, code });
+      location.reload();
+    } catch (e) { show(e.message, true); tgVerify.disabled = false; }
+  };
+  tgSend.onclick = sendTg;
+  tgVerify.onclick = verifyTg;
+  tgTarget.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); void sendTg(); } };
+  tgCode.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); void verifyTg(); } };
+
+  const emailTarget = document.getElementById('gate-email-target');
+  const emailSend = document.getElementById('gate-email-send');
+  const emailCodeWrap = document.getElementById('gate-email-code-wrap');
+  const emailCode = document.getElementById('gate-email-code');
+  const emailVerify = document.getElementById('gate-email-verify');
+
+  const sendEmail = async () => {
+    const target = emailTarget.value.trim();
+    if (!target) return show('введите почту или ник', true);
+    emailSend.disabled = true;
+    show('отправка письма…');
+    try {
+      const r = await post('/_page-api/auth/email/request-code', { target, scope: 'page' });
+      emailChallengeId = r.challengeId || '';
+      show(r.message || ('код отправлен на ' + (r.maskedEmail || 'почту')));
+      emailCodeWrap.hidden = false;
+      emailCode.focus();
+    } catch (e) { show(e.message, true); }
+    finally { emailSend.disabled = false; }
+  };
+  const verifyEmail = async () => {
+    const code = emailCode.value.trim();
+    if (!code) return show('введите код из письма', true);
+    emailVerify.disabled = true;
+    show('проверка кода…');
+    try {
+      await post('/_page-api/auth/email/verify-code', { challengeId: emailChallengeId, code, scope: 'page' });
+      location.reload();
+    } catch (e) { show(e.message, true); emailVerify.disabled = false; }
+  };
+  emailSend.onclick = sendEmail;
+  emailVerify.onclick = verifyEmail;
+  emailTarget.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); void sendEmail(); } };
+  emailCode.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); void verifyEmail(); } };
 })();
 </script>
 </body>

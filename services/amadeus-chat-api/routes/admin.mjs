@@ -1,17 +1,22 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { sendTestEmail } from "../email-sender.mjs";
 import { hub } from "../hub.mjs";
+import { getClientIp } from "../rate-limiter.mjs";
 import { normalizeRestartMode } from "../safe-restart.mjs";
 import {
+  allowedOrigins,
   isLanEnabled,
   isLanNodesEnabled,
   isPrivateOrLocalHost,
   isValidDomain,
   lanOrigin,
   normalizeLanAddress,
+  normalizeOrigin,
   publicOrigin,
 } from "../public-origin.mjs";
+import { disconnectOwnerRelayDevices } from "./auth.mjs";
 import {
   readJsonBody,
   resolveAccessRequest,
@@ -179,6 +184,84 @@ function readCoreSettings(botTokenEnv) {
   };
 }
 
+function computeUserInviteOrigins(botTokenEnv) {
+  const core = readCoreSettings(botTokenEnv);
+  const lanAllowed = core.supported ? core.lanEnabled : isLanEnabled();
+  const out = [];
+  const seen = new Set();
+  const push = (raw) => {
+    if (!raw) return;
+    try {
+      const u = new URL(raw);
+      if (u.protocol === "https:") {
+        if (!seen.has(u.origin)) {
+          seen.add(u.origin);
+          out.push(u.origin);
+        }
+      } else if (u.protocol === "http:" && lanAllowed && isPrivateOrLocalHost(u.hostname)) {
+        if (!seen.has(u.origin)) {
+          seen.add(u.origin);
+          out.push(u.origin);
+        }
+      }
+    } catch {}
+  };
+  for (const a of core.addresses) push(a.origin);
+  for (const orig of allowedOrigins()) push(orig);
+  if (lanAllowed) {
+    push(lanOrigin());
+    for (const ip of core.detectedLanIps || []) {
+      push(`http://${ip}:${core.listenPort}`);
+    }
+  }
+  return { availableOrigins: out, lanEnabled: lanAllowed };
+}
+
+function resolveUserInviteOrigin(requestedOrigin, availableOrigins, lanAllowed) {
+  const raw = String(requestedOrigin ?? "").trim();
+  if (!raw) {
+    if (availableOrigins.length > 0) return availableOrigins[0];
+    return publicOrigin();
+  }
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)
+    ? raw
+    : isPrivateOrLocalHost(raw.split(":")[0])
+      ? `http://${raw}`
+      : `https://${raw}`;
+  let norm;
+  try {
+    norm = normalizeOrigin(withScheme, { allowLocalHttp: lanAllowed });
+  } catch {
+    throw Object.assign(
+      new Error("неверный адрес приглашения · укажи https://домен или локальный http://IP:порт"),
+      { status: 400 }
+    );
+  }
+  const u = new URL(norm);
+  if (u.protocol === "http:") {
+    if (!lanAllowed) {
+      throw Object.assign(new Error("локальный http-доступ отключён в настройках core"), { status: 400 });
+    }
+    if (!isPrivateOrLocalHost(u.hostname)) {
+      throw Object.assign(new Error("для внешнего подключения нужен https"), { status: 400 });
+    }
+  }
+  return norm;
+}
+
+function enforceAdminAuthLimit(rateLimiter, res, key, opts) {
+  if (!rateLimiter) return true;
+  const chk = rateLimiter.consume(key, opts);
+  if (chk.allowed) return true;
+  res.setHeader("Retry-After", String(chk.retryAfterSec));
+  sendJson(res, 429, {
+    ok: false,
+    retryAfterSec: chk.retryAfterSec,
+    error: `слишком много попыток — подожди ${chk.retryAfterSec} сек`,
+  });
+  return false;
+}
+
 export async function handleAdminRoutes({
   nodes,
   workspaces = null,
@@ -189,6 +272,11 @@ export async function handleAdminRoutes({
   authenticateInternalKeyOnly,
   authenticateApi,
   adminService,
+  authAccounts = null,
+  authSessions = null,
+  emailSettings = null,
+  rateLimiter = null,
+  loginCodes = null,
   accessRequests = null,
   chatOrchestrator = null,
   nodeLimitHistory = null,
@@ -196,32 +284,96 @@ export async function handleAdminRoutes({
   safeRestart = null,
   notifyCoreAdmin = null,
   botToken,
+  getBotUsername = () => "",
   fetchImpl,
   resolveOwnerUsername,
 }) {
+  const clientIp = getClientIp(req);
+  const userAgent = String(req.headers["x-amadeus-user-agent"] || req.headers["user-agent"] || "");
+
+  async function resolveAdminTarget(rawTarget) {
+    const raw = String(rawTarget || "").trim();
+    const byHandle = authAccounts?.findUserIdByHandle?.(raw);
+    if (byHandle) {
+      const handle = authAccounts.getHandle(byHandle);
+      const allowed = adminService.getAllowList().includes(byHandle);
+      return {
+        ok: true,
+        id: byHandle,
+        allowed,
+        admin: allowed && adminService.isAdmin(byHandle),
+        display: handle ? `@${handle}` : raw,
+      };
+    }
+    const info = await adminService.resolveTargetIdentity(raw);
+    if (info.parsed.kind === "invalid") {
+      return { ok: false, error: info.parsed.error };
+    }
+    let resolvedId = info.id;
+    if (resolvedId) {
+      const mapped = authAccounts?.findUserIdByTelegramId?.(resolvedId);
+      if (mapped) resolvedId = mapped;
+    }
+    const allowed = Boolean(resolvedId && adminService.getAllowList().includes(resolvedId));
+    const handle = resolvedId ? authAccounts?.getHandle?.(resolvedId) || "" : "";
+    return {
+      ok: true,
+      id: resolvedId,
+      allowed,
+      admin: Boolean(resolvedId && allowed && adminService.isAdmin(resolvedId)),
+      display: handle ? `@${handle}` : info.username || info.display,
+    };
+  }
+
   if (req.method === "POST" && pathname === "/admin/auth/login-token") {
     authenticateInternalKeyOnly(req);
+    if (!enforceAdminAuthLimit(rateLimiter, res, `adm-tok:${clientIp}`, { limit: 10, windowMs: 5 * 60_000 })) {
+      return true;
+    }
     const body = await readJsonBody(req);
     const verifiedOwner = adminService.verifyAdminToken(body.token);
-    sendJson(res, 200, { ok: true, owner: verifiedOwner });
+    const sess = authSessions
+      ? authSessions.createSession({
+          userId: verifiedOwner,
+          scope: "admin",
+          method: "token",
+          userAgent,
+          ip: clientIp,
+        })
+      : null;
+    sendJson(res, 200, {
+      ok: true,
+      owner: verifiedOwner,
+      ...(sess ? { sessionId: sess.sessionId } : {}),
+    });
     return true;
   }
 
   if (req.method === "POST" && pathname === "/admin/auth/request-code") {
     authenticateInternalKeyOnly(req);
-    const body = await readJsonBody(req);
-    const info = await adminService.resolveTargetIdentity(body.target);
-    if (info.parsed.kind === "invalid") {
-      sendJson(res, 400, { ok: false, error: info.parsed.error });
+    if (!enforceAdminAuthLimit(rateLimiter, res, `adm-req:${clientIp}`, { limit: 10, windowMs: 5 * 60_000 })) {
       return true;
     }
-    if (!info.allowed) {
+    if (!botToken) {
+      sendJson(res, 503, {
+        ok: false,
+        error: "Telegram-бот не настроен на этом Core — войди через аутентификатор, почту или токен",
+      });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const info = await resolveAdminTarget(body.target);
+    if (!info.ok) {
+      sendJson(res, 400, { ok: false, error: info.error });
+      return true;
+    }
+    if (!info.allowed || !info.id) {
       sendJson(res, 404, {
         ok: false,
         code: "NOT_FOUND",
         canRequestAccess: true,
         target: info.display,
-        error: `Логин ${info.display} не найден в базе`,
+        error: `пользователь ${info.display} не найден`,
       });
       return true;
     }
@@ -235,33 +387,66 @@ export async function handleAdminRoutes({
       });
       return true;
     }
-    const { owner: targetOwner, code } = adminService.createLoginChallengeForOwner(info.id);
-    if (botToken) {
-      const sent = await telegramSend(
-        botToken,
-        { chat_id: targetOwner, text: `🔐 <b>Вход в панель Kurisu</b> <code>${code}</code>`, parse_mode: "HTML" },
-        fetchImpl
-      ).catch(() => null);
-      if (!sent) {
-        sendJson(res, 502, {
-          ok: false,
-          error: "Бот не смог написать тебе в ЛС. Открой @KurisuMakise17Bot в Telegram, нажми /start и попробуй снова.",
-        });
-        return true;
-      }
+    const tgChatId = authAccounts ? authAccounts.getTelegramIdForUser(info.id) : info.id;
+    if (!tgChatId) {
+      sendJson(res, 400, {
+        ok: false,
+        error: "к этому аккаунту не привязан Telegram — войди через аутентификатор или почту",
+      });
+      return true;
     }
-    sendJson(res, 200, { ok: true, owner: targetOwner, display: info.username || info.display });
+    const { code, reused } = adminService.createLoginChallengeForOwner(info.id, { cooldownMs: 30_000 });
+    if (reused) {
+      sendJson(res, 200, {
+        ok: true,
+        reused: true,
+        display: info.display,
+        message: "код уже отправлен в Telegram — проверь сообщения от бота",
+      });
+      return true;
+    }
+    const sent = await telegramSend(
+      botToken,
+      { chat_id: tgChatId, text: `🔐 <b>Вход в панель Kurisu</b> <code>${code}</code>`, parse_mode: "HTML" },
+      fetchImpl
+    ).catch(() => null);
+    if (!sent) {
+      const cleanBot = String(getBotUsername() || "").trim().replace(/^@+/, "");
+      const botHint = cleanBot ? `@${cleanBot}` : "боту Core";
+      sendJson(res, 502, {
+        ok: false,
+        error: `бот не смог написать в ЛС — открой ${botHint} в Telegram, нажми /start и попробуй снова`,
+      });
+      return true;
+    }
+    sendJson(res, 200, { ok: true, display: info.display });
     return true;
   }
 
   if (req.method === "POST" && pathname === "/admin/auth/verify-code") {
     authenticateInternalKeyOnly(req);
+    if (!enforceAdminAuthLimit(rateLimiter, res, `adm-ver:${clientIp}`, { limit: 12, windowMs: 5 * 60_000 })) {
+      return true;
+    }
     const body = await readJsonBody(req);
-    const info = await adminService.resolveTargetIdentity(body.target);
-    const verifiedOwner = info.id
+    const info = await resolveAdminTarget(body.target);
+    const verifiedOwner = info.ok && info.id
       ? adminService.verifyLoginChallengeForOwner(info.id, body.code)
       : adminService.verifyLoginChallenge(body.target, body.code);
-    sendJson(res, 200, { ok: true, owner: verifiedOwner });
+    const sess = authSessions
+      ? authSessions.createSession({
+          userId: verifiedOwner,
+          scope: "admin",
+          method: "telegram",
+          userAgent,
+          ip: clientIp,
+        })
+      : null;
+    sendJson(res, 200, {
+      ok: true,
+      owner: verifiedOwner,
+      ...(sess ? { sessionId: sess.sessionId } : {}),
+    });
     return true;
   }
 
@@ -426,33 +611,102 @@ export async function handleAdminRoutes({
       sendJson(res, 400, { error: "invalid action" });
       return true;
     }
-    if (req.method === "GET" && pathname === "/admin/api/backup/db") {
+    if ((req.method === "POST" || req.method === "GET") && pathname === "/admin/api/backup/db") {
+      if (req.method === "GET") {
+        const sfm = String(req.headers["sec-fetch-mode"] || "").toLowerCase();
+        const sfs = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+        if (sfm === "navigate" || sfs === "cross-site" || sfs === "same-site") {
+          sendJson(res, 403, { error: "прямая навигация к резервной копии запрещена" });
+          return true;
+        }
+      }
       if (!db || typeof db.createBackupSnapshot !== "function") {
         sendJson(res, 503, { error: "database backup unavailable" });
         return true;
       }
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-db-backup-"));
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+      };
       try {
         const snapPath = path.join(tmpDir, "amadeus.db");
         db.createBackupSnapshot(snapPath);
-        const bytes = fs.readFileSync(snapPath);
+        const st = fs.statSync(snapPath);
         const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
         res.writeHead(200, {
           "Content-Type": "application/vnd.sqlite3",
           "Content-Disposition": `attachment; filename="amadeus-backup-${stamp}.db"`,
-          "Content-Length": String(bytes.length),
+          "Content-Length": String(st.size),
           "Cache-Control": "no-store",
         });
-        res.end(bytes);
-      } finally {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
+        res.once("close", cleanup);
+        res.once("finish", cleanup);
+        const stream = fs.createReadStream(snapPath);
+        stream.on("error", () => {
+          cleanup();
+          try { res.destroy(); } catch {}
+        });
+        stream.pipe(res);
+      } catch (err) {
+        cleanup();
+        throw err;
       }
+      return true;
+    }
+    if (pathname === "/admin/api/core/email" && ["GET", "POST"].includes(req.method)) {
+      if (!emailSettings) {
+        sendJson(res, 503, { error: "почтовый модуль недоступен" });
+        return true;
+      }
+      if (req.method === "GET") {
+        sendJson(res, 200, { ok: true, email: emailSettings.getMasked() });
+        return true;
+      }
+      if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+        sendJson(res, 415, { error: "нужен json" });
+        return true;
+      }
+      const body = (await readJsonBody(req, 16384)) || {};
+      const email = emailSettings.updateConfig(body.email || body);
+      sendJson(res, 200, { ok: true, email });
+      return true;
+    }
+    if (req.method === "POST" && pathname === "/admin/api/core/email/test") {
+      if (!emailSettings) {
+        sendJson(res, 503, { error: "почтовый модуль недоступен" });
+        return true;
+      }
+      if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+        sendJson(res, 415, { error: "нужен json" });
+        return true;
+      }
+      const body = (await readJsonBody(req, 8192)) || {};
+      const cfg = body.email && typeof body.email === "object"
+        ? emailSettings.updateConfig(body.email) && emailSettings.getConfig()
+        : emailSettings.getConfig();
+      if (!emailSettings.isConfigured()) {
+        sendJson(res, 400, { error: "сначала заполни и сохрани настройки почты" });
+        return true;
+      }
+      const to = String(body.to || "").trim();
+      if (!to) {
+        sendJson(res, 400, { error: "укажи адрес получателя тестового письма" });
+        return true;
+      }
+      await sendTestEmail(cfg, { to, coreOrigin: publicOrigin() }, { fetchImpl });
+      sendJson(res, 200, { ok: true, message: `тестовое письмо отправлено на ${to}` });
       return true;
     }
     if (pathname === "/admin/api/core/settings" && ["GET", "POST"].includes(req.method)) {
       if (req.method === "GET") {
         sendJson(res, 200, {
           ...readCoreSettings(botToken),
+          coreId: authAccounts?.coreId || "",
+          botUsername: getBotUsername() || "",
+          email: emailSettings ? emailSettings.getMasked() : { mode: "disabled", configured: false },
           hub: hub.status(),
           safeRestart: safeRestart ? safeRestart.status() : null,
         });
@@ -806,8 +1060,78 @@ export async function handleAdminRoutes({
       );
       return true;
     }
+    if (req.method === "POST" && pathname === "/admin/api/invites") {
+      if (!authAccounts) {
+        sendJson(res, 503, { error: "приглашения недоступны" });
+        return true;
+      }
+      if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+        sendJson(res, 415, { error: "нужен json" });
+        return true;
+      }
+      const body = (await readJsonBody(req, 8192)) || {};
+      const action = String(body.action || "list").trim();
+      const { availableOrigins, lanEnabled: lanAllowed } = computeUserInviteOrigins(botToken);
+      if (action === "list") {
+        sendJson(res, 200, {
+          ok: true,
+          invites: authAccounts.listInvites(),
+          availableOrigins,
+          lanEnabled: lanAllowed,
+        });
+        return true;
+      }
+      if (action === "issue") {
+        const targetOrigin = resolveUserInviteOrigin(body.origin, availableOrigins, lanAllowed);
+        const ttlHours = Number(body.ttlHours);
+        const ttlMs =
+          Number.isFinite(ttlHours) && ttlHours >= 1 && ttlHours <= 720
+            ? Math.round(ttlHours * 60 * 60 * 1000)
+            : 24 * 60 * 60 * 1000;
+        const issued = authAccounts.issueInvite({
+          actorOwner: owner,
+          preset: body.preset || {},
+          ttlMs,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          inviteId: issued.inviteId,
+          token: issued.token,
+          expiresAt: issued.expiresAt,
+          origin: targetOrigin,
+          invitation: `${targetOrigin}/app/#${issued.token}`,
+          invites: authAccounts.listInvites(),
+          availableOrigins,
+          lanEnabled: lanAllowed,
+        });
+        return true;
+      }
+      if (action === "revoke") {
+        authAccounts.revokeInvite(body.inviteId || body.id);
+        sendJson(res, 200, {
+          ok: true,
+          invites: authAccounts.listInvites(),
+          availableOrigins,
+          lanEnabled: lanAllowed,
+        });
+        return true;
+      }
+      sendJson(res, 400, { error: "неизвестное действие" });
+      return true;
+    }
     if (req.method === "GET" && pathname === "/admin/api/users") {
       const [data, username] = await Promise.all([adminService.listUsers(), resolveOwnerUsername(owner)]);
+      const enrichedUsers = Array.isArray(data.users)
+        ? data.users.map((u) => {
+            const prof = authAccounts?.getUserAuthProfile?.(u.id, { tgUsernameFallback: u.username || "" }) || null;
+            return {
+              ...u,
+              handle: prof?.handle || "",
+              username: prof?.atHandle || u.username || "",
+              authMethods: prof?.methods || null,
+            };
+          })
+        : [];
       const activeRuns = typeof chatOrchestrator?.listActiveRuns === "function" ? chatOrchestrator.listActiveRuns() : [];
       const activeByEngine = { codex: 0, agy: 0, claude: 0 };
       const activeByNode = {};
@@ -818,16 +1142,38 @@ export async function handleAdminRoutes({
         activeByNode[nid] = (activeByNode[nid] || 0) + 1;
       }
       const pendingRequests = accessRequests?.list ? accessRequests.list({ status: "pending" }) : [];
+      const invites = authAccounts ? authAccounts.listInvites() : [];
+      const { availableOrigins, lanEnabled: lanAllowed } = computeUserInviteOrigins(botToken);
       const summary = {
         ...(data.summary || {}),
         activeDialogs: activeRuns.length,
         activeByEngine,
         activeByNode,
         pendingRequests: pendingRequests.length,
+        activeInvites: invites.filter((i) => i.status === "active").length,
       };
-      sendJson(res, 200, { me: { owner, username, admin, isAdmin: admin, nodeOwner, ownsNode: nodeOwner, ownsWorkspace, manageBase: adminService.canManageBase(owner),
-        baseOwner: adminService.baseOwner, baseName: nodes.access.nameOf("nd1") },
-        userDefaults: adminService.getUserDefaults(), ...data, accessRequests: pendingRequests, summary });
+      sendJson(res, 200, {
+        me: {
+          owner,
+          username,
+          admin,
+          isAdmin: admin,
+          nodeOwner,
+          ownsNode: nodeOwner,
+          ownsWorkspace,
+          manageBase: adminService.canManageBase(owner),
+          baseOwner: adminService.baseOwner,
+          baseName: nodes.access.nameOf("nd1"),
+        },
+        userDefaults: adminService.getUserDefaults(),
+        ...data,
+        users: enrichedUsers,
+        invites,
+        inviteOrigins: availableOrigins,
+        lanEnabled: lanAllowed,
+        accessRequests: pendingRequests,
+        summary,
+      });
       return true;
     }
     if (req.method === "GET" && pathname === "/admin/api/access-requests") {
@@ -837,13 +1183,19 @@ export async function handleAdminRoutes({
     }
     if (req.method === "POST" && pathname === "/admin/api/users/access-requests/resolve") {
       const body = await readJsonBody(req);
+      const { availableOrigins, lanEnabled: lanAllowed } = computeUserInviteOrigins(botToken);
+      const inviteOrigin = resolveUserInviteOrigin(body?.origin, availableOrigins, lanAllowed);
       const result = await resolveAccessRequest({
         reqId: String(body?.id || "").trim(),
         decision: String(body?.decision || "").trim(),
         actorOwner: owner,
         adminService,
         accessRequests,
+        authAccounts,
+        inviteOrigin,
+        issueInvite: Boolean(body?.issueInvite),
         botToken,
+        botUsername: getBotUsername(),
         fetchImpl,
         resolveOwnerUsername,
         lookupUsernameOwner: (handle) => db?.findOwnerByTgUsername?.(handle) || "",
@@ -857,7 +1209,11 @@ export async function handleAdminRoutes({
         return true;
       }
       const pendingRequests = accessRequests?.list ? accessRequests.list({ status: "pending" }) : [];
-      sendJson(res, 200, { ...result, accessRequests: pendingRequests });
+      sendJson(res, 200, {
+        ...result,
+        accessRequests: pendingRequests,
+        ...(authAccounts ? { invites: authAccounts.listInvites() } : {}),
+      });
       return true;
     }
     if (req.method === "GET" && pathname === "/admin/api/defaults") {
@@ -927,6 +1283,10 @@ export async function handleAdminRoutes({
         if (workspaces?.access && !workspaces.access.active(id)) workspaces.enrollment?.suspend?.(id);
       }
       const after = adminService.getAllowList();
+      authAccounts?.syncLegacyTelegramUsers?.({
+        allowList: after,
+        getSavedUsername: adminService.getSavedUsername,
+      });
       const newlyAllowed = after.filter((id) => !beforeSet.has(id));
       if (newlyAllowed.length) {
         const actorLabel = await resolveOwnerUsername(owner);
@@ -941,6 +1301,7 @@ export async function handleAdminRoutes({
               })
             : [];
           if (botToken) {
+            const tgChatId = authAccounts ? authAccounts.getTelegramIdForUser(id) : id;
             for (const reqItem of resolvedReqs) {
               await updateAccessRequestAdminMessages({
                 botToken,
@@ -951,7 +1312,9 @@ export async function handleAdminRoutes({
                 fetchImpl,
               }).catch(() => {});
             }
-            await sendAccessApproval(botToken, id, "app", fetchImpl).catch(() => {});
+            if (tgChatId) {
+              await sendAccessApproval(botToken, tgChatId, "app", fetchImpl).catch(() => {});
+            }
           }
         }
       }
@@ -964,9 +1327,13 @@ export async function handleAdminRoutes({
     }
     if (req.method === "POST" && pathname === "/admin/api/users/remove") {
       const body = await readJsonBody(req);
-      const data = await adminService.removeUser(owner, body.id);
-      nodes.enrollment.revokeOwner(String(body.id).trim());
-      workspaces?.enrollment?.revokeOwner?.(String(body.id).trim());
+      const targetId = String(body?.id || "").trim();
+      const data = await adminService.removeUser(owner, targetId);
+      nodes.enrollment.revokeOwner(targetId);
+      workspaces?.enrollment?.revokeOwner?.(targetId);
+      authSessions?.revokeAllUserSessions?.(targetId);
+      loginCodes?.revokeOwnerCodes?.(targetId);
+      await disconnectOwnerRelayDevices(targetId);
       sendJson(res, 200, { ok: true, ...data });
       return true;
     }

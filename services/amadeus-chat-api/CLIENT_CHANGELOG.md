@@ -3,6 +3,19 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## /587 · 2026-12-29
+
+### SDK и API
+- Переработана система входа и периметр безопасности Core/Relay: управляемые сессии `auth_sessions` с отзывом, отдельные домены подписи куки (`amadeus-app-v2`, `amadeus-admin-v2`, `amadeus-page-v2`), 40-битные коды входа с лимитом попыток, защита URL/CSRF/Host и запрет inline-выполнения `.html`/`.svg`/`.xml`.
+- Добавлены ники пользователей (`handle`), приглосы `<origin>/app/#inv_...` (с доменом и без домена по LAN/Tailscale/VPN), вход через аутентификатор (`TOTP` + 8 резервных кодов), вход по почте (`SMTP` / `HTTP API`) и установка Core без Telegram (`amadeus invite`).
+- Новые маршруты: `GET /app/auth/config`, `POST /app/auth/login-totp`, `POST /app/auth/login-recovery`, `POST /app/auth/email/{request-code,verify-code}`, `POST /app/auth/invite/*`, `/app/api/auth/{profile,handle,totp/*,bind/*,unlink,sessions*}`; в `GET /app/api/me` и `/app/api/clients/capabilities` добавлены `coreId`, `handle` и `authMethods`.
+
+### Официальный клиент
+- Обновлены модалки входа в веб-клиенте, Pages и админке (`2fa`, `тг`, `почта`, `приглашение`), добавлены моноширинные QR-коды (`qr-mono.js`), вкладка `аккаунт` в настройках, выпуск приглосов и настройка почты в `/app/admin/`, а также выбор Core и вставка полных ссылок-приглашений в Desktop (`v3.14.10`), Android (`v2.5.1`) и iOS (`v2.4.0`).
+
+### Для сторонних клиентов
+- Запрашивайте доступные методы входа через `GET /app/auth/config` и поддерживайте перехват `#inv_<token>` из `location.hash`.
+
 ## /586 · 2026-12-29
 
 ### Полировка нижней рамки карточек роутинга

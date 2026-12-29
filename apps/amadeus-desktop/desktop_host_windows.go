@@ -27,7 +27,7 @@ func desktopPipe() (string, string, error) {
 		return "", "", err
 	}
 	sid := user.User.Sid.String()
-	return `\\.\pipe\Amadeus.Workspace.v1.` + sid + profileSuffix, sid, nil
+	return `\\.\pipe\Amadeus.Workspace.v1.` + sid + getProfileSuffix(), sid, nil
 }
 
 func connectDesktop() (net.Conn, error) {
@@ -51,6 +51,9 @@ func connectDesktop() (net.Conn, error) {
 				return nil, e
 			}
 			cmd := exec.Command(exe, "--workspace-host")
+			if os.Getenv("AMADEUS_PUBLIC_URL") != "" {
+				cmd.Env = append(os.Environ(), "AMADEUS_PUBLIC_URL="+getCoreOrigin())
+			}
 			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: winDetachedProcess | winCreateNewProcessGroup}
 			if e = cmd.Start(); e != nil {
 				return nil, e

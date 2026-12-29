@@ -15,6 +15,10 @@ dns.setDefaultResultOrder("ipv4first");
 
 import { createAccessRequestStore } from "./access-requests.mjs";
 import { createAdminService, extractLegacyAcl } from "./admin-service.mjs";
+import { createAuthAccountsStore } from "./auth-accounts.mjs";
+import { createAuthSessionStore } from "./auth-sessions.mjs";
+import { createEmailSettingsStore } from "./email-settings.mjs";
+import { createRateLimiter } from "./rate-limiter.mjs";
 import { createAgyEngine } from "./agy-engine.mjs";
 import { createChatOrchestrator } from "./chat-orchestrator.mjs";
 import { createClaudeEngine } from "./claude-engine.mjs";
@@ -39,7 +43,7 @@ import { createRoutingStore } from "./routing.mjs";
 import { createConsoleSessions } from "./routes/console.mjs";
 import { ownerFileRequest } from "./routes/owner-files.mjs";
 import { handleAdminRoutes } from "./routes/admin.mjs";
-import { handleAuthAndInternalRoutes } from "./routes/auth.mjs";
+import { handleAuthAndInternalRoutes, handleAuthenticatedAccountRoutes } from "./routes/auth.mjs";
 import { numberDevices } from "./public/modules/workspace.js";
 import { buildUnifiedDevicesList, createPilotSnapshotCache, handleDeviceAndMetaRoutes } from "./routes/devices.mjs";
 import { digest, pilotCall, sendJson } from "./routes/helpers.mjs";
@@ -181,21 +185,76 @@ export function createChatApiServer({
   const eventBus = createEventBus();
 
   const usernameCache = new Map();
+  const MAX_USERNAME_CACHE = 500;
   const codeCooldown = new Map();
+  const rateLimiter = createRateLimiter({ maxEntries: 10_000, clock });
+  const authStateRoot = dbPath ? path.dirname(effectiveDbPath) : null;
+  const authAccounts = createAuthAccountsStore({
+    rawDb: db.rawDb,
+    stateDir: authStateRoot,
+    clock,
+  });
+  const authSessions = createAuthSessionStore({
+    rawDb: db.rawDb,
+    clock,
+  });
+  const emailSettings = createEmailSettingsStore({
+    filePath: authStateRoot ? path.join(authStateRoot, "email-settings.json") : null,
+  });
+
+  let cachedBotUsername = db.getTgKv?.("bot_username") || "";
+  let botUsernameFetchStarted = false;
+  function getBotUsername() {
+    if (cachedBotUsername) return cachedBotUsername;
+    if (botToken && !botUsernameFetchStarted) {
+      botUsernameFetchStarted = true;
+      Promise.resolve(
+        fetchImpl(`https://api.telegram.org/bot${botToken}/getMe`, {
+          redirect: "error",
+          signal: AbortSignal.timeout(6000),
+        })
+      )
+        .then((r) => r.json())
+        .then((d) => {
+          const uname = d?.ok && d?.result?.username ? String(d.result.username).trim() : "";
+          if (uname) {
+            cachedBotUsername = uname;
+            try { db.setTgKv?.("bot_username", uname); } catch {}
+          }
+        })
+        .catch(() => {});
+    }
+    return cachedBotUsername;
+  }
+  if (botToken) getBotUsername();
+
   const pilotCache = createPilotSnapshotCache({ pilot, clock, ttlMs: pilotCacheTtlMs });
   const listLiveDevices = async owner => {
     const { d } = await pilotCache.get(owner, { force: true });
     return d?.consoleDevices || d?.devices || [];
   };
 
+  function cacheUsernameLru(key, val) {
+    if (usernameCache.has(key)) usernameCache.delete(key);
+    while (usernameCache.size >= MAX_USERNAME_CACHE) {
+      const oldest = usernameCache.keys().next().value;
+      if (oldest === undefined) break;
+      usernameCache.delete(oldest);
+    }
+    usernameCache.set(key, val);
+  }
+
   async function resolveOwnerUsername(owner) {
+    const amadeusHandle = authAccounts.getHandle(owner);
+    if (amadeusHandle) return `@${amadeusHandle}`;
     if (usernameCache.has(owner)) return usernameCache.get(owner);
-    const tgUser = db.getTgUser(owner);
+    const tgId = authAccounts.getTelegramIdForUser(owner) || (String(owner || "").length <= 13 ? String(owner) : "");
+    const tgUser = tgId ? db.getTgUser(tgId) : null;
     let handle = tgUser?.username || tgUser?.firstName || "";
-    if (!handle && botToken) {
+    if (!handle && botToken && tgId) {
       try {
         const res = await fetchImpl(
-          `https://api.telegram.org/bot${botToken}/getChat?chat_id=${encodeURIComponent(owner)}`,
+          `https://api.telegram.org/bot${botToken}/getChat?chat_id=${encodeURIComponent(tgId)}`,
           { redirect: "error", signal: AbortSignal.timeout(8000) }
         );
         const data = await res.json().catch(() => ({}));
@@ -204,7 +263,7 @@ export function createChatApiServer({
         else if (chat?.first_name) handle = String(chat.first_name).trim();
       } catch {}
     }
-    if (handle) usernameCache.set(owner, handle);
+    if (handle) cacheUsernameLru(owner, handle);
     return handle || owner;
   }
 
@@ -216,7 +275,12 @@ export function createChatApiServer({
     canManageBase: actor => !baseOwner || nodes.access.canManage(actor, "nd1"),
     ownsNode: actor => Boolean(nodes.access.owns(actor) || workspaces?.access?.owns?.(actor)),
     getNodeCounts: () => nodes.enrollment?.counts?.() || new Map(),
-    contactUsername: id => db.getTgUser(id)?.username,
+    contactUsername: id => {
+      const h = authAccounts.getHandle(id);
+      if (h) return `@${h}`;
+      const tgId = authAccounts.getTelegramIdForUser(id) || id;
+      return db.getTgUser(tgId)?.username;
+    },
     onUserGranted: (id, opts) => {
       nodes?.access?.applyDefaultsForUser?.(id, opts);
       workspaces?.access?.applyDefaultsForUser?.(id);
@@ -225,11 +289,15 @@ export function createChatApiServer({
     metaPath: adminMetaPath,
     tokensPath: adminTokensPath,
     resolveUsername: resolveOwnerUsername,
-    lookupUsernameOwner: (handle) => db.findOwnerByTgUsername(handle),
+    lookupUsernameOwner: (handle) => authAccounts.findUserIdByHandle(handle) || db.findOwnerByTgUsername(handle),
     getAllUsage: () => db.getAllOwnersUsageStats(),
     getOwnerUsageSince: (owner, sinceMs) => db.getOwnerUsageStatsSince(owner, sinceMs),
     getStorageUsage: (owner) => storageArtifactsRef?.getUsage(owner),
     getLimitsSnapshot: (owner) => userLimitsRef?.getSnapshot(owner),
+  });
+  authAccounts.syncLegacyTelegramUsers({
+    allowList: adminService.getAllowList(),
+    getSavedUsername: adminService.getSavedUsername,
   });
   workspaces = createWorkspaceRegistry({ adminService, db: db.rawDb });
   workspaces.onLinkChange((wsId) => {
@@ -317,6 +385,7 @@ export function createChatApiServer({
 
   const telegramBridge = createTelegramBridge({
     db,
+    authAccounts,
     getBotToken: () => botToken,
     mediaStore,
     fetchImpl,
@@ -414,6 +483,7 @@ export function createChatApiServer({
     agyEngine,
     claudeEngine,
     adminService,
+    authAccounts,
     userLimits,
     routing,
     nodeLimitHistory,
@@ -425,6 +495,7 @@ export function createChatApiServer({
     userBase,
     distRoot,
     getBotToken: () => botToken,
+    getBotUsername,
     resolveOwnerUsername,
     fetchImpl,
     ...(transcribeAudio ? { transcribeAudio } : {}),
@@ -458,11 +529,23 @@ export function createChatApiServer({
     }
   }
 
-  function authenticateApi(req) {
+  function authenticateApi(req, { scope = "" } = {}) {
     authenticateInternalKeyOnly(req);
     const owner = String(req.headers["x-amadeus-owner"] || "");
     if (!isValidOwner(owner)) {
       throw Object.assign(new Error("Missing or invalid X-Amadeus-Owner"), { status: 401 });
+    }
+    const isProxied = req.headers["x-amadeus-proxied"] === "1";
+    if (isProxied && !adminService.getAllowList().includes(owner)) {
+      throw Object.assign(new Error("Доступ к Amadeus закрыт"), { status: 403 });
+    }
+    const sid = String(req.headers["x-amadeus-session"] || "");
+    if (sid && sid !== "device") {
+      const iatMs = Number(req.headers["x-amadeus-cookie-iat"] || 0);
+      const effectiveScope = scope || String(req.headers["x-amadeus-auth-scope"] || "app");
+      if (!authSessions.validateSession({ userId: owner, sessionId: sid, issuedAtMs: iatMs, scope: effectiveScope })) {
+        throw Object.assign(new Error("Сессия завершена — войди снова"), { status: 401 });
+      }
     }
     return owner;
   }
@@ -478,20 +561,20 @@ export function createChatApiServer({
     pagesAssetsRoot,
     assetSignSecret: pageAssetSignSecret,
     resolveOwnerUsername,
-    lookupUsernameOwner: (handle) => db.findOwnerByTgUsername(handle),
+    lookupUsernameOwner: (handle) => authAccounts.findUserIdByHandle(handle) || db.findOwnerByTgUsername(handle),
     resolveTargetIdentity: (target) => adminService.resolveTargetIdentity(target),
     eventBus,
     clock,
   });
   const chatSnapshots = createChatSnapshots({ db, mediaStore, assetVersion, clock });
   const staticFiles = {
-    "/app/api/console/view": { file: "console/index.html", type: "text/html; charset=utf-8", cache: NO_STORE },
+    "/app/api/console/view": { file: "console/index.html", type: "text/html; charset=utf-8", cache: NO_STORE, framePolicy: "sameorigin" },
     "/app/api/console/style.css": { file: "console/style.css", type: "text/css; charset=utf-8", cache: NO_STORE },
     "/app/api/console/xterm.css": { file: "console/vendor/xterm.css", type: "text/css; charset=utf-8", cache: NO_STORE },
     "/app/api/console/xterm.js": { file: "console/vendor/xterm.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
     "/app/api/console/fit.js": { file: "console/vendor/addon-fit.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
-    "/app": { file: "index.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true },
-    "/app/": { file: "index.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true },
+    "/app": { file: "index.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true, framePolicy: "deny" },
+    "/app/": { file: "index.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true, framePolicy: "deny" },
     "/app/styles.css": { file: "styles.css", type: "text/css; charset=utf-8", cache: NO_STORE },
     "/app/manifest.json": { file: "manifest.json", type: "application/manifest+json; charset=utf-8", cache: NO_STORE },
     "/app/sw.js": { file: "sw.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
@@ -506,9 +589,9 @@ export function createChatApiServer({
     "/app/framemono/fonts/PTMono-Regular.ttf": { file: "framemono/fonts/PTMono-Regular.ttf", type: "font/ttf", cache: "public, max-age=86400" },
     "/app/assets/kurisu.kasc": { file: "assets/kurisu.kasc", type: "application/octet-stream", cache: "public, max-age=86400" },
     "/app/assets/hacking-to-the-gate.mid": { file: "assets/hacking-to-the-gate.mid", type: "audio/midi", cache: "public, max-age=86400" },
-    "/app/framemono-guide.html": { file: "framemono-guide.html", type: "text/html; charset=utf-8", cache: NO_STORE },
-    "/admin": { file: "admin.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true },
-    "/admin/": { file: "admin.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true },
+    "/app/framemono-guide.html": { file: "framemono-guide.html", type: "text/html; charset=utf-8", cache: NO_STORE, framePolicy: "deny" },
+    "/admin": { file: "admin.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true, framePolicy: "deny" },
+    "/admin/": { file: "admin.html", type: "text/html; charset=utf-8", cache: NO_STORE, html: true, framePolicy: "deny" },
     "/admin/admin.js": { file: "admin.js", type: "application/javascript; charset=utf-8", cache: NO_STORE },
     "/admin/styles.css": { file: "styles.css", type: "text/css; charset=utf-8", cache: NO_STORE },
   };
@@ -519,6 +602,10 @@ export function createChatApiServer({
     const PUBLIC_DIR = hub.webRoot() || BUNDLED_PUBLIC;
 
     try {
+      // Defense-in-depth: never allow proxied client traffic to reach /internal/* or /health
+      if (req.headers["x-amadeus-proxied"] === "1" && (pathname.startsWith("/internal/") || pathname === "/health")) {
+        return sendJson(res, 403, { error: "Forbidden internal route" });
+      }
       if (req.method === "POST" && pathname.startsWith("/app/node/v4/")) {
         authenticateInternalKeyOnly(req);
         return await nodes.enrollment.http(req, res, pathname);
@@ -627,10 +714,17 @@ export function createChatApiServer({
           const html = asset.file === "admin.html" && process.env.AMADEUS_CORE_ONLY === "1"
             ? raw.replace("<head>", '<head><meta name="core-only" content="1">') : raw;
           const content = asset.html ? injectAssetCacheBust(html, assetVersion + "-" + path.basename(PUBLIC_DIR)) : raw;
+          const frameHeaders =
+            asset.framePolicy === "deny"
+              ? { "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'" }
+              : asset.framePolicy === "sameorigin"
+                ? { "X-Frame-Options": "SAMEORIGIN", "Content-Security-Policy": "frame-ancestors 'self'" }
+                : {};
           res.writeHead(200, {
             "Content-Type": asset.type,
             "Cache-Control": asset.cache,
             "X-Content-Type-Options": "nosniff",
+            ...frameHeaders,
           });
           res.end(content);
         } catch {
@@ -639,21 +733,35 @@ export function createChatApiServer({
         return;
       }
 
+      const canAccessAdminPanel = (uid) =>
+        Boolean(
+          adminService.isAdmin(uid) ||
+            nodes.access.owns(uid) ||
+            workspaces?.access?.owns?.(uid)
+        );
+
       if (
         await handleAuthAndInternalRoutes({
           req,
           res,
           pathname,
+          urlObj,
           authenticateInternalKeyOnly,
           adminService,
+          authAccounts,
+          authSessions,
+          emailSettings,
+          rateLimiter,
+          canAccessAdminPanel,
           loginCodes,
           accessRequests,
           codeCooldown,
           clock,
           botToken,
+          getBotUsername,
           fetchImpl,
           resolveOwnerUsername,
-          lookupUsernameOwner: (handle) => db.findOwnerByTgUsername(handle),
+          lookupUsernameOwner: (handle) => authAccounts.findUserIdByHandle(handle) || db.findOwnerByTgUsername(handle),
         })
       ) {
         return;
@@ -699,7 +807,8 @@ export function createChatApiServer({
       const notifyCoreAdmin = async (text) => {
         if (process.env.AMADEUS_CORE_ONLY !== "1") return false;
         const tok = String(botToken || "").trim();
-        const chatId = String(process.env.AMADEUS_ADMIN_ID || "").trim();
+        const rawChatId = String(process.env.AMADEUS_ADMIN_ID || "").trim();
+        const chatId = (rawChatId && authAccounts.getTelegramIdForUser(rawChatId)) || (rawChatId.length <= 13 ? rawChatId : "");
         if (!tok || !chatId) return false;
         try {
           const resp = await fetchImpl(`https://api.telegram.org/bot${tok}/sendMessage`, {
@@ -727,6 +836,11 @@ export function createChatApiServer({
           authenticateInternalKeyOnly,
           authenticateApi,
           adminService,
+          authAccounts,
+          authSessions,
+          emailSettings,
+          rateLimiter,
+          loginCodes,
           accessRequests,
           chatOrchestrator,
           nodeLimitHistory,
@@ -734,6 +848,7 @@ export function createChatApiServer({
           safeRestart,
           notifyCoreAdmin,
           botToken,
+          getBotUsername,
           fetchImpl,
           resolveOwnerUsername,
         })
@@ -742,12 +857,45 @@ export function createChatApiServer({
       }
 
       if (await chatSnapshots.serve(req, res, pathname, urlObj)) return;
+      if (req.headers["x-amadeus-page-user"]) {
+        authenticateInternalKeyOnly(req);
+        const pageOwner = String(req.headers["x-amadeus-page-user"] || "");
+        const pageSid = String(req.headers["x-amadeus-page-session"] || "");
+        if (
+          pageSid &&
+          !authSessions.validateSession({ userId: pageOwner, sessionId: pageSid, scope: "page" })
+        ) {
+          delete req.headers["x-amadeus-page-user"];
+        }
+      }
       if (await webArtifacts.serve(req, res, pathname, urlObj)) return;
       if (!pathname.startsWith("/app/api/") && !pathname.startsWith("/app/clients/")) {
         return sendJson(res, 404, { error: "Not found" });
       }
 
       const owner = authenticateApi(req);
+      if (
+        await handleAuthenticatedAccountRoutes({
+          req,
+          res,
+          pathname,
+          owner,
+          adminService,
+          authAccounts,
+          authSessions,
+          loginCodes,
+          emailSettings,
+          botToken,
+          getBotUsername,
+          fetchImpl,
+          getTgUser: (uid) => {
+            const tgId = authAccounts.getTelegramIdForUser(uid) || (String(uid).length <= 13 ? String(uid) : "");
+            return tgId ? db.getTgUser(tgId) : null;
+          },
+        })
+      ) {
+        return;
+      }
       if (req.method === "GET" && pathname === "/app/api/hub/catalog")
         return sendJson(res, 200, { release: hub.release(), packages: hub.catalog() });
       if (req.method === "GET" && /^\/app\/api\/hub\/[a-f0-9]{64}$/.test(pathname)) {
@@ -766,6 +914,9 @@ export function createChatApiServer({
           owner,
           clientsRegistry,
           adminService,
+          authAccounts,
+          emailSettings,
+          botToken,
           resolveOwnerUsername,
           eventBus,
           assetVersion,
@@ -811,6 +962,10 @@ export function createChatApiServer({
           agyEngine,
           claudeEngine,
           adminService,
+          authAccounts,
+          emailSettings,
+          botToken,
+          getBotUsername,
           userLimits,
           storageArtifacts,
           pilot,
@@ -1039,7 +1194,7 @@ export function createChatApiServer({
   };
   server.on("close", shutdown);
 
-  return { server, nodes, workspaces, nodeLimitHistory, routing, db, eventBus, chatOrchestrator, userLimits, pluginsRegistry, clientsRegistry, pcWorkspaceProxy, mcpAdmin, telegramPoller, safeRestart, shutdown };
+  return { server, nodes, workspaces, nodeLimitHistory, routing, db, mediaStore, eventBus, chatOrchestrator, userLimits, pluginsRegistry, clientsRegistry, pcWorkspaceProxy, mcpAdmin, telegramPoller, safeRestart, shutdown };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -1048,10 +1203,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 
   const dataDir = path.dirname(STATE_PATH);
   const coreOnly = process.env.AMADEUS_CORE_ONLY === "1";
-  const owner = process.env.AMADEUS_ADMIN_ID;
-  if (coreOnly && !/^[1-9]\d{0,18}$/.test(owner || "")) throw new Error("invalid AMADEUS_ADMIN_ID");
+  const rawAdminEnv = String(process.env.AMADEUS_ADMIN_ID || "").trim();
+  const hasBootstrapTgOwner = rawAdminEnv !== "" && rawAdminEnv.toLowerCase() !== "none";
+  if (coreOnly && hasBootstrapTgOwner && !/^[1-9]\d{0,18}$/.test(rawAdminEnv)) {
+    throw new Error("invalid AMADEUS_ADMIN_ID");
+  }
+  const owner = hasBootstrapTgOwner ? rawAdminEnv : "";
   const { config: amadeusConfig, initialAcl, migrated } = coreOnly ? {
-    config: {}, initialAcl: { allowed: [owner], rights: { [owner]: { admin: true } } },
+    config: {},
+    initialAcl: owner ? { allowed: [owner], rights: { [owner]: { admin: true } } } : { allowed: [], rights: {} },
   } : loadOrMigrateAmadeusConfig({
     configPath: AMADEUS_CONFIG_PATH,
     legacyConfigPath: LEGACY_OPENCLAW_CONFIG_PATH,

@@ -10,6 +10,7 @@ private let SINGLE_LABEL_HOST_PATTERN = #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$
 private let HEX_ONLY_PATTERN = #"^0x[0-9a-f]+$"#
 private let LOCAL_SUFFIX_PATTERN = #"(\.local|\.lan|\.home\.arpa|\.internal|\.localhost)$"#
 private let SCHEME_PREFIX_PATTERN = #"^[a-zA-Z][a-zA-Z0-9+.-]*://"#
+private let INVITE_TOKEN_PATTERN = #"^inv_[A-Za-z0-9_-]{20,80}$"#
 
 private func stripBrackets(_ host: String) -> String {
     if host.hasPrefix("["), host.hasSuffix("]"), host.count > 2 {
@@ -243,6 +244,70 @@ func normalizeCoreOrigin(_ raw: String) -> String? {
     parseCoreOriginWithError(raw).origin
 }
 
+func parseCoreInputWithError(_ raw: String) -> (origin: String?, inviteToken: String?, error: String?) {
+    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty,
+          text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+          !text.contains("?"), !text.contains("@"), !text.contains("\\") else {
+        return (nil, nil, "некорректный адрес сервера")
+    }
+
+    let basePart: String
+    let inviteToken: String?
+    if let hashIdx = text.firstIndex(of: "#") {
+        basePart = String(text[..<hashIdx])
+        let frag = String(text[text.index(after: hashIdx)...])
+        if frag.isEmpty {
+            inviteToken = nil
+        } else if frag.range(of: INVITE_TOKEN_PATTERN, options: .regularExpression) != nil {
+            inviteToken = frag
+        } else {
+            return (nil, nil, "некорректная ссылка-приглашение")
+        }
+    } else {
+        basePart = text
+        inviteToken = nil
+    }
+
+    guard !basePart.isEmpty else {
+        return (nil, nil, "некорректный адрес сервера")
+    }
+
+    let schemePrefix: String
+    let remainder: String
+    if let match = basePart.range(of: SCHEME_PREFIX_PATTERN, options: .regularExpression) {
+        schemePrefix = String(basePart[match])
+        remainder = String(basePart[match.upperBound...])
+    } else {
+        guard !basePart.contains("://") else {
+            return (nil, nil, "некорректный адрес сервера")
+        }
+        schemePrefix = ""
+        remainder = basePart
+    }
+
+    let authority: String
+    if let slashIdx = remainder.firstIndex(of: "/") {
+        authority = String(remainder[..<slashIdx])
+        let pathPart = String(remainder[slashIdx...])
+        guard pathPart == "/" || pathPart == "/app" || pathPart == "/app/" else {
+            return (nil, nil, "некорректный адрес сервера")
+        }
+    } else {
+        authority = remainder
+    }
+
+    guard !authority.isEmpty else {
+        return (nil, nil, "некорректный адрес сервера")
+    }
+
+    let parsed = parseCoreOriginWithError(schemePrefix + authority)
+    guard let origin = parsed.origin else {
+        return (nil, nil, parsed.error ?? "некорректный адрес сервера")
+    }
+    return (origin, inviteToken, nil)
+}
+
 private func effectivePort(scheme: String, port: Int?) -> Int {
     if let p = port, p > 0 { return p }
     return scheme == "https" ? 443 : (scheme == "http" ? 80 : -1)
@@ -289,10 +354,24 @@ final class AmadeusWebState: ObservableObject {
     @Published var isLightTheme: Bool = false
     @Published var showVpnHint = false
     weak var webView: WKWebView?
+    var onChooseCore: (() -> Void)?
+    fileprivate var pendingInviteToken: String?
+
+    func loadInviteOrReload(inviteToken: String? = nil) {
+        showVpnHint = false
+        let token = (inviteToken?.isEmpty == false) ? inviteToken : nil
+        pendingInviteToken = token
+        let targetURL: URL
+        if let token = token, let invURL = URL(string: "\(APP_ORIGIN)/app/#\(token)") {
+            targetURL = invURL
+        } else {
+            targetURL = APP_URL
+        }
+        webView?.load(URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
 
     func reload() {
-        showVpnHint = false
-        webView?.load(URLRequest(url: APP_URL, cachePolicy: .reloadIgnoringLocalCacheData))
+        loadInviteOrReload(inviteToken: pendingInviteToken)
     }
 }
 
@@ -322,24 +401,44 @@ struct AmadeusWebView: UIViewRepresentable {
         webView.scrollView.bounces = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsBackForwardNavigationGestures = false
-        webView.customUserAgent = (webView.value(forKey: "userAgent") as? String ?? "") + " AmadeusIOS/2.3.0"
+        webView.customUserAgent = (webView.value(forKey: "userAgent") as? String ?? "") + " AmadeusIOS/2.4.0"
 
         let gesture = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.chooseCore))
         gesture.numberOfTouchesRequired = 3
         webView.addGestureRecognizer(gesture)
         state.webView = webView
+        let coordinator = context.coordinator
+        state.onChooseCore = { [weak coordinator] in
+            coordinator?.chooseCore()
+        }
         webView.load(URLRequest(url: APP_URL))
         return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        let coordinator = context.coordinator
+        state.onChooseCore = { [weak coordinator] in
+            coordinator?.chooseCore()
+        }
+    }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
+        private func topPresenter() -> UIViewController? {
+            var vc = state.webView?.window?.rootViewController
+            if vc == nil, let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+                vc = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController ?? scene.windows.first?.rootViewController
+            }
+            while let presented = vc?.presentedViewController {
+                vc = presented
+            }
+            return vc
+        }
+
         @objc func chooseCore() {
-            let panel = UIAlertController(title: "адрес доверенного сервера", message: nil, preferredStyle: .alert)
+            let panel = UIAlertController(title: "адрес сервера или приглашение", message: nil, preferredStyle: .alert)
             panel.addTextField {
                 $0.text = APP_ORIGIN
-                $0.placeholder = "https://... или 192.168.1.50:24881"
+                $0.placeholder = "https://... или ссылка #inv_..."
                 $0.autocapitalizationType = .none
                 $0.autocorrectionType = .no
                 $0.keyboardType = .URL
@@ -347,20 +446,23 @@ struct AmadeusWebView: UIViewRepresentable {
             panel.addAction(UIAlertAction(title: "отмена", style: .cancel))
             panel.addAction(UIAlertAction(title: "открыть", style: .default) { [weak self, weak panel] _ in
                 let raw = panel?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let parsed = parseCoreOriginWithError(raw)
+                let parsed = parseCoreInputWithError(raw)
                 guard let origin = parsed.origin else {
                     let reason = parsed.error ?? "некорректный адрес сервера"
                     let errAlert = UIAlertController(title: "неверный адрес", message: reason, preferredStyle: .alert)
                     errAlert.addAction(UIAlertAction(title: "ок", style: .default))
-                    self?.state.webView?.window?.rootViewController?.present(errAlert, animated: true)
+                    self?.topPresenter()?.present(errAlert, animated: true)
                     return
                 }
-                if origin != APP_ORIGIN {
+                let originChanged = origin != APP_ORIGIN
+                if originChanged {
                     UserDefaults.standard.set(origin, forKey: "core")
-                    self?.state.reload()
+                }
+                if originChanged || !(parsed.inviteToken ?? "").isEmpty {
+                    self?.state.loadInviteOrReload(inviteToken: parsed.inviteToken)
                 }
             })
-            state.webView?.window?.rootViewController?.present(panel, animated: true)
+            topPresenter()?.present(panel, animated: true)
         }
 
         let state: AmadeusWebState
@@ -481,6 +583,7 @@ struct AmadeusWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             guard navigation === loadingNavigation else { return }
             hintTimer?.invalidate()
+            state.pendingInviteToken = nil
             state.showVpnHint = false
         }
 
@@ -528,6 +631,11 @@ struct ContentView: View {
                     .font(.system(size: 14, weight: .semibold, design: .monospaced))
                     .foregroundColor(Color(red: 1.0, green: 0.706, blue: 0.82))
                     .padding(.top, 6)
+                    Button("(сменить сервер)") {
+                        state.onChooseCore?()
+                    }
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundColor(Color(uiColor: UIColor(hex: "#9b83ad") ?? .gray))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(state.bgColor.ignoresSafeArea())

@@ -310,7 +310,9 @@ export function createTelegramPoller({
   pilot,
   userBase,
   distRoot = "/opt/kurisu-connect/dist",
+  authAccounts = null,
   getBotToken,
+  getBotUsername = () => "",
   resolveOwnerUsername,
   fetchImpl = globalThis.fetch,
   transcribeAudio = defaultTranscribeAudio,
@@ -328,6 +330,16 @@ export function createTelegramPoller({
     return typeof getBotToken === "function" ? String(getBotToken() || "").trim() : String(getBotToken || "").trim();
   }
 
+  function tgChatIdOf(ownerOrTgId) {
+    const mapped = authAccounts?.getTelegramIdForUser?.(ownerOrTgId);
+    if (mapped) return String(mapped);
+    return String(ownerOrTgId || "");
+  }
+
+  function ownerOfTelegramId(tgId) {
+    return authAccounts?.findUserIdByTelegramId?.(tgId) || String(tgId || "");
+  }
+
   function isOwnerAllowed(owner) {
     const allow = adminService.getAllowList();
     return Array.isArray(allow) && allow.includes(String(owner));
@@ -336,11 +348,15 @@ export function createTelegramPoller({
   async function tgPost(method, payload, signal = undefined) {
     const tok = token();
     if (!tok) return null;
+    const wirePayload =
+      payload && typeof payload === "object" && payload.chat_id !== undefined
+        ? { ...payload, chat_id: tgChatIdOf(payload.chat_id) }
+        : payload;
     try {
       const res = await fetchImpl(`https://api.telegram.org/bot${tok}/${method}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(wirePayload),
         redirect: "error",
         signal: signal || AbortSignal.timeout(15_000),
       });
@@ -356,7 +372,7 @@ export function createTelegramPoller({
 
   async function sendText(owner, threadId, text, { buttons, parseMode, replyToMessageId } = {}) {
     const payload = {
-      chat_id: String(owner),
+      chat_id: tgChatIdOf(owner),
       text: String(text || ""),
       ...(Number(threadId) > 0 ? { message_thread_id: Number(threadId) } : {}),
       ...(replyToMessageId ? { reply_parameters: { message_id: Number(replyToMessageId) } } : {}),
@@ -370,14 +386,33 @@ export function createTelegramPoller({
     return sendText(owner, threadId, "Выбери платформу для Amadeus:", { buttons: AMADEUS_PLATFORM_BUTTONS });
   }
 
+  let cachedPollerBotUsername = "";
+
+  async function resolveWelcomeBotUsername() {
+    const fromGetter = String(getBotUsername?.() || "").trim().replace(/^@+/, "");
+    if (fromGetter) return fromGetter;
+    if (cachedPollerBotUsername) return cachedPollerBotUsername;
+    const me = await tgPost("getMe", {}).catch(() => null);
+    const uname = String(me?.result?.username || "").trim().replace(/^@+/, "");
+    if (uname) {
+      cachedPollerBotUsername = uname;
+      return uname;
+    }
+    return "KurisuMakise17Bot";
+  }
+
   async function sendWelcome(owner, threadId) {
+    const botUser = await resolveWelcomeBotUsername();
+    const linkHtml = botUser
+      ? `\n<a href="https://t.me/${botUser}?start=installer">открыть выбор платформы ещё раз</a>`
+      : "";
     const welcome = await sendText(owner, threadId,
-      'можно общаться здесь или в Amadeus. выбери платформу для установки.\n<a href="https://t.me/KurisuMakise17Bot?start=installer">открыть выбор платформы ещё раз</a>',
+      `можно общаться здесь или в Amadeus. выбери платформу для установки.${linkHtml}`,
       { parseMode: "HTML", buttons: AMADEUS_PLATFORM_BUTTONS });
     const messageId = welcome?.result?.message_id;
     const pinKey = `installer_link_pin:${owner}`;
     if (threadId || !messageId || db.getTgKv(pinKey)) return;
-    const pinned = await tgPost("pinChatMessage", { chat_id: owner, message_id: messageId, disable_notification: true });
+    const pinned = await tgPost("pinChatMessage", { chat_id: tgChatIdOf(owner), message_id: messageId, disable_notification: true });
     if (pinned?.ok) db.setTgKv(pinKey, String(messageId));
   }
 
@@ -385,7 +420,7 @@ export function createTelegramPoller({
     const tok = token();
     if (!tok) throw new Error("Bot token missing");
     const form = new FormData();
-    form.set("chat_id", String(owner));
+    form.set("chat_id", tgChatIdOf(owner));
     if (Number(threadId) > 0) form.set("message_thread_id", String(threadId));
     if (replyToMessageId) form.set("reply_parameters", JSON.stringify({ message_id: Number(replyToMessageId) }));
     form.set("document", new Blob([file.bytes]), file.name);
@@ -792,12 +827,12 @@ export function createTelegramPoller({
     return { absPath, name: finalName, mime };
   }
 
-  async function handleUserAccessRequestCallback(owner, from, cbMsg) {
+  async function handleUserAccessRequestCallback(owner, from, cbMsg, tgId = owner) {
     const threadId = Number.isInteger(cbMsg?.message_thread_id) && cbMsg.message_thread_id > 0 ? cbMsg.message_thread_id : 0;
     if (isOwnerAllowed(owner)) {
       if (cbMsg?.message_id) {
         await tgPost("editMessageText", {
-          chat_id: String(owner),
+          chat_id: tgChatIdOf(owner),
           message_id: cbMsg.message_id,
           text: "доступ открыт",
           reply_markup: { inline_keyboard: [] },
@@ -809,16 +844,16 @@ export function createTelegramPoller({
     const username = from?.username ? "@" + String(from.username).replace(/^@+/, "") : "";
     const fullName = [from?.first_name, from?.last_name].filter(Boolean).join(" ").trim();
     const displayFull = username
-      ? `${username} (ID: ${owner})`
+      ? `${username} (ID: ${tgId})`
       : fullName
-        ? `${fullName} (ID: ${owner})`
-        : `ID: ${owner}`;
+        ? `${fullName} (ID: ${tgId})`
+        : `ID: ${tgId}`;
 
     const { request: accReq, reused } = accessRequests.createOrReuse({
       scope: "app",
-      rawTarget: username || owner,
+      rawTarget: username || String(tgId),
       username,
-      telegramId: owner,
+      telegramId: String(tgId),
       display: displayFull,
     });
 
@@ -826,6 +861,7 @@ export function createTelegramPoller({
       await notifyAdminsAccessRequest({
         botToken: token(),
         adminService,
+        authAccounts,
         accessRequests,
         accReq,
         fetchImpl,
@@ -834,7 +870,7 @@ export function createTelegramPoller({
 
     const edited = cbMsg?.message_id
       ? await tgPost("editMessageText", {
-          chat_id: String(owner),
+          chat_id: tgChatIdOf(owner),
           message_id: cbMsg.message_id,
           text: "запрос отправлен",
           reply_markup: { inline_keyboard: [] },
@@ -851,11 +887,13 @@ export function createTelegramPoller({
       decision,
       actorOwner,
       adminService,
+      authAccounts,
       accessRequests,
       botToken: token(),
+      botUsername: getBotUsername?.() || "",
       fetchImpl,
       resolveOwnerUsername,
-      lookupUsernameOwner: (handle) => db.findOwnerByTgUsername(handle) || "",
+      lookupUsernameOwner: (handle) => authAccounts?.findUserIdByHandle?.(handle) || db.findOwnerByTgUsername(handle) || "",
     });
     if (!res.ok) {
       if (res.status === 403) {
@@ -969,15 +1007,16 @@ export function createTelegramPoller({
       await tgPost("answerCallbackQuery", { callback_query_id: cbId }).catch(() => {});
     }
     if (!from || from.is_bot || !chat || chat.type !== "private") return;
-    const owner = String(from.id || "");
-    if (!isValidOwner(owner) || owner !== String(chat.id)) return;
-    db.upsertTgUser(owner, { username: from.username || "", firstName: from.first_name || "" });
+    const tgId = String(from.id || "");
+    if (!isValidOwner(tgId) || tgId !== String(chat.id)) return;
+    db.upsertTgUser(tgId, { username: from.username || "", firstName: from.first_name || "" });
+    const owner = ownerOfTelegramId(tgId);
     if (data === "amadeus:acc:request") {
-      const key = `acc-req:${owner}`;
+      const key = `acc-req:${tgId}`;
       if (inflightCallbacks.has(key)) return;
       inflightCallbacks.add(key);
       try {
-        await handleUserAccessRequestCallback(owner, from, msg);
+        await handleUserAccessRequestCallback(owner, from, msg, tgId);
       } finally {
         inflightCallbacks.delete(key);
       }
@@ -1260,14 +1299,15 @@ export function createTelegramPoller({
   async function handleMessage(msg) {
     if (!msg || !msg.from || msg.from.is_bot) return;
     if (!msg.chat || msg.chat.type !== "private") return;
-    const owner = String(msg.from.id || "");
-    if (!isValidOwner(owner) || owner !== String(msg.chat.id)) return;
+    const tgId = String(msg.from.id || "");
+    if (!isValidOwner(tgId) || tgId !== String(msg.chat.id)) return;
 
     // Always remember username/first_name so admin access approval works even before allowlisting
-    db.upsertTgUser(owner, {
+    db.upsertTgUser(tgId, {
       username: msg.from.username || "",
       firstName: msg.from.first_name || "",
     });
+    const owner = ownerOfTelegramId(tgId);
 
     const threadId = Number.isInteger(msg.message_thread_id) && msg.message_thread_id > 0 ? msg.message_thread_id : 0;
     const messageId = Number(msg.message_id || 0);
@@ -1276,7 +1316,7 @@ export function createTelegramPoller({
     if (!isOwnerAllowed(owner)) {
       const pending = accessRequests?.findPending?.({
         scope: "app",
-        telegramId: owner,
+        telegramId: tgId,
         username: msg.from.username || "",
       });
       if (pending) {

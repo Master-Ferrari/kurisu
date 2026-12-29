@@ -64,13 +64,20 @@ function sanitizeShares(raw, multiShare, { allowEmpty = false } = {}) {
   }
   return out;
 }
-async function body(req) {
+async function body(req, { requireJson = true } = {}) {
+  const ct = String(req?.headers?.['content-type'] || '').trim();
+  if (requireJson && ct && !/^application\/json\b/i.test(ct)) {
+    fail(415, 'Expected application/json');
+  }
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
     if (size > 200000) fail(413, 'Request too large');
     chunks.push(chunk);
+  }
+  if (size > 0 && requireJson && !/^application\/json\b/i.test(ct)) {
+    fail(415, 'Expected application/json');
   }
   try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); }
   catch { fail(400, 'Invalid JSON'); }
@@ -97,6 +104,32 @@ function parseCookies(header) {
     out[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
   }
   return out;
+}
+
+export function isCanonicalRequestUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.startsWith('/')) return false;
+  if (/[\x00-\x1f\x7f]/.test(rawUrl)) return false;
+  const qIdx = rawUrl.indexOf('?');
+  const urlPath = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+  if (!urlPath.startsWith('/')) return false;
+  if (urlPath.includes('\\') || urlPath.includes('#')) return false;
+  if (/%(?:2e|2f|5c|00)/i.test(urlPath)) return false;
+  if (/(?:^|\/)\.\.?(?:\/|$)/.test(urlPath)) return false;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(urlPath);
+  } catch {
+    return false;
+  }
+  if (!decoded.startsWith('/') || decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return false;
+  if (/(?:^|\/)\.\.?(?:\/|$)/.test(decoded)) return false;
+  try {
+    const parsed = new URL(urlPath, 'http://127.0.0.1');
+    if (parsed.pathname !== urlPath) return false;
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 const SINGLE_LABEL_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -217,6 +250,7 @@ function normalizeRemoteIp(rawAddr) {
 export function isTrustedProxyRequest(req, env = process.env) {
   if (env.AMADEUS_CORE_ONLY !== '1') return true;
   if (req?.socket?.encrypted) return true;
+  const proxyMode = String(env.AMADEUS_PROXY_MODE || '').trim().toLowerCase();
   const proxyToken = String(env.AMADEUS_PROXY_TOKEN || '');
   const rawProvided = req?.headers?.['x-amadeus-proxy-token'];
   if (proxyToken) {
@@ -224,6 +258,10 @@ export function isTrustedProxyRequest(req, env = process.env) {
       return timingSafeEqual(digest(rawProvided), digest(proxyToken));
     }
     if (Array.isArray(rawProvided)) return false;
+    // Managed Caddy always injects X-Amadeus-Proxy-Token; reject unauthenticated non-loopback proxy claims
+    if (proxyMode === 'caddy' && !isLoopbackRemote(req)) {
+      return false;
+    }
   }
   if (isLoopbackRemote(req)) return true;
   const remote = normalizeRemoteIp(req?.socket?.remoteAddress);
@@ -237,12 +275,28 @@ export function isTrustedProxyRequest(req, env = process.env) {
     }
     return false;
   }
-  // In external reverse proxy / tunnel mode (proxy=0), Docker forwards host loopback
-  // connections into the container via the bridge gateway IP (e.g. 172.17.0.1 / 192.168.65.1).
-  if (String(env.AMADEUS_PROXY_MODE || '').toLowerCase() === 'external' && remote && isPrivateOrLocalHost(remote)) {
+  // In external reverse proxy mode with LAN disabled (host port bound strictly to 127.0.0.1),
+  // Docker/Podman forwards host-loopback reverse proxy traffic via the container bridge gateway.
+  if (proxyMode === 'external' && env.AMADEUS_LAN_ENABLED === '0' && remote && isPrivateOrLocalHost(remote)) {
     return true;
   }
   return false;
+}
+
+export function resolveClientIp(req, env = process.env) {
+  if (isTrustedProxyRequest(req, env)) {
+    const cfIp = normalizeRemoteIp(req?.headers?.['cf-connecting-ip']);
+    if (cfIp && (net.isIP(cfIp) !== 0)) return cfIp;
+    const xffRaw = req?.headers?.['x-forwarded-for'];
+    const xffStr = Array.isArray(xffRaw) ? xffRaw[0] : String(xffRaw || '');
+    if (xffStr) {
+      const first = normalizeRemoteIp(xffStr.split(',')[0]);
+      if (first && (net.isIP(first) !== 0)) return first;
+    }
+    const realIp = normalizeRemoteIp(req?.headers?.['x-real-ip']);
+    if (realIp && (net.isIP(realIp) !== 0)) return realIp;
+  }
+  return normalizeRemoteIp(req?.socket?.remoteAddress) || 'unknown';
 }
 
 export function isCoreLanEnabled(env = process.env) {
@@ -269,7 +323,10 @@ export function isHttpsRequest(req, env = process.env) {
 }
 
 export function cookieSecureAttr(req, env = process.env) {
-  if (isCoreLanEnabled(env) && req && !isHttpsRequest(req, env)) return '';
+  if (isCoreLanEnabled(env) && req && !isHttpsRequest(req, env)) {
+    const host = extractRequestHost(req?.headers?.host);
+    if (!host || isPrivateOrLocalHost(host)) return '';
+  }
   return '; Secure';
 }
 
@@ -290,6 +347,66 @@ function extractRequestHost(rawHostHeader) {
     return raw.slice(0, colon);
   }
   return raw;
+}
+
+function normalizeHostPort(rawHostHeader, isHttps) {
+  const raw = String(rawHostHeader || '').trim().toLowerCase();
+  if (!raw) return '';
+  const host = extractRequestHost(raw);
+  if (!host) return '';
+  let port = '';
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']');
+    const rest = raw.slice(end + 1);
+    if (rest.startsWith(':')) port = rest.slice(1);
+  } else {
+    const colon = raw.indexOf(':');
+    if (colon >= 0) port = raw.slice(colon + 1);
+  }
+  if ((isHttps && port === '443') || (!isHttps && port === '80')) port = '';
+  const formattedHost = host.includes(':') ? `[${host}]` : host;
+  return port ? `${formattedHost}:${port}` : formattedHost;
+}
+
+export function enforceBrowserCsrf(req, env = process.env) {
+  const method = String(req?.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
+
+  const ct = String(req?.headers?.['content-type'] || '').trim().toLowerCase();
+  if (ct.startsWith('application/x-www-form-urlencoded') || ct.startsWith('multipart/form-data')) {
+    fail(415, 'Формат формы не поддерживается');
+  }
+
+  const sfs = String(req?.headers?.['sec-fetch-site'] || '').trim().toLowerCase();
+  if (sfs && sfs !== 'same-origin' && sfs !== 'none') {
+    fail(403, 'Межсайтовый запрос отклонён');
+  }
+
+  const originHeader = req?.headers?.origin;
+  if (originHeader !== undefined) {
+    const origRaw = Array.isArray(originHeader) ? originHeader[0] : String(originHeader).trim();
+    if (!origRaw || origRaw.toLowerCase() === 'null') {
+      fail(403, 'Межсайтовый запрос отклонён');
+    }
+    let origUrl;
+    try {
+      origUrl = new URL(origRaw);
+    } catch {
+      fail(403, 'Некорректный заголовок Origin');
+    }
+    if (origUrl.protocol !== 'https:' && origUrl.protocol !== 'http:') {
+      fail(403, 'Некорректный протокол Origin');
+    }
+    const reqHttps = isHttpsRequest(req, env);
+    if (reqHttps && origUrl.protocol !== 'https:') {
+      fail(403, 'Межсайтовый запрос отклонён');
+    }
+    const expectedHostPort = normalizeHostPort(req?.headers?.host, origUrl.protocol === 'https:');
+    const gotHostPort = normalizeHostPort(origUrl.host, origUrl.protocol === 'https:');
+    if (!expectedHostPort || expectedHostPort !== gotHostPort) {
+      fail(403, 'Межсайтовый запрос отклонён');
+    }
+  }
 }
 
 function parseHostEntry(raw, { allowLocalHttp = false, defaultScheme = 'https', requirePrivate = false } = {}) {
@@ -389,6 +506,9 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
   if (typeof adminKey !== 'string' || adminKey.length < 32) throw new Error('A private control key of at least 32 characters is required');
   const sessions=deviceSessions(dataDir,clock,allowedUsers),{devices}=sessions;
   const enrollment=createEnrollment({adminKey,dataDir,clock,allowedUsers,sessions});
+  const minIssuedByUser = new Map();
+  const revokedSids = new Set();
+  const revokedSlots = new Set();
 
   const consoleAuth = consoleAccess(clock);
   const fileAuth = consoleAccess(clock);
@@ -397,85 +517,131 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     if (!d?.binding || !(d.fullWorkspace || d.consoleOnly) || !timingSafeEqual(d.hash, digest(auth))) {
       fail(403, 'Device disconnected');
     }
+    if (allowedUsers && !allowedUsers.has(d.owner)) {
+      sessions.remove(d);
+      fail(403, 'Device disconnected');
+    }
     if (!d.mounted || !d.tunnel || d.tunnel.destroyed || !consoleAuth.consume(data.permit, d.owner, d.id, data.target)) {
       fail(403, 'console grant rejected');
     }
     return { ok: true };
   }
+
   const signInvite = (owner, topic) =>
     createHmac('sha256', adminKey).update(`kurisu-invite-v1/${owner}/${topic}`).digest('base64url');
-  const signAppCookie = (owner, expSec) =>
+  const signAppCookieV1 = (owner, expSec) =>
     createHmac('sha256', adminKey).update(`amadeus-app-v1/${owner}/${expSec}`).digest('base64url');
-  const signPageCookie = (owner, expSec) =>
+  const signPageCookieV1 = (owner, expSec) =>
     createHmac('sha256', adminKey).update(`amadeus-page-v1/${owner}/${expSec}`).digest('base64url');
 
-  function verifyInviteOwner(invite) {
+  const signCookieV2 = (domain, owner, sid, iatSec, expSec) =>
+    createHmac('sha256', adminKey).update(`${domain}/${owner}/${sid}/${iatSec}/${expSec}`).digest('base64url');
+
+  function isSessionAllowedInCache(owner, sid, iatMs) {
+    if (allowedUsers && !allowedUsers.has(owner)) return false;
+    if (sid && sid !== '0' && revokedSids.has(sid)) return false;
+    const minTs = minIssuedByUser.get(owner) || 0;
+    if (minTs > 0) {
+      if (!sid || sid === '0') return false;
+      if (iatMs > 0 && iatMs + 1000 < minTs) return false;
+    }
+    return true;
+  }
+
+  function verifyInviteInfo(invite) {
     if (typeof invite !== 'string') return null;
     const m = invite.match(/^([1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{43})$/);
     if (!m) return null;
-    const [, owner, topic, sig] = m;
+    const [, owner, slotStr, sig] = m;
     if (allowedUsers && !allowedUsers.has(owner)) return null;
-    const expected = signInvite(owner, topic);
+    const slotNum = Number(slotStr);
+    if (slotNum === 0 && (minIssuedByUser.get(owner) || 0) > 0) return null;
+    if (slotNum > 0 && revokedSlots.has(slotNum)) return null;
+    const expected = signInvite(owner, slotStr);
     if (!timingSafeEqual(digest(sig), digest(expected))) return null;
-    return owner;
+    return { owner, slotNum, slotStr };
   }
 
-  function makeAppCookieHeader(owner, req = null) {
-    const expSec = Math.floor(clock() / 1000) + 30 * 24 * 3600;
-    const sig = signAppCookie(owner, expSec);
-    return `amadeus_app=${owner}.${expSec}.${sig}; Path=/app; HttpOnly${cookieSecureAttr(req)}; SameSite=Strict; Max-Age=${30 * 24 * 3600}`;
+  function makeAppCookieHeader(owner, req = null, { sessionId = '0', maxAgeSec = 30 * 24 * 3600 } = {}) {
+    const sid = /^s_[a-f0-9]{32}$/.test(String(sessionId || '')) ? String(sessionId) : '0';
+    const iatSec = Math.floor(clock() / 1000);
+    const expSec = iatSec + maxAgeSec;
+    const sig = signCookieV2('amadeus-app-v2', owner, sid, iatSec, expSec);
+    return `amadeus_app=${owner}.${sid}.${iatSec}.${expSec}.${sig}; Path=/app; HttpOnly${cookieSecureAttr(req)}; SameSite=Strict; Max-Age=${maxAgeSec}`;
   }
 
-  function makeAdminCookieHeader(owner, req = null) {
-    const expSec = Math.floor(clock() / 1000) + 7 * 24 * 3600;
-    const sig = signAppCookie(owner, expSec);
-    return `amadeus_admin=${owner}.${expSec}.${sig}; Path=/; HttpOnly${cookieSecureAttr(req)}; SameSite=Lax; Max-Age=${7 * 24 * 3600}`;
+  function makeAdminCookieHeader(owner, req = null, { sessionId = '0', maxAgeSec = 7 * 24 * 3600 } = {}) {
+    const sid = /^s_[a-f0-9]{32}$/.test(String(sessionId || '')) ? String(sessionId) : '0';
+    const iatSec = Math.floor(clock() / 1000);
+    const expSec = iatSec + maxAgeSec;
+    const sig = signCookieV2('amadeus-admin-v2', owner, sid, iatSec, expSec);
+    return `amadeus_admin=${owner}.${sid}.${iatSec}.${expSec}.${sig}; Path=/; HttpOnly${cookieSecureAttr(req)}; SameSite=Strict; Max-Age=${maxAgeSec}`;
   }
 
-  function verifySignedCookieValue(raw) {
-    if (typeof raw !== 'string') return null;
-    const m = raw.match(/^([1-9][0-9]{0,18})\.(\d{9,15})\.([A-Za-z0-9_-]{43})$/);
-    if (!m) return null;
-    const [, owner, expStr, sig] = m;
-    if (Number(expStr) * 1000 <= clock()) return null;
-    if (allowedUsers && !allowedUsers.has(owner)) return null;
-    const expected = signAppCookie(owner, expStr);
-    if (!timingSafeEqual(digest(sig), digest(expected))) return null;
-    return owner;
-  }
-
-  function makePageCookieHeader(owner, req = null) {
-    const expSec = Math.floor(clock() / 1000) + 30 * 24 * 3600;
-    const sig = signPageCookie(owner, expSec);
-    return `amadeus_page=${owner}.${expSec}.${sig}; Path=/; HttpOnly${cookieSecureAttr(req)}; SameSite=Lax; Max-Age=${30 * 24 * 3600}`;
+  function makePageCookieHeader(owner, req = null, { sessionId = '0', maxAgeSec = 30 * 24 * 3600 } = {}) {
+    const sid = /^s_[a-f0-9]{32}$/.test(String(sessionId || '')) ? String(sessionId) : '0';
+    const iatSec = Math.floor(clock() / 1000);
+    const expSec = iatSec + maxAgeSec;
+    const sig = signCookieV2('amadeus-page-v2', owner, sid, iatSec, expSec);
+    return `amadeus_page=${owner}.${sid}.${iatSec}.${expSec}.${sig}; Path=/; HttpOnly${cookieSecureAttr(req)}; SameSite=Lax; Max-Age=${maxAgeSec}`;
   }
 
   function clearPageCookieHeader(req = null) {
     return `amadeus_page=; Path=/; HttpOnly${cookieSecureAttr(req)}; SameSite=Lax; Max-Age=0`;
   }
 
-  function verifyPageCookie(req) {
+  function parseSignedCookie(raw, v2Domain, v1Signer = null) {
+    if (typeof raw !== 'string' || !raw) return null;
+    const v2 = /^([1-9][0-9]{0,18})\.(0|s_[a-f0-9]{32})\.(\d{9,15})\.(\d{9,15})\.([A-Za-z0-9_-]{43})$/.exec(raw);
+    if (v2) {
+      const [, owner, sid, iatStr, expStr, sig] = v2;
+      if (Number(expStr) * 1000 <= clock()) return null;
+      const expected = signCookieV2(v2Domain, owner, sid, iatStr, expStr);
+      if (!timingSafeEqual(digest(sig), digest(expected))) return null;
+      const iatMs = Number(iatStr) * 1000;
+      if (!isSessionAllowedInCache(owner, sid, iatMs)) return null;
+      return { owner, sid, iatMs };
+    }
+    if (v1Signer) {
+      const v1 = /^([1-9][0-9]{0,18})\.(\d{9,15})\.([A-Za-z0-9_-]{43})$/.exec(raw);
+      if (!v1) return null;
+      const [, owner, expStr, sig] = v1;
+      if (Number(expStr) * 1000 <= clock()) return null;
+      const expected = v1Signer(owner, expStr);
+      if (!timingSafeEqual(digest(sig), digest(expected))) return null;
+      if (!isSessionAllowedInCache(owner, '0', 0)) return null;
+      return { owner, sid: '0', iatMs: 0 };
+    }
+    return null;
+  }
+
+  function verifyAppCookieInfo(req) {
     const cookies = parseCookies(req.headers.cookie);
-    const raw = cookies.amadeus_page;
-    if (typeof raw !== 'string') return null;
-    const m = raw.match(/^([1-9][0-9]{0,18})\.(\d{9,15})\.([A-Za-z0-9_-]{43})$/);
-    if (!m) return null;
-    const [, owner, expStr, sig] = m;
-    if (Number(expStr) * 1000 <= clock()) return null;
-    if (allowedUsers && !allowedUsers.has(owner)) return null;
-    const expected = signPageCookie(owner, expStr);
-    if (!timingSafeEqual(digest(sig), digest(expected))) return null;
-    return owner;
+    const info = parseSignedCookie(cookies.amadeus_app, 'amadeus-app-v2', signAppCookieV1);
+    return info ? { ...info, scope: 'app' } : null;
+  }
+
+  function verifyAdminCookieInfo(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    const adminInfo = parseSignedCookie(cookies.amadeus_admin, 'amadeus-admin-v2', signAppCookieV1);
+    if (adminInfo) return { ...adminInfo, scope: 'admin' };
+    // Seamless access to /app/admin/* for admins already signed into /app/ (SameSite=Strict)
+    const appInfo = parseSignedCookie(cookies.amadeus_app, 'amadeus-app-v2', signAppCookieV1);
+    return appInfo ? { ...appInfo, scope: 'app' } : null;
+  }
+
+  function verifyPageCookieInfo(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    const info = parseSignedCookie(cookies.amadeus_page, 'amadeus-page-v2', signPageCookieV1);
+    return info ? { ...info, scope: 'page' } : null;
   }
 
   function verifyAppCookie(req) {
-    const cookies = parseCookies(req.headers.cookie);
-    return verifySignedCookieValue(cookies.amadeus_app) || verifySignedCookieValue(cookies.amadeus_admin);
+    return verifyAppCookieInfo(req)?.owner || null;
   }
 
-  function verifyAdminCookie(req) {
-    const cookies = parseCookies(req.headers.cookie);
-    return verifySignedCookieValue(cookies.amadeus_admin) || verifySignedCookieValue(cookies.amadeus_app);
+  function verifyPageCookie(req) {
+    return verifyPageCookieInfo(req)?.owner || null;
   }
 
   const MAX_PROXY_RETRY_BODY = 2 * 1024 * 1024;
@@ -489,7 +655,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     return m === 'GET' || m === 'HEAD' || String(targetPath || '').startsWith('/app/api/sessions/send');
   }
 
-  async function callChatApiJson(method, apiPath, payload = null, owner = null) {
+  async function callChatApiJson(method, apiPath, payload = null, owner = null, extraHeaders = {}) {
     if (!chatApiKey) fail(503, 'Chat API not configured');
     const bodyStr = payload !== null ? JSON.stringify(payload) : '';
     const maxAttempts = Math.max(1, Number(chatApiRetryAttempts) || 1);
@@ -498,7 +664,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         return await new Promise((resolve, reject) => {
-          const headers = { 'x-amadeus-internal-key': chatApiKey };
+          const headers = { 'x-amadeus-internal-key': chatApiKey, ...extraHeaders };
           if (owner) headers['x-amadeus-owner'] = owner;
           if (payload !== null) {
             headers['content-type'] = 'application/json';
@@ -531,34 +697,71 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     }
   }
 
+  function disconnectDisallowedDevices() {
+    if (!allowedUsers) return;
+    for (const d of [...devices.values()]) {
+      if (!allowedUsers.has(d.owner)) {
+        sessions.remove(d);
+      }
+    }
+  }
+
   async function syncAllowedUsersFromChatApi() {
     if (!chatApiKey || !allowedUsers) return;
     try {
       const r = await callChatApiJson('GET', '/internal/allowed-users');
-      if (r.status === 200 && Array.isArray(r.data?.users) && r.data.users.length > 0) {
+      if (r.status === 200 && Array.isArray(r.data?.users) && (r.data.users.length > 0 || r.data.authoritative === true)) {
         allowedUsers.clear();
         for (const u of r.data.users) {
           if (typeof u === 'string' && /^[1-9][0-9]{0,18}$/.test(u)) allowedUsers.add(u);
+        }
+        disconnectDisallowedDevices();
+      }
+      if (r.status === 200 && r.data?.revocations && typeof r.data.revocations === 'object') {
+        const rev = r.data.revocations;
+        if (rev.minIssued && typeof rev.minIssued === 'object') {
+          minIssuedByUser.clear();
+          for (const [u, ts] of Object.entries(rev.minIssued)) {
+            const num = Number(ts);
+            if (Number.isFinite(num) && num > 0) minIssuedByUser.set(u, num);
+          }
+        }
+        if (Array.isArray(rev.revokedSids)) {
+          revokedSids.clear();
+          for (const sid of rev.revokedSids) {
+            if (typeof sid === 'string' && sid) revokedSids.add(sid);
+          }
+        }
+        if (Array.isArray(rev.revokedSlots)) {
+          revokedSlots.clear();
+          for (const slot of rev.revokedSlots) {
+            const n = Number(slot);
+            if (Number.isInteger(n) && n > 0) revokedSlots.add(n);
+          }
         }
       }
     } catch {}
   }
 
-  function resolveAppOwner(req) {
-    const fromCookie = verifyAppCookie(req);
+  function resolveAppAuth(req) {
+    const fromCookie = verifyAppCookieInfo(req);
     if (fromCookie) return fromCookie;
     const devId = req.headers['x-amadeus-device'];
     const auth = req.headers.authorization || '';
     if (typeof devId === 'string' && auth) {
       const d = devices.get(devId);
       if (d?.binding && d.fullWorkspace && timingSafeEqual(d.hash, digest(auth))) {
-        return d.owner;
+        if (allowedUsers && !allowedUsers.has(d.owner)) {
+          sessions.remove(d);
+          return null;
+        }
+        return { owner: d.owner, sid: 'device', iatMs: 0, scope: 'device' };
       }
     }
     return null;
   }
 
-  function proxyToChatApi(req, res, owner, overridePath = null, { pageUser = null } = {}) {
+  function proxyToChatApi(req, res, owner, overridePath = null, { pageUser = null, pageSession = null, authInfo = null, clientIp = '' } = {}) {
     if (!chatApiKey) {
       res.writeHead(503, {'Content-Type':'application/json'}).end(JSON.stringify({error:'Chat API not configured'}));
       return;
@@ -566,13 +769,35 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     const headers = {};
     for (const [k, v] of Object.entries(req.headers)) {
       const kl = k.toLowerCase();
-      if (['host', 'connection', 'x-amadeus-owner', 'x-amadeus-page-user', 'x-amadeus-internal-key', 'x-amadeus-proxy-token', 'cookie'].includes(kl)) continue;
+      if ([
+        'host',
+        'connection',
+        'x-amadeus-owner',
+        'x-amadeus-page-user',
+        'x-amadeus-page-session',
+        'x-amadeus-session',
+        'x-amadeus-cookie-iat',
+        'x-amadeus-auth-scope',
+        'x-amadeus-proxied',
+        'x-amadeus-client-ip',
+        'x-amadeus-internal-key',
+        'x-amadeus-proxy-token',
+        'cookie',
+      ].includes(kl)) continue;
       headers[kl] = v;
     }
     headers['x-amadeus-internal-key'] = chatApiKey;
+    headers['x-amadeus-proxied'] = '1';
+    headers['x-amadeus-client-ip'] = clientIp || resolveClientIp(req);
     if (owner) headers['x-amadeus-owner'] = owner;
-
+    if (authInfo?.sid) {
+      headers['x-amadeus-session'] = authInfo.sid;
+      headers['x-amadeus-cookie-iat'] = String(authInfo.iatMs || 0);
+      headers['x-amadeus-auth-scope'] = authInfo.scope || 'app';
+    }
     if (pageUser) headers['x-amadeus-page-user'] = pageUser;
+    if (pageSession) headers['x-amadeus-page-session'] = pageSession;
+
     const targetPath = overridePath || req.url;
     const isSse =
       targetPath?.startsWith('/app/api/events') ||
@@ -581,6 +806,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     if (isSse) {
       req.setTimeout(0);
       res.setTimeout(0);
+      req.socket?.setTimeout?.(0);
     }
 
     const method = String(req.method || 'GET').toUpperCase();
@@ -589,11 +815,31 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     const declaredLen = rawLen !== undefined ? Number(rawLen) : NaN;
     const canBufferForRetry = !isSse && (isNoBody || (Number.isFinite(declaredLen) && declaredLen >= 0 && declaredLen <= MAX_PROXY_RETRY_BODY));
 
+    const HOP_BY_HOP_HEADERS = new Set([
+      'connection',
+      'keep-alive',
+      'transfer-encoding',
+      'te',
+      'trailer',
+      'upgrade',
+      'proxy-authenticate',
+      'proxy-authorization',
+    ]);
+    const sanitizeUpstreamHeaders = (rawHeaders) => {
+      const out = {};
+      if (!rawHeaders || typeof rawHeaders !== 'object') return out;
+      for (const [k, v] of Object.entries(rawHeaders)) {
+        if (v === undefined || HOP_BY_HOP_HEADERS.has(k.toLowerCase())) continue;
+        out[k] = v;
+      }
+      return out;
+    };
+
     if (!canBufferForRetry) {
       const upstream = http.request(
         { hostname: '127.0.0.1', port: chatApiPort, path: targetPath, method: req.method, headers },
         (upRes) => {
-          res.writeHead(upRes.statusCode || 502, upRes.headers);
+          res.writeHead(upRes.statusCode || 502, sanitizeUpstreamHeaders(upRes.headers));
           upRes.pipe(res);
         }
       );
@@ -635,7 +881,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         { hostname: '127.0.0.1', port: chatApiPort, path: targetPath, method: req.method, headers: attemptHeaders },
         (upRes) => {
           gotResponse = true;
-          res.writeHead(upRes.statusCode || 502, upRes.headers);
+          res.writeHead(upRes.statusCode || 502, sanitizeUpstreamHeaders(upRes.headers));
           upRes.pipe(res);
         }
       );
@@ -693,6 +939,46 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     });
   }
 
+  function clientMetaHeaders(req, clientIp) {
+    const ua = String(req.headers['user-agent'] || '').slice(0, 256);
+    return {
+      'x-amadeus-client-ip': clientIp,
+      ...(ua ? { 'x-amadeus-user-agent': ua } : {}),
+    };
+  }
+
+  async function finalizeRelayAuthResponse(req, res, status, rawData, cookieKind) {
+    const data = rawData && typeof rawData === 'object' ? { ...rawData } : {};
+    const directive = data._setSession;
+    delete data._setSession;
+
+    const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+    if (status === 200 && directive && directive.owner) {
+      const targetOwner = String(directive.owner);
+      if (allowedUsers && !allowedUsers.has(targetOwner)) {
+        await syncAllowedUsersFromChatApi();
+      }
+      if (allowedUsers && !allowedUsers.has(targetOwner)) {
+        fail(403, 'Нет доступа к Amadeus');
+      }
+      const sid = directive.sessionId || '0';
+      if (cookieKind === 'admin') {
+        headers['Set-Cookie'] = makeAdminCookieHeader(targetOwner, req, { sessionId: sid });
+      } else if (cookieKind === 'page') {
+        headers['Set-Cookie'] = makePageCookieHeader(targetOwner, req, { sessionId: sid });
+      } else {
+        headers['Set-Cookie'] = makeAppCookieHeader(targetOwner, req, { sessionId: sid });
+        if (directive.issueInvite) {
+          const slot = Number.isInteger(Number(directive.slotNum)) && Number(directive.slotNum) >= 0
+            ? String(Number(directive.slotNum))
+            : '0';
+          data.invite = `${targetOwner}.${slot}.${signInvite(targetOwner, slot)}`;
+        }
+      }
+    }
+    res.writeHead(status, headers).end(JSON.stringify(data));
+  }
+
   async function audit(user, fields) {
     const dir = path.join(dataDir,uid(user));
     await mkdir(dir,{recursive:true,mode:0o700});
@@ -705,6 +991,17 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
   const control = endpoint(async (route, auth, data) => {
     if (!timingSafeEqual(digest(auth), digest('Bearer '+adminKey))) fail(403,'Forbidden');
     expire();
+    if (route === '/sessions/disconnect-owner') {
+      const targetOwner = uid(data.user);
+      let disconnected = 0;
+      for (const d of [...devices.values()]) {
+        if (d.owner === targetOwner) {
+          sessions.remove(d);
+          disconnected++;
+        }
+      }
+      return { ok: true, disconnected };
+    }
     const owner=uid(data.user);
     if(allowedUsers && !allowedUsers.has(owner)) fail(403,'User outside the pilot');
     if(route.startsWith('/enroll/')){
@@ -726,24 +1023,39 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     fail(404,'Unknown endpoint');
   });
 
-  const publicApi = http.createServer({requestTimeout: 0, headersTimeout: 10000}, async (req, res) => {
+  const publicApi = http.createServer({requestTimeout: 60000, headersTimeout: 15000}, async (req, res) => {
     const rawUrl = req.url || '/';
+    if (!isCanonicalRequestUrl(rawUrl)) {
+      res.writeHead(400, {'Content-Type':'application/json','Cache-Control':'no-store'})
+        .end(JSON.stringify({ error: 'Некорректный URL запроса' }));
+      return;
+    }
     const urlPath = rawUrl.split('?')[0];
     const queryStr = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : '';
     const host = extractRequestHost(req.headers.host);
     const origin = parsePublicOrigin();
     const isAdminHost = isAdminRequestHost(host);
+    const clientIp = resolveClientIp(req);
+
+    const isLoopbackInternal =
+      isLoopbackRemote(req) &&
+      (((req.method === 'GET' || req.method === 'HEAD') && (urlPath === '/app' || urlPath === '/app/')) ||
+        (req.method === 'POST' && urlPath === '/device/workspace-heartbeat'));
 
     if (process.env.AMADEUS_CORE_ONLY === '1' && process.env.AMADEUS_LAN_ENABLED === '0' && !isHttpsRequest(req)) {
-      const isLoopbackInternal =
-        isLoopbackRemote(req) &&
-        (((req.method === 'GET' || req.method === 'HEAD') && (urlPath === '/app' || urlPath === '/app/')) ||
-          (req.method === 'POST' && urlPath === '/device/workspace-heartbeat'));
       if (!isLoopbackInternal) {
         res.writeHead(403, {'Content-Type':'application/json','Cache-Control':'no-store'})
           .end(JSON.stringify({ error: 'локальный http-доступ отключён в настройках core' }));
         return;
       }
+    }
+
+    const isAllowedLoopbackDirect = isLoopbackRemote(req) && (host === '127.0.0.1' || host === '::1');
+    if (!isAllowedPublicHost(host) && !isAdminHost && !isLoopbackInternal && !isAllowedLoopbackDirect) {
+      const status = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE' ? 403 : 405;
+      res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store'})
+        .end(JSON.stringify({ error: 'Недопустимый заголовок Host' }));
+      return;
     }
 
     if ((urlPath.startsWith('/app/node/v4/') || urlPath.startsWith('/app/workspace/v1/')) &&
@@ -756,8 +1068,8 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     if (!isAdminHost && req.method === 'POST' && [
       '/app/node/v4/pair', '/app/node/v4/connect', '/app/node/v4/data',
       '/app/workspace/v1/pair', '/app/workspace/v1/connect', '/app/workspace/v1/data',
-    ].includes(rawUrl)) {
-      return proxyToChatApi(req, res, null);
+    ].includes(urlPath)) {
+      return proxyToChatApi(req, res, null, urlPath, { clientIp });
     }
 
     // Kurisu Admin Panel (kurisu-admin.master-ferrari.com OR /admin/* OR /app/admin/*)
@@ -775,74 +1087,95 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           else if (urlPath.startsWith('/api/') || urlPath.startsWith('/auth/')) mappedPath = '/admin' + urlPath;
         }
 
-        if (mappedPath === '/admin/auth/login-token' && req.method === 'POST') {
-          const data = await body(req);
-          const r = await callChatApiJson('POST', '/admin/auth/login-token', data);
-          const headers = {'Content-Type':'application/json','Cache-Control':'no-store'};
-          if (r.status === 200 && r.data?.ok && r.data?.owner) {
-            headers['Set-Cookie'] = makeAdminCookieHeader(r.data.owner, req);
-          }
-          res.writeHead(r.status, headers).end(JSON.stringify(r.data));
-          return;
-        }
-        if (mappedPath === '/admin/auth/request-code' && req.method === 'POST') {
-          const data = await body(req);
-          const r = await callChatApiJson('POST', '/admin/auth/request-code', data);
+        if (mappedPath === '/admin/auth/config' && req.method === 'GET') {
+          const r = await callChatApiJson('GET', '/app/auth/config?scope=admin', null, null, clientMetaHeaders(req, clientIp));
           res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
           return;
         }
-        if (mappedPath === '/admin/auth/request-access' && req.method === 'POST') {
-          const data = await body(req);
-          const r = await callChatApiJson('POST', '/admin/auth/request-access', data);
-          res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
-          return;
-        }
-        if (mappedPath === '/admin/auth/verify-code' && req.method === 'POST') {
-          const data = await body(req);
-          const r = await callChatApiJson('POST', '/admin/auth/verify-code', data);
-          const headers = {'Content-Type':'application/json','Cache-Control':'no-store'};
-          if (r.status === 200 && r.data?.ok && r.data?.owner) {
-            if (allowedUsers && !allowedUsers.has(String(r.data.owner))) {
-              await syncAllowedUsersFromChatApi();
+
+        if (mappedPath.startsWith('/admin/auth/') && req.method === 'POST') {
+          enforceBrowserCsrf(req);
+          if (mappedPath === '/admin/auth/logout') {
+            const cur = verifyAdminCookieInfo(req);
+            if (cur?.owner && cur.sid && cur.sid !== '0') {
+              revokedSids.add(cur.sid);
+              await callChatApiJson('POST', '/internal/auth/logout', { owner: cur.owner, sessionId: cur.sid }).catch(() => {});
             }
-            headers['Set-Cookie'] = makeAdminCookieHeader(r.data.owner, req);
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+              'Set-Cookie': `amadeus_admin=; Path=/; HttpOnly${cookieSecureAttr(req)}; SameSite=Strict; Max-Age=0`,
+            }).end(JSON.stringify({ ok: true }));
+            return;
           }
-          res.writeHead(r.status, headers).end(JSON.stringify(r.data));
-          return;
-        }
-        if (mappedPath === '/admin/auth/login-invite' && req.method === 'POST') {
+          if (mappedPath === '/admin/auth/login-invite') {
+            const data = await body(req);
+            const inv = verifyInviteInfo(data.invite);
+            if (!inv) fail(403, 'Неверный инвайт');
+            if (inv.slotNum > 0) {
+              const slotChk = await callChatApiJson('POST', '/internal/auth/verify-invite-slot', {
+                owner: inv.owner,
+                slotNum: inv.slotNum,
+              }, null, clientMetaHeaders(req, clientIp));
+              if (slotChk.status !== 200 || !slotChk.data?.ok) fail(403, 'Сессия инвайта отозвана');
+            }
+            const chk = await callChatApiJson('GET', '/admin/api/check', null, inv.owner, clientMetaHeaders(req, clientIp));
+            if (chk.status !== 200 || !chk.data?.admin) fail(403, 'Доступ только для администраторов');
+            const sessRes = await callChatApiJson('POST', '/internal/auth/issue-session', {
+              owner: inv.owner,
+              scope: 'admin',
+              method: 'invite',
+            }, null, clientMetaHeaders(req, clientIp)).catch(() => null);
+            const sid = sessRes?.status === 200 && sessRes.data?.sessionId ? sessRes.data.sessionId : '0';
+            res.writeHead(200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+              'Set-Cookie': makeAdminCookieHeader(inv.owner, req, { sessionId: sid }),
+            }).end(JSON.stringify({ ok: true, owner: inv.owner }));
+            return;
+          }
           const data = await body(req);
-          const owner = verifyInviteOwner(data.invite);
-          if (!owner) fail(403, 'Неверный инвайт');
-          const chk = await callChatApiJson('GET', '/admin/api/check', null, owner);
-          if (chk.status !== 200 || !chk.data?.admin) fail(403, 'Доступ только для администраторов');
-          res.writeHead(200, {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store',
-            'Set-Cookie': makeAdminCookieHeader(owner, req),
-          }).end(JSON.stringify({ ok: true, owner }));
+          const r = await callChatApiJson('POST', mappedPath, data, null, clientMetaHeaders(req, clientIp));
+          // Support both explicit _setSession and legacy { ok: true, owner } responses on verify-code / login-token
+          if (
+            r.status === 200 &&
+            r.data?.ok &&
+            r.data?.owner &&
+            !r.data._setSession &&
+            (mappedPath === '/admin/auth/login-token' || mappedPath === '/admin/auth/verify-code')
+          ) {
+            await finalizeRelayAuthResponse(
+              req,
+              res,
+              r.status,
+              { ...r.data, _setSession: { owner: r.data.owner, sessionId: r.data.sessionId || '0' } },
+              'admin'
+            );
+            return;
+          }
+          await finalizeRelayAuthResponse(req, res, r.status, r.data, 'admin');
           return;
         }
-        if (mappedPath === '/admin/auth/logout' && req.method === 'POST') {
-          res.writeHead(200, {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store',
-            'Set-Cookie': `amadeus_admin=; Path=/; HttpOnly${cookieSecureAttr(req)}; SameSite=Lax; Max-Age=0`,
-          }).end(JSON.stringify({ ok: true }));
-          return;
-        }
+
         if (mappedPath.startsWith('/admin/api/')) {
-          const owner = verifyAdminCookie(req);
-          if (!owner) fail(401, 'Требуется вход администратора');
+          enforceBrowserCsrf(req);
+          const authInfo = verifyAdminCookieInfo(req);
+          if (!authInfo) fail(401, 'Требуется вход администратора');
+          const owner = authInfo.owner;
           const isMutation = req.method === 'POST' && mappedPath.startsWith('/admin/api/users/');
           if (isMutation) {
             const data = await body(req);
-            const r = await callChatApiJson('POST', mappedPath, data, owner);
+            const r = await callChatApiJson('POST', mappedPath, data, owner, {
+              ...clientMetaHeaders(req, clientIp),
+              'x-amadeus-session': authInfo.sid,
+              'x-amadeus-cookie-iat': String(authInfo.iatMs || 0),
+              'x-amadeus-auth-scope': authInfo.scope,
+            });
             if (r.status === 200) await syncAllowedUsersFromChatApi();
             res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
             return;
           }
-          proxyToChatApi(req, res, owner, mappedPath + queryStr);
+          proxyToChatApi(req, res, owner, mappedPath + queryStr, { authInfo, clientIp });
           return;
         }
         if (
@@ -850,18 +1183,18 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           (
             /^\/app\/framemono\/[A-Za-z0-9._-]+\.js$/.test(mappedPath) ||
             /^\/app\/framemono\/fonts\/[A-Za-z0-9._-]+\.(?:ttf|woff2)$/.test(mappedPath) ||
+            /^\/app\/modules\/[A-Za-z0-9._-]+\.js$/.test(mappedPath) ||
             [
               '/admin',
               '/admin/',
               '/admin/admin.js',
               '/admin/styles.css',
               '/app/styles.css',
-              '/app/modules/constants.js',
               '/app/framemono/style.css',
             ].includes(mappedPath)
           )
         ) {
-          proxyToChatApi(req, res, null, mappedPath + queryStr);
+          proxyToChatApi(req, res, null, mappedPath + queryStr, { clientIp });
           return;
         }
         fail(404, 'Unknown admin route');
@@ -879,17 +1212,43 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
       try {
         expire();
         if (urlPath === '/app/login' && req.method === 'POST') {
+          enforceBrowserCsrf(req);
           const data = await body(req);
-          const owner = verifyInviteOwner(data.invite);
-          if (!owner) fail(403, 'Invalid or unauthorized invitation');
+          const inv = verifyInviteInfo(data.invite);
+          if (!inv) fail(403, 'Invalid or unauthorized invitation');
+          let sid = '0';
+          if (inv.slotNum > 0) {
+            const slotChk = await callChatApiJson('POST', '/internal/auth/verify-invite-slot', {
+              owner: inv.owner,
+              slotNum: inv.slotNum,
+            }, null, clientMetaHeaders(req, clientIp));
+            if (slotChk.status !== 200 || !slotChk.data?.ok) fail(403, 'Invalid or revoked invitation');
+            sid = slotChk.data.sessionId || '0';
+          } else {
+            const sessRes = await callChatApiJson('POST', '/internal/auth/issue-session', {
+              owner: inv.owner,
+              scope: 'desktop',
+              method: 'invite',
+            }, null, clientMetaHeaders(req, clientIp)).catch(() => null);
+            if (sessRes?.status === 200 && sessRes.data?.sessionId) sid = sessRes.data.sessionId;
+          }
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': makeAppCookieHeader(owner, req),
-          }).end(JSON.stringify({ ok: true, owner }));
+            'Set-Cookie': makeAppCookieHeader(inv.owner, req, { sessionId: sid }),
+          }).end(JSON.stringify({ ok: true, owner: inv.owner }));
           return;
         }
         if (urlPath === '/app/logout' && req.method === 'POST') {
+          enforceBrowserCsrf(req);
+          const curApp = verifyAppCookieInfo(req);
+          const curAdm = verifyAdminCookieInfo(req);
+          for (const cur of [curApp, curAdm]) {
+            if (cur?.owner && cur.sid && cur.sid !== '0') {
+              revokedSids.add(cur.sid);
+              await callChatApiJson('POST', '/internal/auth/logout', { owner: cur.owner, sessionId: cur.sid }).catch(() => {});
+            }
+          }
           const sec = cookieSecureAttr(req);
           res.writeHead(200, {
             'Content-Type': 'application/json',
@@ -897,24 +1256,31 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             'Set-Cookie': [
               `amadeus_app=; Path=/app; HttpOnly${sec}; SameSite=Strict; Max-Age=0`,
               `amadeus_controller=; Path=/app/api/console; HttpOnly${sec}; SameSite=Strict; Max-Age=0`,
-              `amadeus_admin=; Path=/; HttpOnly${sec}; SameSite=Lax; Max-Age=0`,
+              `amadeus_admin=; Path=/; HttpOnly${sec}; SameSite=Strict; Max-Age=0`,
               clearPageCookieHeader(req),
             ],
           }).end(JSON.stringify({ ok: true }));
           return;
         }
         if (urlPath === '/app/page-sso' && req.method === 'GET') {
+          const sfs = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
           const parsedUrl = new URL(req.url, origin);
           const nextPath = String(parsedUrl.searchParams.get('next') || '').trim();
           const safeNext = /^\/[a-zA-Z0-9_]{3,32}\/[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/.test(nextPath)
             ? nextPath
             : '/app/';
-          const owner = verifyAppCookie(req);
-          if (owner) {
+          const appInfo = sfs === 'cross-site' ? null : verifyAppCookieInfo(req);
+          if (appInfo?.owner) {
+            const sessRes = await callChatApiJson('POST', '/internal/auth/issue-session', {
+              owner: appInfo.owner,
+              scope: 'page',
+              method: 'sso',
+            }, null, clientMetaHeaders(req, clientIp)).catch(() => null);
+            const pageSid = sessRes?.status === 200 && sessRes.data?.sessionId ? sessRes.data.sessionId : '0';
             res.writeHead(302, {
               Location: safeNext,
               'Cache-Control': 'no-store',
-              'Set-Cookie': makePageCookieHeader(owner, req),
+              'Set-Cookie': makePageCookieHeader(appInfo.owner, req, { sessionId: pageSid }),
             }).end();
           } else {
             res.writeHead(302, {
@@ -924,21 +1290,28 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           }
           return;
         }
-        if (urlPath === '/app/auth/request-code' && req.method === 'POST') {
-          const data = await body(req);
-          const r = await callChatApiJson('POST', '/app/auth/request-code', { target: data.target });
+        if (urlPath === '/app/auth/config' && req.method === 'GET') {
+          const r = await callChatApiJson('GET', '/app/auth/config?scope=app', null, null, clientMetaHeaders(req, clientIp));
           res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
           return;
         }
-        if (urlPath === '/app/auth/request-access' && req.method === 'POST') {
+        if (urlPath.startsWith('/app/auth/') && req.method === 'POST') {
+          enforceBrowserCsrf(req);
           const data = await body(req);
-          const r = await callChatApiJson('POST', '/app/auth/request-access', data);
-          res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
+          const r = await callChatApiJson('POST', urlPath, data, null, clientMetaHeaders(req, clientIp));
+          await finalizeRelayAuthResponse(req, res, r.status, r.data, 'app');
           return;
         }
         if (urlPath === '/app/login-code' && req.method === 'POST') {
+          enforceBrowserCsrf(req);
           const data = await body(req);
-          const r = await callChatApiJson('POST', '/internal/login-code/redeem', { code: data.code });
+          const r = await callChatApiJson(
+            'POST',
+            '/internal/login-code/redeem',
+            { code: data.code, ...(data.target ? { target: data.target } : {}) },
+            null,
+            clientMetaHeaders(req, clientIp)
+          );
           if (r.status !== 200 || !r.data?.ok || !r.data?.owner) {
             res.writeHead(r.status || 403, {
               'Content-Type': 'application/json',
@@ -947,35 +1320,44 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             return;
           }
           const owner = String(r.data.owner);
-          if (allowedUsers && !allowedUsers.has(owner)) {
-            await syncAllowedUsersFromChatApi();
-          }
-          if (allowedUsers && !allowedUsers.has(owner)) {
-            fail(403, 'Нет доступа к Amadeus');
-          }
-          const topic = Number.isInteger(Number(r.data.topic)) && Number(r.data.topic) >= 0 ? String(Number(r.data.topic)) : '0';
-          const invite = `${owner}.${topic}.${signInvite(owner, topic)}`;
-          res.writeHead(200, {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store',
-            'Set-Cookie': makeAppCookieHeader(owner, req),
-          }).end(JSON.stringify({ ok: true, owner, invite }));
+          const slotNum = Number.isInteger(Number(r.data.slotNum)) && Number(r.data.slotNum) > 0
+            ? Number(r.data.slotNum)
+            : (Number.isInteger(Number(r.data.topic)) && Number(r.data.topic) >= 0 ? Number(r.data.topic) : 0);
+          await finalizeRelayAuthResponse(
+            req,
+            res,
+            200,
+            {
+              ok: true,
+              owner,
+              _setSession: {
+                owner,
+                sessionId: r.data.sessionId || '0',
+                slotNum,
+                issueInvite: true,
+              },
+            },
+            'app'
+          );
           return;
         }
         if (urlPath === '/app/device/file-claim' && req.method === 'POST') {
           const data = await body(req);
           const d = devices.get(data.device);
           if (!d?.binding || !d.mounted || !d.tunnel || d.tunnel.destroyed ||
+              (allowedUsers && !allowedUsers.has(d.owner)) ||
               !timingSafeEqual(d.hash, digest(req.headers.authorization || '')) ||
               !fileAuth.consume(data.permit, d.owner, d.id, data.target)) fail(403, 'нет разрешения');
           res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'}).end('{"ok":true}');
           return;
         }
         if (urlPath === '/app/api/owner-files') {
-          const owner = verifyAppCookie(req);
-          if (!owner) fail(401, 'требуется вход');
-          if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0].trim() !== 'application/json' ||
-              req.headers['sec-fetch-site'] === 'cross-site') fail(403, 'доступ запрещён');
+          const authInfo = verifyAppCookieInfo(req);
+          if (!authInfo) fail(401, 'требуется вход');
+          const owner = authInfo.owner;
+          if (req.method !== 'POST') fail(403, 'доступ запрещён');
+          enforceBrowserCsrf(req);
+          if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') fail(403, 'доступ запрещён');
           const { device, op, path: filePath, offset = 0 } = await body(req);
           if (!['list','read'].includes(op) || typeof filePath !== 'string' || !filePath ||
               Buffer.byteLength(filePath) > 8192 || !Number.isSafeInteger(offset) || offset < 0) fail(400, 'неверный запрос');
@@ -984,7 +1366,12 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           const target = JSON.stringify({ op, path: filePath, offset });
           const permit = fileAuth.issue(owner, device, target);
           try {
-            const result = await callChatApiJson('POST', urlPath, { device, target, permit }, owner);
+            const result = await callChatApiJson('POST', urlPath, { device, target, permit }, owner, {
+              ...clientMetaHeaders(req, clientIp),
+              'x-amadeus-session': authInfo.sid,
+              'x-amadeus-cookie-iat': String(authInfo.iatMs || 0),
+              'x-amadeus-auth-scope': authInfo.scope,
+            });
             res.writeHead(result.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(result.data));
           } finally {
             fileAuth.discard(permit);
@@ -1001,7 +1388,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           const data = await body(req);
           const auth = req.headers.authorization || '';
           const d = devices.get(data.device);
-          if (!d?.binding || !(d.fullWorkspace || d.consoleOnly) || !timingSafeEqual(d.hash, digest(auth))) {
+          if (!d?.binding || !(d.fullWorkspace || d.consoleOnly) || (allowedUsers && !allowedUsers.has(d.owner)) || !timingSafeEqual(d.hash, digest(auth))) {
             fail(403, 'Device disconnected');
           }
           d.mcps = sanitizeMcps(data.mcps);
@@ -1015,7 +1402,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           const data = await body(req);
           const auth = req.headers.authorization || '';
           const d = devices.get(data.device);
-          if (!d?.binding || !d.fullWorkspace || !timingSafeEqual(d.hash, digest(auth))) {
+          if (!d?.binding || !d.fullWorkspace || (allowedUsers && !allowedUsers.has(d.owner)) || !timingSafeEqual(d.hash, digest(auth))) {
             fail(403, 'Device disconnected');
           }
           d.shares = sanitizeShares(data.shares, true);
@@ -1031,19 +1418,25 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           const devId = data.device || req.headers['x-amadeus-device'];
           const auth = data.token ? `Bearer ${data.token}` : (req.headers.authorization || '');
           const d = devices.get(devId);
-          if (!d?.binding || !d.fullWorkspace || !timingSafeEqual(d.hash, digest(auth))) {
+          if (!d?.binding || !d.fullWorkspace || (allowedUsers && !allowedUsers.has(d.owner)) || !timingSafeEqual(d.hash, digest(auth))) {
             fail(403, 'Device disconnected');
           }
+          const sessRes = await callChatApiJson('POST', '/internal/auth/issue-session', {
+            owner: d.owner,
+            scope: 'desktop',
+            method: 'device',
+          }, null, clientMetaHeaders(req, clientIp)).catch(() => null);
+          const sid = sessRes?.status === 200 && sessRes.data?.sessionId ? sessRes.data.sessionId : '0';
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': makeAppCookieHeader(d.owner, req),
+            'Set-Cookie': makeAppCookieHeader(d.owner, req, { sessionId: sid }),
           }).end(JSON.stringify({ ok: true, owner: d.owner }));
           return;
         }
         if (req.method === 'GET' && urlPath.startsWith('/app/clients/')) {
-          const owner = resolveAppOwner(req);
-          if (!owner) {
+          const authInfo = resolveAppAuth(req);
+          if (!authInfo) {
             const accept = String(req.headers.accept || '');
             if (accept.includes('text/html') || urlPath.endsWith('/') || !/\.[a-z0-9]+$/i.test(urlPath)) {
               res.writeHead(302, { Location: '/app/', 'Cache-Control': 'no-store' }).end();
@@ -1051,12 +1444,14 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             }
             fail(401, 'Authentication required');
           }
-          proxyToChatApi(req, res, owner);
+          proxyToChatApi(req, res, authInfo.owner, urlPath + queryStr, { authInfo, clientIp });
           return;
         }
         if (urlPath.startsWith('/app/api/')) {
-          const owner = urlPath.startsWith('/app/api/console/') ? verifyAppCookie(req) : resolveAppOwner(req);
-          if (!owner) fail(401, 'Authentication required');
+          enforceBrowserCsrf(req);
+          const authInfo = urlPath.startsWith('/app/api/console/') ? verifyAppCookieInfo(req) : resolveAppAuth(req);
+          if (!authInfo) fail(401, 'Authentication required');
+          const owner = authInfo.owner;
           if (urlPath.startsWith('/app/api/console/') && req.method === 'POST') {
             if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') fail(415, 'требуется json');
             if (urlPath === '/app/api/console/open') {
@@ -1064,7 +1459,12 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
               const { device, target, project } = reqData || {};
               if (typeof device === 'string' && device.startsWith('ws:')) {
                 const wsPayload = { device, target, ...(project !== undefined ? { project } : {}) };
-                const result = await callChatApiJson('POST', urlPath, wsPayload, owner);
+                const result = await callChatApiJson('POST', urlPath, wsPayload, owner, {
+                  ...clientMetaHeaders(req, clientIp),
+                  'x-amadeus-session': authInfo.sid,
+                  'x-amadeus-cookie-iat': String(authInfo.iatMs || 0),
+                  'x-amadeus-auth-scope': authInfo.scope,
+                });
                 res.writeHead(result.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(result.data));
                 return;
               }
@@ -1073,14 +1473,36 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
               if (!['home','project'].includes(target) || (target === 'project' && !d.fullWorkspace)) fail(400, 'неверная среда');
               const permit = consoleAuth.issue(owner, device, target);
               let result;
-              try { result = await callChatApiJson('POST', urlPath, { device, target, permit }, owner); }
-              catch (err) { consoleAuth.discard(permit); throw err; }
+              try {
+                result = await callChatApiJson('POST', urlPath, { device, target, permit }, owner, {
+                  ...clientMetaHeaders(req, clientIp),
+                  'x-amadeus-session': authInfo.sid,
+                  'x-amadeus-cookie-iat': String(authInfo.iatMs || 0),
+                  'x-amadeus-auth-scope': authInfo.scope,
+                });
+              } catch (err) {
+                consoleAuth.discard(permit);
+                throw err;
+              }
               if (result.status !== 200) consoleAuth.discard(permit);
               res.writeHead(result.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(result.data));
               return;
             }
           }
-          proxyToChatApi(req, res, owner);
+          // When user revokes sessions via /app/api/auth/sessions/*, immediately sync Relay cache
+          if (req.method === 'POST' && urlPath.startsWith('/app/api/auth/sessions')) {
+            const reqData = await body(req);
+            const result = await callChatApiJson('POST', urlPath, reqData, owner, {
+              ...clientMetaHeaders(req, clientIp),
+              'x-amadeus-session': authInfo.sid,
+              'x-amadeus-cookie-iat': String(authInfo.iatMs || 0),
+              'x-amadeus-auth-scope': authInfo.scope,
+            });
+            if (result.status === 200) await syncAllowedUsersFromChatApi();
+            res.writeHead(result.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(result.data));
+            return;
+          }
+          proxyToChatApi(req, res, owner, urlPath + queryStr, { authInfo, clientIp });
           return;
         }
         if (
@@ -1109,7 +1531,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
             ].includes(urlPath)
           )
         ) {
-          proxyToChatApi(req, res, null);
+          proxyToChatApi(req, res, null, urlPath + queryStr, { clientIp });
           return;
         }
         fail(404, 'Unknown app route');
@@ -1125,41 +1547,59 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     // Public read-only chat snapshots (/snapshots/<id>, /snapshots/<id>/data, /snapshots/<id>/media/<fileId>)
     if (isAllowedPublicHost(host) && ['GET', 'HEAD'].includes(req.method) &&
         /^\/snapshots\/[a-zA-Z0-9_-]{1,64}(?:\/(?:data|media\/[a-zA-Z0-9_-]{1,32}))?\/?$/.test(urlPath)) {
-      return proxyToChatApi(req, res, null, urlPath + queryStr);
+      return proxyToChatApi(req, res, null, urlPath + queryStr, { clientIp });
     }
 
     // Amadeus Web Pages auth endpoints (separate amadeus_page cookie; never touches amadeus_app)
-    if (isAllowedPublicHost(host) && req.method === 'POST' && urlPath.startsWith('/_page-api/auth/')) {
+    if (isAllowedPublicHost(host) && urlPath.startsWith('/_page-api/auth/')) {
       try {
+        if (urlPath === '/_page-api/auth/config' && req.method === 'GET') {
+          const r = await callChatApiJson('GET', '/app/auth/config?scope=page', null, null, clientMetaHeaders(req, clientIp));
+          res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
+          return;
+        }
+        if (req.method !== 'POST') fail(405, 'Use POST');
+        enforceBrowserCsrf(req);
         if (urlPath === '/_page-api/auth/request-code') {
           const data = await body(req);
-          const r = await callChatApiJson('POST', '/app/auth/request-code', { target: data.target });
+          const r = await callChatApiJson('POST', '/app/auth/request-code', { target: data.target, scope: 'page' }, null, clientMetaHeaders(req, clientIp));
           res.writeHead(r.status, {'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(r.data));
           return;
         }
         if (urlPath === '/_page-api/auth/verify-code') {
           const data = await body(req);
-          const r = await callChatApiJson('POST', '/internal/login-code/redeem', { code: data.code });
+          const r = await callChatApiJson(
+            'POST',
+            '/internal/login-code/redeem',
+            { code: data.code, scope: 'page', ...(data.target ? { target: data.target } : {}) },
+            null,
+            clientMetaHeaders(req, clientIp)
+          );
           if (r.status !== 200 || !r.data?.ok || !r.data?.owner) {
             res.writeHead(r.status || 403, {'Content-Type':'application/json','Cache-Control':'no-store'})
               .end(JSON.stringify(r.data?.error ? r.data : { error: 'Неверный код' }));
             return;
           }
           const pageOwner = String(r.data.owner);
-          if (allowedUsers && !allowedUsers.has(pageOwner)) {
-            await syncAllowedUsersFromChatApi();
-          }
-          if (allowedUsers && !allowedUsers.has(pageOwner)) {
-            fail(403, 'Нет доступа к Amadeus');
-          }
-          res.writeHead(200, {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store',
-            'Set-Cookie': makePageCookieHeader(pageOwner, req),
-          }).end(JSON.stringify({ ok: true, owner: pageOwner }));
+          await finalizeRelayAuthResponse(
+            req,
+            res,
+            200,
+            {
+              ok: true,
+              owner: pageOwner,
+              _setSession: { owner: pageOwner, sessionId: r.data.sessionId || '0' },
+            },
+            'page'
+          );
           return;
         }
         if (urlPath === '/_page-api/auth/logout') {
+          const curPage = verifyPageCookieInfo(req);
+          if (curPage?.owner && curPage.sid && curPage.sid !== '0') {
+            revokedSids.add(curPage.sid);
+            await callChatApiJson('POST', '/internal/auth/logout', { owner: curPage.owner, sessionId: curPage.sid }).catch(() => {});
+          }
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
@@ -1167,7 +1607,16 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           }).end(JSON.stringify({ ok: true }));
           return;
         }
-        fail(404, 'Unknown page auth route');
+        const data = await body(req);
+        const r = await callChatApiJson(
+          'POST',
+          '/app/auth/' + urlPath.slice('/_page-api/auth/'.length),
+          { ...data, scope: 'page' },
+          null,
+          clientMetaHeaders(req, clientIp)
+        );
+        await finalizeRelayAuthResponse(req, res, r.status, r.data, 'page');
+        return;
       } catch (error) {
         if (!res.headersSent) {
           res.writeHead(error.status || 500, {'Content-Type':'application/json','Cache-Control':'no-store'})
@@ -1180,21 +1629,26 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     // Amadeus Web Pages SDK assets, sandboxed frame, runtime API, and /<username>/<pagename>
     if (isAllowedPublicHost(host)) {
       if (['GET', 'HEAD'].includes(req.method) && (urlPath === '/_page-sdk/bridge.js' || urlPath === '/_page-sdk/shell.js')) {
-        return proxyToChatApi(req, res, null, urlPath);
+        return proxyToChatApi(req, res, null, urlPath, { clientIp });
       }
       if (['GET', 'HEAD'].includes(req.method) && /^\/_page-frame\/[a-z0-9]{8,32}$/.test(urlPath)) {
-        return proxyToChatApi(req, res, null, urlPath, { pageUser: verifyPageCookie(req) });
+        const pg = verifyPageCookieInfo(req);
+        return proxyToChatApi(req, res, null, urlPath, { pageUser: pg?.owner || null, pageSession: pg?.sid || null, clientIp });
       }
       if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) && /^\/_page-assets\/[a-z0-9]{8,32}\/.+$/.test(urlPath)) {
-        return proxyToChatApi(req, res, null, urlPath + queryStr, { pageUser: verifyPageCookie(req) });
+        const pg = verifyPageCookieInfo(req);
+        return proxyToChatApi(req, res, null, urlPath + queryStr, { pageUser: pg?.owner || null, pageSession: pg?.sid || null, clientIp });
       }
       if (['GET', 'POST'].includes(req.method) && /^\/_page-api\/[a-z0-9]{8,32}\/(?:me|sql|batch|usage|rpc|sync|assets)$/.test(urlPath)) {
-        return proxyToChatApi(req, res, null, urlPath, { pageUser: verifyPageCookie(req) });
+        if (req.method === 'POST') enforceBrowserCsrf(req);
+        const pg = verifyPageCookieInfo(req);
+        return proxyToChatApi(req, res, null, urlPath, { pageUser: pg?.owner || null, pageSession: pg?.sid || null, clientIp });
       }
       if (['GET', 'HEAD'].includes(req.method) &&
           /^\/[a-zA-Z0-9_]{3,32}\/[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?\/?$/.test(urlPath) &&
           !/^\/(?:app|admin|internal|api|auth|health|device|enroll|assets|web-assets|snapshots|dist|downloads|static|help|cdn-cgi|console|plugins|_page-api|_page-sdk|_page-frame|_page-assets)\//.test(urlPath.toLowerCase())) {
-        return proxyToChatApi(req, res, null, urlPath, { pageUser: verifyPageCookie(req) });
+        const pg = verifyPageCookieInfo(req);
+        return proxyToChatApi(req, res, null, urlPath, { pageUser: pg?.owner || null, pageSession: pg?.sid || null, clientIp });
       }
     }
 
@@ -1206,8 +1660,17 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
       const data = await body(req);
       const auth = req.headers.authorization || '';
       let result;
-      if (req.url === '/device/pair') {
+      if (urlPath === '/device/pair') {
         if (typeof data.invite !== 'string' || !Array.isArray(data.shares)) fail(400, 'Invalid workspace');
+        const invInfo = verifyInviteInfo(data.invite);
+        if (!invInfo) fail(403, 'Invalid invitation');
+        if (invInfo.slotNum > 0 && chatApiKey) {
+          const slotChk = await callChatApiJson('POST', '/internal/auth/verify-invite-slot', {
+            owner: invInfo.owner,
+            slotNum: invInfo.slotNum,
+          }, null, clientMetaHeaders(req, clientIp));
+          if (slotChk.status !== 200 || !slotChk.data?.ok) fail(403, 'Invalid invitation');
+        }
         const multiShare = data.multiShare === true;
         let shares = [];
         if (data.mode === 'console-only') {
@@ -1225,23 +1688,26 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         result = session;
       } else {
         const d = devices.get(data.device);
-        if (!d?.binding || !(d.fullWorkspace || d.consoleOnly) || !timingSafeEqual(d.hash, digest(auth))) fail(403, 'Device disconnected');
-        if (req.url === '/device/close') { sessions.remove(d); result = {ok: true}; }
-        else if (req.url === '/device/console-claim') {
+        if (!d?.binding || !(d.fullWorkspace || d.consoleOnly) || (allowedUsers && !allowedUsers.has(d.owner)) || !timingSafeEqual(d.hash, digest(auth))) {
+          if (d && allowedUsers && !allowedUsers.has(d.owner)) sessions.remove(d);
+          fail(403, 'Device disconnected');
+        }
+        if (urlPath === '/device/close') { sessions.remove(d); result = {ok: true}; }
+        else if (urlPath === '/device/console-claim') {
           result = claimConsoleGrant(auth, data);
-        } else if (req.url === '/device/mcps') {
+        } else if (urlPath === '/device/mcps') {
           d.mcps = sanitizeMcps(data.mcps);
           d.savedAt = 0;
           sessions.heartbeat(d);
           result = {ok: true, count: d.mcps.length};
-        } else if (req.url === '/device/shares') {
+        } else if (urlPath === '/device/shares') {
           if (!d.fullWorkspace) fail(403, 'Device disconnected');
           d.shares = sanitizeShares(data.shares, true);
           d.multiShare = true;
           d.savedAt = 0;
           sessions.heartbeat(d);
           result = {ok: true, count: d.shares.length, shares: d.shares};
-        } else if (req.url === '/device/workspace-heartbeat') {
+        } else if (urlPath === '/device/workspace-heartbeat') {
           sessions.heartbeat(d);
           if (data.ready === true && d.tunnel && !d.tunnel.destroyed) {
             d.mounted = true;
@@ -1260,13 +1726,24 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
   });
 
   publicApi.on('upgrade',(req,socket,head)=>{
+    if (!isCanonicalRequestUrl(req.url || '')) {
+      socket.destroy();
+      return;
+    }
     if (process.env.AMADEUS_CORE_ONLY === '1' && process.env.AMADEUS_LAN_ENABLED === '0' && !isHttpsRequest(req)) {
+      socket.destroy();
+      return;
+    }
+    const host = extractRequestHost(req.headers.host);
+    const isAllowedLoopbackDirect = isLoopbackRemote(req) && (host === '127.0.0.1' || host === '::1');
+    if (!isAllowedPublicHost(host) && !isAdminRequestHost(host) && !isAllowedLoopbackDirect) {
       socket.destroy();
       return;
     }
     expire();
     const d=devices.get(req.headers['x-amadeus-device']);
     if(req.url!=='/device/next'||req.method!=='GET'||!d?.binding||!(d.fullWorkspace||d.consoleOnly)||d.tunnel||
+      (allowedUsers && !allowedUsers.has(d.owner))||
       req.headers['sec-websocket-version']!=='13'||typeof req.headers['sec-websocket-key']!=='string'||
       !timingSafeEqual(d.hash,digest(req.headers.authorization||''))||
       req.headers.upgrade?.toLowerCase()!=='websocket'){socket.destroy();return;}
@@ -1307,10 +1784,13 @@ if(process.argv[1] && import.meta.url===pathToFileURL(path.resolve(process.argv[
       headers:{'content-type':'application/json'},body:JSON.stringify({chat_id:user,text}),signal:AbortSignal.timeout(8000)});
     if(!resp.ok||!(await resp.json()).ok)throw Error('Delivery failed');
   }}):undefined;
-  if(!allowed.size)throw new Error('KURISU_TELEGRAM_USERS must list at least one authorized Telegram ID');
+  if(!allowed.size && !chatApiKey && process.env.AMADEUS_CORE_ONLY !== '1') {
+    throw new Error('KURISU_TELEGRAM_USERS must list at least one authorized Telegram ID');
+  }
   const {control,publicApi,syncAllowedUsersFromChatApi}=createRelay({adminKey:process.env.KURISU_CONTROL_KEY,dataDir,rules,allowedUsers:allowed,chatApiKey});
   publicApi.listen(24781,process.env.AMADEUS_RELAY_HOST || '127.0.0.1'); control.listen(24782,'127.0.0.1');
   if (chatApiKey) {
+    syncAllowedUsersFromChatApi();
     setTimeout(() => syncAllowedUsersFromChatApi(), 1500).unref();
     setInterval(() => syncAllowedUsersFromChatApi(), 10000).unref();
   }

@@ -90,6 +90,9 @@ export async function handleClientRoutes({
   owner,
   clientsRegistry,
   adminService,
+  authAccounts = null,
+  emailSettings = null,
+  botToken = "",
   resolveOwnerUsername,
   eventBus,
   assetVersion = "",
@@ -135,6 +138,12 @@ export async function handleClientRoutes({
         "Content-Type": file.contentType,
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
+        ...(file.relPath === "index.html"
+          ? {
+              "X-Frame-Options": "DENY",
+              "Content-Security-Policy": "frame-ancestors 'none'",
+            }
+          : {}),
       });
       res.end(body);
       return true;
@@ -174,6 +183,12 @@ export async function handleClientRoutes({
         "Content-Type": file.contentType,
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
+        ...(file.relPath === "index.html"
+          ? {
+              "X-Frame-Options": "DENY",
+              "Content-Security-Policy": "frame-ancestors 'none'",
+            }
+          : {}),
       });
       res.end(body);
       return true;
@@ -192,14 +207,21 @@ export async function handleClientRoutes({
   // GET /app/api/clients/capabilities
   if (req.method === "GET" && pathname === "/app/api/clients/capabilities") {
     const ver = await readLiveClientVersions();
+    const authMethods = [
+      "totp",
+      ...(String(botToken || "").trim() ? ["telegram"] : []),
+      ...(emailSettings?.isConfigured?.() ? ["email"] : []),
+    ];
     sendJson(res, 200, {
       ok: true,
+      coreId: authAccounts?.coreId || "",
       clientVersion: ver.clientVersion,
       webVersion: ver.webVersion,
       officialVersion: ver.officialVersion,
       sdkVersion: ver.sdkVersion,
       protocolVersion: ver.protocolVersion,
-      features: ["nodes", "branches", "pc", "plugins", "clients", "snapshots", "storage", "subagents", "voice"],
+      authMethods,
+      features: ["nodes", "branches", "pc", "plugins", "clients", "snapshots", "storage", "subagents", "voice", "multi-auth", "invites"],
     });
     return true;
   }

@@ -757,15 +757,104 @@ export function createAdminService({
     return { parsed, id, username, allowed, admin, display };
   }
 
-  function createLoginChallengeForOwner(ownerId) {
+  function createLoginChallengeForOwner(ownerId, { cooldownMs = 30_000 } = {}) {
     const id = String(ownerId || "").trim();
     if (!isValidOwner(id) || !(isAdmin(id) || ownsNode(id))) {
       throw Object.assign(new Error("нет доступа к панели"), { status: 403 });
     }
+    const now = Date.now();
+    const prev = loginChallenges.get(id);
+    if (
+      prev &&
+      prev.expiresAt > now &&
+      prev.attempts < 5 &&
+      prev.issuedAt &&
+      now - prev.issuedAt < cooldownMs
+    ) {
+      return { owner: id, code: null, reused: true };
+    }
     const code = String(crypto.randomInt(100000, 1000000));
     const codeHash = crypto.createHash("sha256").update(`${id}:${code}`).digest("hex");
-    loginChallenges.set(id, { codeHash, expiresAt: Date.now() + 5 * 60 * 1000, attempts: 0 });
-    return { owner: id, code };
+    loginChallenges.set(id, { codeHash, issuedAt: now, expiresAt: now + 5 * 60 * 1000, attempts: 0 });
+    return { owner: id, code, reused: false };
+  }
+
+  function getSavedUsername(ownerId) {
+    const id = String(ownerId || "").trim();
+    if (!isValidOwner(id)) return "";
+    const meta = loadMeta();
+    return typeof meta[id]?.username === "string" ? meta[id].username : "";
+  }
+
+  function setSavedUsername(ownerId, handle) {
+    const id = String(ownerId || "").trim();
+    if (!isValidOwner(id)) return;
+    const clean = String(handle || "").trim().replace(/^@+/, "");
+    const meta = loadMeta();
+    if (!meta[id] || typeof meta[id] !== "object") return;
+    meta._aclVersion = 1;
+    meta[id] = {
+      ...meta[id],
+      username: clean ? `@${clean}` : "",
+      updatedAt: Date.now(),
+    };
+    saveMeta(meta);
+  }
+
+  function registerInvitedUser(ownerId, { handle = "", preset = {} } = {}) {
+    const id = String(ownerId || "").trim();
+    if (!isValidOwner(id)) {
+      throw Object.assign(new Error("Некорректный идентификатор пользователя"), { status: 400 });
+    }
+    const defaults = getUserDefaults();
+    const meta = loadMeta();
+    const prev = meta[id] && typeof meta[id] === "object" ? meta[id] : {};
+    const wasAllowed = Boolean(prev.allowed);
+    const nextAdmin = preset?.admin !== undefined ? Boolean(preset.admin) : Boolean(prev.admin);
+    const nextExec =
+      preset?.exec !== undefined
+        ? Boolean(preset.exec)
+        : nextAdmin || Boolean(prev.exec || defaults.exec);
+    const quotaMb =
+      Number.isFinite(Number(preset?.quotaMb)) && Number(preset.quotaMb) >= 10 && Number(preset.quotaMb) <= 102400
+        ? Math.round(Number(preset.quotaMb))
+        : defaults.quotaMb;
+    const quotaBytes = prev.quotaBytes || quotaMb * 1024 * 1024;
+    const limits = normalizeUserLimits(preset?.limits || prev.limits || defaults.limits);
+    const cleanHandle = String(handle || "").trim().replace(/^@+/, "");
+    const username = cleanHandle ? `@${cleanHandle}` : prev.username || "";
+    const note = typeof preset?.note === "string" && preset.note.trim()
+      ? preset.note.trim().slice(0, 80)
+      : prev.note || "";
+    const nextCodex = preset?.codex !== undefined ? Boolean(preset.codex) : (prev.codex !== undefined ? Boolean(prev.codex) : !baseOwner);
+    const nextAgy = preset?.agy !== undefined ? Boolean(preset.agy) : Boolean(prev.agy || !baseOwner);
+    const nextClaude = preset?.claude !== undefined ? Boolean(preset.claude) : Boolean(prev.claude || !baseOwner);
+
+    meta._aclVersion = 1;
+    meta[id] = {
+      ...prev,
+      allowed: true,
+      admin: nextAdmin,
+      exec: nextExec,
+      codex: nextCodex,
+      agy: nextAgy,
+      claude: nextClaude,
+      note,
+      ...(username ? { username } : {}),
+      quotaBytes,
+      limits,
+      updatedAt: Date.now(),
+    };
+    saveMeta(meta);
+    syncAllowedUsersOut();
+    if (!wasAllowed && typeof onUserGranted === "function") {
+      onUserGranted(id, {
+        explicitCodex: preset?.codex !== undefined,
+        explicitAgy: preset?.agy !== undefined,
+        explicitClaude: preset?.claude !== undefined,
+      });
+    }
+    return { id, admin: nextAdmin, exec: nextExec };
   }
 
   function verifyLoginChallengeForOwner(ownerId, rawCode) {
@@ -857,6 +946,9 @@ export function createAdminService({
     verifyLoginChallenge,
     createLoginChallengeForOwner,
     verifyLoginChallengeForOwner,
+    getSavedUsername,
+    setSavedUsername,
+    registerInvitedUser,
     issueAdminToken,
     verifyAdminToken,
   };

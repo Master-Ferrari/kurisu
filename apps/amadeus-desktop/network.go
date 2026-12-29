@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -9,25 +10,112 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const defaultCoreOrigin = "https://amadeus.master-ferrari.com"
+
+type coreSelectionConfig struct {
+	CoreOrigin    string `json:"coreOrigin"`
+	PendingInvite string `json:"pendingInvite,omitempty"`
+}
 
 var (
 	singleLabelHostRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	domainHostRe      = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$`)
 	digitsOnlyRe      = regexp.MustCompile(`^\d+$`)
 	hexOnlyRe         = regexp.MustCompile(`^0x[0-9a-f]+$`)
+	schemePrefixRe    = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
+	inviteTokenRe     = regexp.MustCompile(`^inv_[A-Za-z0-9_-]{20,80}$`)
 	localSuffixes     = []string{".local", ".lan", ".home.arpa", ".internal", ".localhost"}
 )
 
+var coreMu sync.RWMutex
 var relayOrigin, relayWSURL, profileSuffix = mustCoreOrigin()
 
+func getCoreOrigin() string {
+	coreMu.RLock()
+	defer coreMu.RUnlock()
+	return relayOrigin
+}
+
+func getProfileSuffix() string {
+	coreMu.RLock()
+	defer coreMu.RUnlock()
+	return profileSuffix
+}
+
+func setCoreGlobals(origin, wsURL, suffix string) {
+	coreMu.Lock()
+	relayOrigin = origin
+	relayWSURL = wsURL
+	profileSuffix = suffix
+	coreMu.Unlock()
+}
+
+func selectedCoreConfigPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "Amadeus", "selected-core.json"), nil
+}
+
+func readCoreSelectionFile(path string) (coreSelectionConfig, error) {
+	var sel coreSelectionConfig
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return sel, err
+	}
+	if err := json.Unmarshal(data, &sel); err != nil {
+		return coreSelectionConfig{}, err
+	}
+	return sel, nil
+}
+
+func writeCoreSelectionFile(path string, sel coreSelectionConfig) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(sel, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return os.WriteFile(path, data, 0600)
+	}
+	return nil
+}
+
+func resolveInitialCoreOrigin(envURL, selectionPath string) (string, string, string, error) {
+	if strings.TrimSpace(envURL) != "" {
+		return parseCoreOrigin(envURL)
+	}
+	if selectionPath != "" {
+		if sel, err := readCoreSelectionFile(selectionPath); err == nil {
+			if candidate := strings.TrimSpace(sel.CoreOrigin); candidate != "" {
+				if origin, wsURL, suffix, perr := parseCoreOrigin(candidate); perr == nil {
+					return origin, wsURL, suffix, nil
+				}
+			}
+		}
+	}
+	return parseCoreOrigin("")
+}
+
 func mustCoreOrigin() (string, string, string) {
-	origin, wsURL, suffix, err := parseCoreOrigin(os.Getenv("AMADEUS_PUBLIC_URL"))
+	selPath, _ := selectedCoreConfigPath()
+	origin, wsURL, suffix, err := resolveInitialCoreOrigin(os.Getenv("AMADEUS_PUBLIC_URL"), selPath)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -201,4 +289,85 @@ func parseCoreOrigin(raw string) (origin string, wsURL string, suffix string, er
 	}
 
 	return origin, wsURL, suffix, nil
+}
+
+func parseCoreInput(raw string) (origin, wsURL, suffix, inviteToken string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		origin, wsURL, suffix, err = parseCoreOrigin("")
+		return origin, wsURL, suffix, "", err
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n\\?@") {
+		return "", "", "", "", errors.New("некорректный адрес сервера")
+	}
+
+	base := trimmed
+	if hashIdx := strings.IndexByte(trimmed, '#'); hashIdx >= 0 {
+		base = trimmed[:hashIdx]
+		frag := trimmed[hashIdx+1:]
+		if frag != "" {
+			if !inviteTokenRe.MatchString(frag) {
+				return "", "", "", "", errors.New("некорректная ссылка-приглашение")
+			}
+			inviteToken = frag
+		}
+	}
+	if base == "" {
+		return "", "", "", "", errors.New("некорректный адрес сервера")
+	}
+
+	var explicitScheme, remainder string
+	if loc := schemePrefixRe.FindStringIndex(base); loc != nil {
+		explicitScheme = strings.ToLower(base[:loc[1]-3])
+		if explicitScheme != "https" && explicitScheme != "http" {
+			return "", "", "", "", errors.New("некорректный адрес сервера")
+		}
+		remainder = base[loc[1]:]
+	} else {
+		if strings.Contains(base, "://") {
+			return "", "", "", "", errors.New("некорректный адрес сервера")
+		}
+		remainder = base
+	}
+
+	authority := remainder
+	if slashIdx := strings.IndexByte(remainder, '/'); slashIdx >= 0 {
+		authority = remainder[:slashIdx]
+		pathPart := remainder[slashIdx:]
+		if pathPart != "/" && pathPart != "/app" && pathPart != "/app/" {
+			return "", "", "", "", errors.New("некорректный адрес сервера")
+		}
+	}
+	if authority == "" {
+		return "", "", "", "", errors.New("некорректный адрес сервера")
+	}
+
+	scheme := explicitScheme
+	if scheme == "" {
+		if !strings.HasPrefix(authority, "[") && strings.Count(authority, ":") > 1 {
+			if addr, aerr := netip.ParseAddr(authority); aerr == nil && addr.Zone() == "" {
+				authority = "[" + authority + "]"
+			}
+		}
+		probe, uerr := url.Parse("https://" + authority)
+		if uerr != nil || probe.Host == "" {
+			return "", "", "", "", errors.New("некорректный адрес сервера")
+		}
+		if isPrivateOrLocalHost(probe.Hostname()) {
+			scheme = "http"
+		} else {
+			scheme = "https"
+		}
+	}
+
+	origin, wsURL, suffix, perr := parseCoreOrigin(scheme + "://" + authority)
+	if perr != nil {
+		if scheme == "http" {
+			if probe, uerr := url.Parse("http://" + authority); uerr == nil && isValidCoreHost(strings.ToLower(probe.Hostname())) && !isPrivateOrLocalHost(probe.Hostname()) {
+				return "", "", "", "", errors.New("http:// разрешён только для локальной сети")
+			}
+		}
+		return "", "", "", "", errors.New("некорректный адрес сервера")
+	}
+	return origin, wsURL, suffix, inviteToken, nil
 }

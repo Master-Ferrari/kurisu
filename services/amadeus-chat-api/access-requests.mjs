@@ -4,8 +4,14 @@ import path from "node:path";
 
 const DEDUPE_WINDOW_MS = 10 * 60 * 1000;
 const RETAIN_MS = 14 * 24 * 60 * 60 * 1000;
+const PENDING_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_MAX_PENDING = 64;
 
-export function createAccessRequestStore({ filePath = null, clock = Date.now } = {}) {
+export function createAccessRequestStore({
+  filePath = null,
+  maxPending = DEFAULT_MAX_PENDING,
+  clock = Date.now,
+} = {}) {
   /** @type {Array<object>} */
   let requests = [];
 
@@ -20,7 +26,12 @@ export function createAccessRequestStore({ filePath = null, clock = Date.now } =
 
   function prune(now) {
     const cutoff = now - RETAIN_MS;
-    requests = requests.filter((r) => (r.createdAt || 0) >= cutoff || r.status === "pending");
+    const pendingCutoff = now - PENDING_TTL_MS;
+    requests = requests.filter((r) => {
+      const ts = r.createdAt || 0;
+      if (r.status === "pending") return ts >= pendingCutoff;
+      return ts >= cutoff;
+    });
   }
 
   function persist() {
@@ -100,6 +111,11 @@ export function createAccessRequestStore({ filePath = null, clock = Date.now } =
       }
       if (changed) persist();
       return { request: existing, reused: withinWindow };
+    }
+
+    const pendingCount = requests.reduce((n, r) => n + (r.status === "pending" ? 1 : 0), 0);
+    if (pendingCount >= maxPending) {
+      throw Object.assign(new Error("Слишком много ожидающих заявок — попробуй позже"), { status: 429 });
     }
 
     const req = {

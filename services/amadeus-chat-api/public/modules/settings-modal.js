@@ -9,6 +9,7 @@ import {
 } from './constants.js';
 import { isDesktopOutdated } from './formatters.js?v=3.0.3';
 import { buildMcpSettingsContent } from './mcp-modal.js?v=3.0.5';
+import { buildAccountSettingsContent } from './auth-ui.js';
 
 export { SETTINGS_BODY_BOUNDS, SETTINGS_WIDE_MIN_COLS };
 
@@ -463,7 +464,7 @@ function buildOtherContent(ctx, viewportW, dismiss) {
 
   const x0 = viewportW <= 24 ? 1 : 2;
   const innerW = Math.max(10, viewportW - x0 * 2);
-  const userTag = state.me ? state.me.username || state.me.owner : 'подключение…';
+  const userTag = state.me?.handle ? '@' + state.me.handle : (state.me?.username || state.me?.owner || 'подключение…');
   const showDesktopUpdate = isDesktopOutdated(state, Boolean(getNative?.()));
 
   const items = [];
@@ -755,6 +756,7 @@ export function buildSettingsModal(ctx, m) {
 
   const tabs = [
     { id: 'appearance', title: 'вид', kind: 'builtin' },
+    { id: 'account', title: 'аккаунт', kind: 'builtin' },
     { id: 'mcp', title: 'мсп', kind: 'builtin' },
     { id: 'other', title: 'прочее', kind: 'builtin' },
     ...pluginTabs,
@@ -794,6 +796,10 @@ export function buildSettingsModal(ctx, m) {
     m.tab = nextId;
     const overlayView = frame?.getNode?.('modal-overlay')?.view;
     overlayView?.scrollTo?.('fm-scroll', 0);
+    if (nextId === 'account' && m._acc) {
+      m._acc.loaded = false;
+      m._acc.loadError = '';
+    }
     if (nextId === 'mcp') {
       ctx.refreshMe?.(true);
       ctx.refreshLocalMcps?.();
@@ -832,13 +838,15 @@ export function buildSettingsModal(ctx, m) {
     const body =
       activeTab.id === 'appearance'
         ? buildAppearanceContent(ctx, viewportW, scrollH)
-        : activeTab.id === 'mcp'
-          ? buildMcpSettingsContent(ctx, { viewportW, modal: m, returnToModal: m.returnToModal || null })
-          : activeTab.id === 'other'
-            ? buildOtherContent(ctx, viewportW, dismiss)
-            : activeTab.plugin?.mode === 'embedded'
-              ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, layout: 'sidebar', modal: m, dismiss, selectTab })
-              : buildLegacyPluginContent(ctx, activeTab.plugin, viewportW);
+        : activeTab.id === 'account'
+          ? buildAccountSettingsContent(ctx, viewportW, m, dismiss)
+          : activeTab.id === 'mcp'
+            ? buildMcpSettingsContent(ctx, { viewportW, modal: m, returnToModal: m.returnToModal || null })
+            : activeTab.id === 'other'
+              ? buildOtherContent(ctx, viewportW, dismiss)
+              : activeTab.plugin?.mode === 'embedded'
+                ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, layout: 'sidebar', modal: m, dismiss, selectTab })
+                : buildLegacyPluginContent(ctx, activeTab.plugin, viewportW);
 
     // Build FrameMono wiki-style left navigation panel
     const navItems = [];
@@ -954,13 +962,15 @@ export function buildSettingsModal(ctx, m) {
   const body =
     activeTab.id === 'appearance'
       ? buildAppearanceContent(ctx, viewportW, scrollH)
-      : activeTab.id === 'mcp'
-        ? buildMcpSettingsContent(ctx, { viewportW, modal: m, returnToModal: m.returnToModal || null })
-        : activeTab.id === 'other'
-          ? buildOtherContent(ctx, viewportW, dismiss)
-          : activeTab.plugin?.mode === 'embedded'
-            ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, layout: 'tabs', modal: m, dismiss, selectTab })
-            : buildLegacyPluginContent(ctx, activeTab.plugin, viewportW);
+      : activeTab.id === 'account'
+        ? buildAccountSettingsContent(ctx, viewportW, m, dismiss)
+        : activeTab.id === 'mcp'
+          ? buildMcpSettingsContent(ctx, { viewportW, modal: m, returnToModal: m.returnToModal || null })
+          : activeTab.id === 'other'
+            ? buildOtherContent(ctx, viewportW, dismiss)
+            : activeTab.plugin?.mode === 'embedded'
+              ? buildEmbeddedPluginContent(ctx, activeTab.plugin, { viewportW, scrollH, layout: 'tabs', modal: m, dismiss, selectTab })
+              : buildLegacyPluginContent(ctx, activeTab.plugin, viewportW);
 
   const maxTabTitleW = Math.max(6, Math.min(18, w - 14));
   const tabSpecs = [];

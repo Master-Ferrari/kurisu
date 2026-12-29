@@ -57,7 +57,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
 
         private const val DEFAULT_ORIGIN = "https://amadeus.master-ferrari.com"
-        private const val APP_VERSION = "2.4.1"
+        private const val APP_VERSION = "2.5.1"
         private const val DEFAULT_BG = "#130E20"
         private const val NOTIF_CHANNEL_ID = "amadeus_alerts"
 
@@ -71,6 +71,7 @@ class MainActivity : AppCompatActivity() {
         private val HEX_ONLY_RE = Regex("^0x[0-9a-f]+$")
         private val SCHEME_PREFIX_RE = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
         private val HEX_GROUP_RE = Regex("^[0-9a-f]{1,4}$")
+        private val INVITE_TOKEN_RE = Regex("^inv_[A-Za-z0-9_-]{20,80}$")
 
         private fun stripBrackets(host: String): String =
             if (host.startsWith("[") && host.endsWith("]") && host.length > 2) {
@@ -357,6 +358,71 @@ class MainActivity : AppCompatActivity() {
 
         internal fun normalizeCoreOrigin(raw: String?): String? = parseCoreOriginWithError(raw).first
 
+        internal fun parseCoreInputWithError(raw: String?): Triple<String?, String?, String?> {
+            val text = raw?.trim() ?: return Triple(null, null, "некорректный адрес сервера")
+            if (text.isEmpty() || text.any { it.isWhitespace() || it in "?@\\" }) {
+                return Triple(null, null, "некорректный адрес сервера")
+            }
+
+            val hashIdx = text.indexOf('#')
+            val basePart: String
+            val inviteToken: String?
+            if (hashIdx >= 0) {
+                basePart = text.substring(0, hashIdx)
+                val frag = text.substring(hashIdx + 1)
+                if (frag.isEmpty()) {
+                    inviteToken = null
+                } else if (INVITE_TOKEN_RE.matches(frag)) {
+                    inviteToken = frag
+                } else {
+                    return Triple(null, null, "некорректная ссылка-приглашение")
+                }
+            } else {
+                basePart = text
+                inviteToken = null
+            }
+
+            if (basePart.isEmpty()) {
+                return Triple(null, null, "некорректный адрес сервера")
+            }
+
+            val schemeMatch = SCHEME_PREFIX_RE.find(basePart)
+            val schemePrefix: String
+            val remainder: String
+            if (schemeMatch != null) {
+                schemePrefix = schemeMatch.value
+                remainder = basePart.substring(schemePrefix.length)
+            } else {
+                if (basePart.contains("://")) {
+                    return Triple(null, null, "некорректный адрес сервера")
+                }
+                schemePrefix = ""
+                remainder = basePart
+            }
+
+            val slashIdx = remainder.indexOf('/')
+            val authority: String
+            if (slashIdx >= 0) {
+                authority = remainder.substring(0, slashIdx)
+                val pathPart = remainder.substring(slashIdx)
+                if (pathPart != "/" && pathPart != "/app" && pathPart != "/app/") {
+                    return Triple(null, null, "некорректный адрес сервера")
+                }
+            } else {
+                authority = remainder
+            }
+
+            if (authority.isEmpty()) {
+                return Triple(null, null, "некорректный адрес сервера")
+            }
+
+            val (origin, errMsg) = parseCoreOriginWithError(schemePrefix + authority)
+            if (origin == null) {
+                return Triple(null, null, errMsg ?: "некорректный адрес сервера")
+            }
+            return Triple(origin, inviteToken, null)
+        }
+
         private fun effectivePort(scheme: String, port: Int): Int =
             if (port > 0) port else if (scheme == "https") 443 else if (scheme == "http") 80 else -1
 
@@ -396,27 +462,51 @@ class MainActivity : AppCompatActivity() {
             ?: DEFAULT_ORIGIN
     }
     private val APP_URL get() = "$APP_ORIGIN/app/"
+    private var activeEntryUrl: String = ""
+
+    private fun showCorePickerDialog() {
+        val field = android.widget.EditText(this).apply {
+            setText(APP_ORIGIN)
+            hint = "https://... или ссылка #inv_..."
+            isSingleLine = true
+            typeface = Typeface.MONOSPACE
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("адрес сервера или приглашение")
+            .setView(field)
+            .setNegativeButton("отмена", null)
+            .setPositiveButton("открыть") { _, _ ->
+                val raw = field.text.toString().trim()
+                val (origin, inviteToken, errMsg) = parseCoreInputWithError(raw)
+                if (origin == null) {
+                    Toast.makeText(this, errMsg ?: "некорректный адрес сервера", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                if (origin != APP_ORIGIN) {
+                    getPreferences(MODE_PRIVATE).edit()
+                        .putString("core", origin)
+                        .putString("pending_invite", inviteToken ?: "")
+                        .apply()
+                    recreate()
+                } else if (!inviteToken.isNullOrEmpty()) {
+                    val targetUrl = "$APP_ORIGIN/app/#$inviteToken"
+                    activeEntryUrl = targetUrl
+                    val wasOffline = lastMainFrameFailed || offlineOverlay.visibility == View.VISIBLE || webView.url.isNullOrEmpty()
+                    lastMainFrameFailed = false
+                    offlineOverlay.visibility = View.GONE
+                    webView.removeCallbacks(showVpnHint)
+                    if (wasOffline) {
+                        webView.postDelayed(showVpnHint, 3000)
+                    }
+                    webView.loadUrl(targetUrl)
+                }
+            }
+            .show()
+    }
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN && event.pointerCount == 3) {
-            val field = android.widget.EditText(this).apply {
-                setText(APP_ORIGIN)
-                hint = "https://... или 192.168.1.50:24881"
-                isSingleLine = true
-            }
-            android.app.AlertDialog.Builder(this).setTitle("адрес доверенного сервера").setView(field)
-                .setNegativeButton("отмена", null).setPositiveButton("открыть") { _, _ ->
-                    val raw = field.text.toString().trim()
-                    val (origin, errMsg) = parseCoreOriginWithError(raw)
-                    if (origin == null) {
-                        Toast.makeText(this, errMsg ?: "некорректный адрес сервера", Toast.LENGTH_SHORT).show()
-                        return@setPositiveButton
-                    }
-                    if (origin != APP_ORIGIN) {
-                        getPreferences(MODE_PRIVATE).edit().putString("core", origin).apply()
-                        recreate()
-                    }
-                }.show()
+            showCorePickerDialog()
             return true
         }
         return super.dispatchTouchEvent(event)
@@ -613,9 +703,18 @@ class MainActivity : AppCompatActivity() {
         configureWebView(webView)
         setupBackHandler()
 
+        val prefs = getPreferences(MODE_PRIVATE)
+        val rawPendingInvite = prefs.getString("pending_invite", null)?.trim().orEmpty()
+        if (rawPendingInvite.isNotEmpty()) {
+            prefs.edit().remove("pending_invite").apply()
+        }
+        val pendingInvite = rawPendingInvite.takeIf { INVITE_TOKEN_RE.matches(it) }
+        val initialUrl = if (!pendingInvite.isNullOrEmpty()) "$APP_ORIGIN/app/#$pendingInvite" else APP_URL
+        activeEntryUrl = initialUrl
+
         webView.postDelayed(showVpnHint, 3000)
-        if (savedInstanceState == null || savedInstanceState.getString("coreOrigin") != APP_ORIGIN || webView.restoreState(savedInstanceState) == null) {
-            webView.loadUrl(APP_URL)
+        if (!pendingInvite.isNullOrEmpty() || savedInstanceState == null || savedInstanceState.getString("coreOrigin") != APP_ORIGIN || webView.restoreState(savedInstanceState) == null) {
+            webView.loadUrl(initialUrl)
         }
     }
 
@@ -652,12 +751,25 @@ class MainActivity : AppCompatActivity() {
                 offlineOverlay.visibility = View.GONE
                 webView.removeCallbacks(showVpnHint)
                 webView.postDelayed(showVpnHint, 3000)
-                webView.loadUrl(APP_URL)
+                webView.loadUrl(activeEntryUrl.ifEmpty { APP_URL })
+            }
+        }
+
+        val switchBtn = Button(this).apply {
+            text = "(сменить сервер)"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#9B83AD"))
+            setBackgroundColor(Color.TRANSPARENT)
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setOnClickListener {
+                showCorePickerDialog()
             }
         }
 
         container.addView(hint)
         container.addView(retryBtn)
+        container.addView(switchBtn)
         return container
     }
 
@@ -722,6 +834,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
                 if (!lastMainFrameFailed && url == wv.url) {
+                    activeEntryUrl = APP_URL
                     wv.removeCallbacks(showVpnHint)
                     offlineOverlay.visibility = View.GONE
                 }

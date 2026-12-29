@@ -4,43 +4,230 @@
   <meta charset="UTF-8" />
   <title>Amadeus</title>
   <style>
-    body { margin: 0; background: #130e20; color: #eee2ee; font-family: "PT Mono", Consolas, monospace; display: flex; align-items: center; justify-content: center; height: 100vh; }
-    .box { text-align: center; max-width: 420px; padding: 24px; }
-    p { color: #9b83ad; font-size: 13px; margin: 0 0 16px; line-height: 1.5; }
-    button { background: transparent; color: #ffb4d1; border: 1px solid #452e5c; padding: 6px 14px; font-family: inherit; cursor: pointer; display: none; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #130e20;
+      color: #eee2ee;
+      font-family: "PT Mono", Consolas, monospace;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      --wails-draggable: drag;
+    }
+    .box {
+      text-align: center;
+      width: 100%;
+      max-width: 460px;
+      padding: 24px;
+      --wails-draggable: no-drag;
+    }
+    p {
+      color: #9b83ad;
+      font-size: 13px;
+      margin: 0 0 10px;
+      line-height: 1.5;
+    }
+    #msg {
+      color: #eee2ee;
+    }
+    #origin {
+      font-size: 12px;
+      color: #9b83ad;
+      word-break: break-all;
+      margin-bottom: 16px;
+      display: none;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      justify-content: center;
+      margin-top: 6px;
+    }
+    button {
+      background: transparent;
+      border: 1px solid #452e5c;
+      padding: 6px 14px;
+      font-family: inherit;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button.positive {
+      color: #ffb4d1;
+    }
+    button.muted {
+      color: #9b83ad;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    #retry {
+      display: none;
+    }
+    #core-form {
+      display: none;
+      margin-top: 16px;
+    }
+    .form-row {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+    #core-input {
+      flex: 1;
+      min-width: 0;
+      background: #1b142d;
+      color: #eee2ee;
+      border: 1px solid #452e5c;
+      padding: 7px 10px;
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+    }
+    #core-input::placeholder {
+      color: #9b83ad;
+      opacity: 0.7;
+    }
+    #core-input:focus {
+      border-color: #9b83ad;
+    }
+    #err {
+      display: none;
+      margin: 10px 0 0;
+      font-size: 12px;
+      color: #ffb4d1;
+    }
   </style>
 </head>
 <body>
   <div class="box">
     <p id="msg">подключение к серверу…</p>
-    <button id="retry" onclick="location.replace('/')">(повторить)</button>
+    <p id="origin"></p>
+    <div class="actions">
+      <button id="retry" class="positive" type="button">(повторить)</button>
+      <button id="toggle-core" class="muted" type="button">(сменить сервер / приглос)</button>
+    </div>
+    <form id="core-form">
+      <div class="form-row">
+        <input id="core-input" type="text" spellcheck="false" autocomplete="off" placeholder="https://... или ссылка #inv_..." />
+        <button id="connect-btn" class="positive" type="submit">(подключить)</button>
+      </div>
+      <p id="err"></p>
+    </form>
   </div>
   <script>
+    const INV_HASH_RE = /^#inv_[A-Za-z0-9_-]{20,80}$/;
     const msg = document.getElementById("msg");
+    const originEl = document.getElementById("origin");
     const retry = document.getElementById("retry");
+    const toggleCore = document.getElementById("toggle-core");
+    const form = document.getElementById("core-form");
+    const input = document.getElementById("core-input");
+    const connectBtn = document.getElementById("connect-btn");
+    const errEl = document.getElementById("err");
 
-    function showVpnHint() {
-      msg.textContent = "проверь vpn";
-      retry.style.display = "inline-block";
+    let currentOrigin = "";
+    let timer = null;
+    let aborted = false;
+
+    function currentHashInvite() {
+      return INV_HASH_RE.test(location.hash) ? location.hash.slice(1) : "";
     }
 
-    async function start() {
-      const timer = setTimeout(showVpnHint, 3000);
+    async function refreshOrigin() {
       const app = window.go?.main?.App;
+      if (!app?.GetCoreOrigin) return "";
+      try {
+        const origin = await app.GetCoreOrigin();
+        if (origin) {
+          currentOrigin = origin;
+          originEl.textContent = origin;
+          originEl.style.display = "block";
+        }
+        return origin || "";
+      } catch {
+        return "";
+      }
+    }
+
+    function showOfflineHint() {
+      msg.textContent = "сервер недоступен · проверь адрес или сеть";
+      retry.style.display = "inline-block";
+      refreshOrigin();
+    }
+
+    retry.addEventListener("click", () => {
+      const inv = currentHashInvite();
+      location.replace(inv ? "/#" + inv : "/");
+    });
+
+    toggleCore.addEventListener("click", async () => {
+      aborted = true;
+      clearTimeout(timer);
+      const open = form.style.display !== "block";
+      form.style.display = open ? "block" : "none";
+      errEl.style.display = "none";
+      if (open) {
+        if (!currentOrigin) await refreshOrigin();
+        if (!input.value.trim() && currentOrigin) {
+          input.value = currentOrigin;
+        }
+        input.focus();
+        input.select();
+      }
+    });
+
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      aborted = true;
+      clearTimeout(timer);
+      errEl.style.display = "none";
+      errEl.textContent = "";
+      const app = window.go?.main?.App;
+      if (!app?.SetCoreOrigin) return;
+      connectBtn.disabled = true;
+      try {
+        const res = await app.SetCoreOrigin(input.value.trim());
+        window.location.replace(res?.targetPath || "/app/");
+      } catch (e) {
+        errEl.textContent = String(e?.message || e || "некорректный адрес сервера");
+        errEl.style.display = "block";
+        connectBtn.disabled = false;
+      }
+    });
+
+    async function start() {
+      await refreshOrigin();
+      if (aborted) return;
+      timer = setTimeout(showOfflineHint, 3000);
+      const app = window.go?.main?.App;
+      let pending = "";
+      try {
+        pending = (await app?.ConsumePendingInvite?.()) || "";
+      } catch {}
+      const inv = (pending && INV_HASH_RE.test("#" + pending) ? pending : "") || currentHashInvite();
+      if (inv && location.hash !== "#" + inv) {
+        history.replaceState(null, "", "#" + inv);
+      }
       try {
         if (app && (!app.HasAuth || await app.HasAuth())) await app.EnsureAuth();
       } catch (e) {
         if (!/инвайт/i.test(String(e))) {
           clearTimeout(timer);
-          showVpnHint();
+          if (!aborted) showOfflineHint();
           return;
         }
       }
-      window.location.replace("/app/");
+      clearTimeout(timer);
+      if (aborted) return;
+      window.location.replace(inv ? "/app/#" + inv : "/app/");
     }
 
     if (location.pathname === "/app/" || location.pathname === "/app") {
-      showVpnHint();
+      showOfflineHint();
     } else {
       window.addEventListener("load", start, { once: true });
     }

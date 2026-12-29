@@ -18,6 +18,13 @@ const INSTALLER_FILES = {
 };
 
 const WS_ID_RE = /^ws[1-9]\d{0,5}$/;
+const ACTIVE_WEB_EXT_RE = /\.(?:html?|xhtml|svgz?|xml|xsl|xslt|mht|mhtml)$/i;
+const ACTIVE_WEB_MIME_RE = /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|(?:application|text)\/xml)\b/i;
+const FILE_SANDBOX_CSP = "default-src 'none'; sandbox";
+
+function isActiveWebDocument(fileName, mime) {
+  return ACTIVE_WEB_EXT_RE.test(String(fileName || "")) || ACTIVE_WEB_MIME_RE.test(String(mime || ""));
+}
 const WS_UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
 const WS_WRITE_SLICE_BYTES = 512 * 1024;
 const WS_STALE_UPLOAD_MS = 2 * 60 * 60 * 1000;
@@ -363,10 +370,11 @@ export async function handleStorageAndMediaRoutes({
     const kind = guessMediaKind(fileName, mime);
     const inlineAllowed =
       urlObj.searchParams.get("inline") === "1" &&
+      !isActiveWebDocument(fileName, mime) &&
       (kind === "image" ||
         kind === "video" ||
         kind === "audio" ||
-        /^text\/|^application\/(?:json|xml|javascript|x-yaml|toml)/i.test(mime));
+        /^text\/|^application\/(?:json|javascript|x-yaml|toml)/i.test(mime));
     const safeAscii = fileName.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
     const encodedName = encodeURIComponent(fileName);
     const disposition = `${inlineAllowed ? "inline" : "attachment"}; filename="${safeAscii}"; filename*=UTF-8''${encodedName}`;
@@ -374,6 +382,7 @@ export async function handleStorageAndMediaRoutes({
       "Content-Type": mime,
       "Content-Length": String(st.size || 0),
       "Content-Disposition": disposition,
+      "Content-Security-Policy": FILE_SANDBOX_CSP,
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
     });
@@ -429,10 +438,11 @@ export async function handleStorageAndMediaRoutes({
       return true;
     }
     const inlineAllowed =
-      pcFile.kind === "image" ||
-      pcFile.kind === "video" ||
-      pcFile.kind === "audio" ||
-      /^text\/|^application\/(?:json|xml|javascript|x-yaml|toml)/i.test(pcFile.mime);
+      !isActiveWebDocument(pcFile.name, pcFile.mime) &&
+      (pcFile.kind === "image" ||
+        pcFile.kind === "video" ||
+        pcFile.kind === "audio" ||
+        /^text\/|^application\/(?:json|javascript|x-yaml|toml)/i.test(pcFile.mime));
     const forceDownload = urlObj.searchParams.get("download") === "1" || !inlineAllowed;
     const safeAscii = pcFile.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
     const encodedName = encodeURIComponent(pcFile.name);
@@ -441,6 +451,7 @@ export async function handleStorageAndMediaRoutes({
       "Content-Type": pcFile.mime,
       "Content-Length": String(pcFile.size),
       "Content-Disposition": disposition,
+      "Content-Security-Policy": FILE_SANDBOX_CSP,
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
     });
@@ -856,7 +867,9 @@ export async function handleStorageAndMediaRoutes({
       sendJson(res, 404, { error: "Файл удалён с диска" });
       return true;
     }
-    const inlineAllowed = entry.kind === "image" || entry.kind === "video" || entry.kind === "audio";
+    const inlineAllowed =
+      !isActiveWebDocument(entry.name, entry.mime) &&
+      (entry.kind === "image" || entry.kind === "video" || entry.kind === "audio");
     const forceDownload = urlObj.searchParams.get("download") === "1" || !inlineAllowed;
     const safeAscii = entry.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
     const encodedName = encodeURIComponent(entry.name);
@@ -882,6 +895,7 @@ export async function handleStorageAndMediaRoutes({
         "Accept-Ranges": "bytes",
         "Content-Length": String(end - start + 1),
         "Content-Disposition": disposition,
+        "Content-Security-Policy": FILE_SANDBOX_CSP,
         "Cache-Control": "private, max-age=3600",
         "X-Content-Type-Options": "nosniff",
       });
@@ -895,6 +909,7 @@ export async function handleStorageAndMediaRoutes({
       "Content-Length": String(stat.size),
       "Accept-Ranges": "bytes",
       "Content-Disposition": disposition,
+      "Content-Security-Policy": FILE_SANDBOX_CSP,
       "Cache-Control": "private, max-age=3600",
       "X-Content-Type-Options": "nosniff",
     });

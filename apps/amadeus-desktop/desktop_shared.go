@@ -52,6 +52,38 @@ func (l *desktopLink) close() {
 	}
 }
 
+func (l *desktopLink) switchCore(applyGlobals func()) (localConfig, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.client != nil {
+		_ = l.client.Close()
+		l.client = nil
+	}
+	l.ready = false
+	l.slot = 0
+	l.invite = ""
+	if applyGlobals != nil {
+		applyGlobals()
+	}
+	if !l.closed && dialDesktop != nil {
+		if conn, err := dialDesktop(); err == nil {
+			l.client = jsonrpc.NewClient(conn)
+			if r, herr := l.callLocked(DesktopRequest{Op: "hello"}); herr == nil {
+				l.slot = r.Slot
+				l.invite = r.Config.Invite
+				return r.Config, nil
+			}
+			if l.client != nil {
+				_ = l.client.Close()
+				l.client = nil
+			}
+		}
+	}
+	cfg, err := loadOrCreateConfig()
+	l.invite = cfg.Invite
+	return cfg, err
+}
+
 func (l *desktopLink) open() (DesktopReply, error) {
 	conn, err := dialDesktop()
 	if err != nil {
@@ -179,6 +211,8 @@ func (a *App) GetWindowSlot() int {
 	if a.desktop == nil {
 		return 0
 	}
+	a.desktop.mu.Lock()
+	defer a.desktop.mu.Unlock()
 	return a.desktop.slot
 }
 

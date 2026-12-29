@@ -67,7 +67,7 @@ parse_domains() {
   [[ -n $out ]] || return 1
   printf '%s' "$out"
 }
-valid_admin() { local LC_ALL=C; [[ $1 =~ ^[1-9][0-9]{4,18}$ ]]; }
+valid_admin() { local LC_ALL=C; [[ $1 == none || $1 =~ ^[1-9][0-9]{4,18}$ ]]; }
 valid_port() { local LC_ALL=C; [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 valid_token() { local LC_ALL=C; [[ $1 =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{20,}$ ]]; }
 
@@ -396,19 +396,23 @@ setup() {
     fi
   fi
 
+  if [[ ${NO_TELEGRAM:-0} == 1 && -z $admin ]]; then
+    admin=none
+  fi
   if [[ -n $admin ]]; then
-    admin=$(clean_input "$admin")
-    valid_admin "$admin" || die 'invalid ADMIN_ID — enter a numeric telegram id (5-19 digits)'
+    admin=$(printf '%s' "$(clean_input "$admin")" | tr '[:upper:]' '[:lower:]')
+    valid_admin "$admin" || die "invalid ADMIN_ID — enter a numeric telegram id (5-19 digits) or 'none'"
   else
-    [[ ${NONINTERACTIVE:-0} != 1 ]] || die 'ADMIN_ID is required in non-interactive mode'
-    printf '\n%stelegram admin id%s %s(numeric)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
+    [[ ${NONINTERACTIVE:-0} != 1 ]] || die "ADMIN_ID (or NO_TELEGRAM=1 / ADMIN_ID=none) is required in non-interactive mode"
+    printf '\n%stelegram admin id%s %s(numeric, or "none" for invite without telegram)%s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset"
     while true; do
       read_input admin || exit 1
+      admin=$(printf '%s' "$admin" | tr '[:upper:]' '[:lower:]')
       if valid_admin "$admin"; then break; fi
       if [[ -z $admin ]]; then
-        err 'telegram admin id is required'
+        err 'enter a numeric telegram id or "none"'
       else
-        err 'invalid telegram id — enter a numeric id (5-19 digits)'
+        err 'invalid telegram id — enter a numeric id (5-19 digits) or "none"'
       fi
     done
   fi
@@ -811,8 +815,12 @@ run() {
     args=(--network host)
   elif [[ $proxy == 1 ]]; then
     "$engine" network inspect "$name-net" >/dev/null 2>&1 || "$engine" network create "$name-net" >/dev/null || return 1
-    args=(--network "$name-net" -p "$port:24781" -v "$name-caddy-cfg:/caddy-cfg")
-  elif [[ $proxy == 0 && $lan_enabled == 0 ]]; then
+    if [[ $lan_enabled == 1 && -n $lan_address ]]; then
+      args=(--network "$name-net" -p "$port:24781" -v "$name-caddy-cfg:/caddy-cfg")
+    else
+      args=(--network "$name-net" -p "127.0.0.1:$port:24781" -v "$name-caddy-cfg:/caddy-cfg")
+    fi
+  elif [[ $proxy == 0 && ( $lan_enabled == 0 || -z $lan_address ) ]]; then
     args=(-p "127.0.0.1:$port:24781")
     if [[ -n $net ]]; then args+=(--network "$net"); fi
   else
@@ -833,8 +841,30 @@ run() {
     -e AMADEUS_HUB_MIRROR="$mirror" "${EXTRA_RUN_ARGS[@]}" "$image" >/dev/null
 }
 
+invite_cmd() {
+  [[ $(container_state "$name") == running ]] || die 'core is not running — start it first'
+  local inv_line=''
+  inv_line=$("$engine" exec "$name" node --input-type=module -e '
+    import fs from "node:fs";
+    const key = fs.readFileSync("/data/chat_api_key", "utf8").trim();
+    const res = await fetch("http://127.0.0.1:24785/internal/auth/bootstrap-invite", {
+      method: "POST",
+      headers: { "x-amadeus-internal-key": key, "content-type": "application/json" },
+      body: JSON.stringify({ note: "owner" }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) process.exit(1);
+    const d = await res.json();
+    if (!d?.invitation) process.exit(1);
+    console.log(d.invitation);
+  ' 2>/dev/null || true)
+  inv_line=${inv_line%$'\r'}
+  [[ -n $inv_line ]] || die 'failed to issue owner invite'
+  printf '\n%sowner invite%s %s(valid 24h, single-use)%s\n  %s\n' "$c_bold" "$c_reset" "$c_dim" "$c_reset" "$inv_line"
+}
+
 deploy() {
-  local old=0 target_image=$1 mode=${AMADEUS_RESTART_MODE:-normal}
+  local old=0 fresh_install=0 target_image=$1 mode=${AMADEUS_RESTART_MODE:-normal}
   if [[ -n ${2:-} ]]; then
     mode=$(parse_restart_mode "$2") || die "invalid restart mode: $2 (expected --normal, --fast, or --hard)"
   fi
@@ -848,13 +878,16 @@ deploy() {
     "$engine" rename "$name" "$name-previous"
     old=1
   elif [[ ! -f config ]]; then
+    fresh_install=1
     if "$engine" volume inspect "$name-data" >/dev/null 2>&1; then
       die "volume $name-data already exists — use original AMADEUS_CORE_DIR or a different NAME"
     fi
     if [[ $proxy == 1 ]]; then
       exists "$name-caddy" && die "proxy container $name-caddy is already in use"
     fi
-    bot 0
+    if [[ $admin != none ]]; then
+      bot 0
+    fi
     save
   fi
   image=$target_image
@@ -871,6 +904,9 @@ deploy() {
   save
   if [[ $old == 1 ]]; then "$engine" rm "$name-previous" >/dev/null; fi
   start
+  if [[ $fresh_install == 1 && $admin == none ]]; then
+    invite_cmd || :
+  fi
 }
 
 start() {
@@ -987,9 +1023,9 @@ menu() {
     state=$(container_state "$name")
     if [[ $state == running ]]; then
       running=1
-      printf '\n  %s1%s  stop\n  %s2%s  restart\n  %s3%s  logs\n  %s4%s  update container\n  %s5%s  change bot token\n  %s0%s  exit\n\n' \
+      printf '\n  %s1%s  stop\n  %s2%s  restart\n  %s3%s  logs\n  %s4%s  update container\n  %s5%s  change bot token\n  %s6%s  issue owner invite\n  %s0%s  exit\n\n' \
         "$c_bold" "$c_reset" "$c_bold" "$c_reset" "$c_bold" "$c_reset" \
-        "$c_bold" "$c_reset" "$c_bold" "$c_reset" "$c_bold" "$c_reset"
+        "$c_bold" "$c_reset" "$c_bold" "$c_reset" "$c_bold" "$c_reset" "$c_bold" "$c_reset"
     else
       running=0
       printf '\n  %s1%s  start\n  %s2%s  logs\n  %s3%s  update container\n  %s4%s  change bot token\n  %s0%s  exit\n\n' \
@@ -1002,7 +1038,7 @@ menu() {
       if [[ $running == 1 ]]; then
         case "$choice" in
           1) cmd=stop ;; 2) cmd=restart ;; 3) cmd=logs ;;
-          4) cmd=update ;; 5) cmd=bot ;; 0) return 0 ;;
+          4) cmd=update ;; 5) cmd=bot ;; 6) cmd=invite ;; 0) return 0 ;;
         esac
       else
         case "$choice" in
@@ -1012,7 +1048,7 @@ menu() {
       fi
       if [[ -n $cmd ]]; then break; fi
       if [[ $running == 1 ]]; then
-        err 'invalid choice — enter 0-5'
+        err 'invalid choice — enter 0-6'
       else
         err 'invalid choice — enter 0-4'
       fi
@@ -1025,6 +1061,7 @@ case ${1:-menu} in
   deploy) deploy "$2" "${3:-}" ;;
   status) status; check_domain || : ;;
   start|menu) "$1" ;;
+  invite) invite_cmd ;;
   stop) shift; stop "$@" ;;
   update) shift; update "$@" ;;
   restart) shift; restart_cmd "$@" ;;
@@ -1042,5 +1079,5 @@ case ${1:-menu} in
     elif [[ $rc != 2 ]]; then
       exit "$rc"
     fi ;;
-  *) die 'usage: amadeus [menu | start | stop | restart | cancel | status | logs | update | bot]' ;;
+  *) die 'usage: amadeus [menu | start | stop | restart | cancel | status | logs | update | bot | invite]' ;;
 esac

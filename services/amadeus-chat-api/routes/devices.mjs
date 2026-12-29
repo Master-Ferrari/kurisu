@@ -372,6 +372,10 @@ export async function handleDeviceAndMetaRoutes({
   agyEngine,
   claudeEngine = null,
   adminService,
+  authAccounts = null,
+  emailSettings = null,
+  botToken = "",
+  getBotUsername = () => "",
   userLimits = null,
   storageArtifacts,
   pilot,
@@ -673,9 +677,28 @@ export async function handleDeviceAndMetaRoutes({
     const codexEnabled = accessible.some(n => n.engines.includes("codex"));
     const execEnabled = Boolean(adminService.getRights(owner).exec);
     const ownerWorkspaces = workspaces ? workspaces.list(owner) : [];
+    const authProfile = authAccounts?.getUserAuthProfile?.(owner) || null;
+    const cleanBot = String(getBotUsername?.() || "").trim().replace(/^@+/, "");
+    const tgBotActive = Boolean(String(botToken || "").trim());
     sendJson(res, 200, {
       owner,
       username,
+      handle: authProfile?.handle || authAccounts?.getHandle?.(owner) || "",
+      coreId: authAccounts?.coreId || "",
+      authMethods: {
+        totp: Boolean(authProfile?.methods?.totp?.linked),
+        recoveryCodesLeft: Number(authProfile?.methods?.totp?.recoveryCodesLeft || 0),
+        email: authProfile?.methods?.email?.masked || "",
+        emailLinked: Boolean(authProfile?.methods?.email?.linked),
+        telegram: Boolean(authProfile?.methods?.telegram?.linked),
+        linkedCount: Number(authProfile?.linkedCount || 0),
+        available: {
+          totp: true,
+          telegram: tgBotActive,
+          botUsername: tgBotActive && cleanBot ? cleanBot : "",
+          email: Boolean(emailSettings?.isConfigured?.()),
+        },
+      },
       agentId,
       role: adminService.isAdmin(owner) ? "admin" : "user",
       isAdmin: adminService.isAdmin(owner),

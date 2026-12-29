@@ -1703,19 +1703,29 @@ export function createAmadeusDb({ dbPath }) {
     return Boolean(row?.ok);
   }
 
-  function upsertTgUser(owner, { username = "", firstName = "" } = {}) {
+  function upsertTgUser(owner, { username = undefined, firstName = "" } = {}) {
     const ownerStr = String(owner || "").trim();
     if (!isValidOwner(ownerStr)) return;
-    const cleanUser = String(username || "").trim().replace(/^@+/, "");
+    const hasExplicitUsername = username !== undefined && username !== null;
+    const cleanUser = hasExplicitUsername ? String(username).trim().replace(/^@+/, "") : "";
     const cleanFirst = String(firstName || "").trim().slice(0, 120);
+    const now = Date.now();
+    if (cleanUser) {
+      db.prepare("UPDATE tg_users SET username = '', updated_at = ? WHERE lower(username) = lower(?) AND owner <> ?")
+        .run(now, cleanUser, ownerStr);
+    }
     db.prepare(`
       INSERT INTO tg_users (owner, username, first_name, updated_at)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(owner) DO UPDATE SET
-        username = CASE WHEN excluded.username != '' THEN excluded.username ELSE tg_users.username END,
+        username = CASE
+          WHEN ? = 1 THEN excluded.username
+          WHEN excluded.username != '' THEN excluded.username
+          ELSE tg_users.username
+        END,
         first_name = CASE WHEN excluded.first_name != '' THEN excluded.first_name ELSE tg_users.first_name END,
         updated_at = excluded.updated_at
-    `).run(ownerStr, cleanUser, cleanFirst, Date.now());
+    `).run(ownerStr, cleanUser, cleanFirst, now, hasExplicitUsername ? 1 : 0);
   }
 
   function getTgUser(owner) {

@@ -151,6 +151,7 @@ import {
   workspaceSidebarTag,
 } from './modules/workspace.js';
 import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.113';
+import { extractInviteFromInput } from './modules/auth-ui.js';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -689,6 +690,10 @@ function getNative() {
     ensureAuth: () => (goApp.EnsureAuth ? goApp.EnsureAuth() : Promise.resolve()),
     logout: () => (goApp.Logout ? goApp.Logout() : Promise.resolve()),
     loginWithCode: goApp.LoginWithCode ? (code) => goApp.LoginWithCode(code) : null,
+    acceptAuth: typeof goApp.AcceptAuth === 'function' ? (inv) => goApp.AcceptAuth(inv) : null,
+    getCoreOrigin: typeof goApp.GetCoreOrigin === 'function' ? () => goApp.GetCoreOrigin() : null,
+    setCoreOrigin: typeof goApp.SetCoreOrigin === 'function' ? (raw) => goApp.SetCoreOrigin(raw) : null,
+    consumePendingInvite: typeof goApp.ConsumePendingInvite === 'function' ? () => goApp.ConsumePendingInvite() : null,
     pickFolder: () => goApp.PickFolder(),
     removeFolder: goApp.RemoveFolder ? id => goApp.RemoveFolder(id) : null,
     ownerFile: goApp.OwnerFile ? data => goApp.OwnerFile(data) : null,
@@ -4014,6 +4019,7 @@ function getUiCtx(pane = state) {
     forwardMessageToSelfChat,
     jumpToSelfChatOrigin,
     loadAuthenticatedData,
+    logout: logoutApp,
     loadLimits,
     loadWsDirs,
     bindWorkspace,
@@ -6628,6 +6634,10 @@ function enterWorkspace() {
     return;
   }
   if (!state.authed) {
+    if (state.modal?.kind === 'auth-invite') {
+      draw();
+      return;
+    }
     state.modal = {
       kind: 'login-code',
       step: 'target',
@@ -6641,7 +6651,7 @@ function enterWorkspace() {
       busy: false,
     };
     draw();
-    setTimeout(() => frame.focus('lc-target'), 0);
+    setTimeout(() => frame.focus('au-totp-handle'), 0);
     return;
   }
   state.screen = 'main';
@@ -12772,7 +12782,25 @@ function init() {
   return _initAsync();
 }
 
+function captureInviteFromHash({ redraw = true } = {}) {
+  const rawHash = String(window.location.hash || '');
+  const m = /^#?(inv_[A-Za-z0-9_-]{20,80})(?:$|[?&#])/.exec(rawHash);
+  if (!m) return false;
+  const token = m[1];
+  try {
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+  } catch {}
+  state.modal = { kind: 'auth-invite', token };
+  if (redraw) draw();
+  return true;
+}
+
+window.addEventListener('hashchange', () => {
+  captureInviteFromHash({ redraw: true });
+});
+
 async function _initAsync() {
+  captureInviteFromHash({ redraw: false });
   await frame.fontReady;
   if (state.fontId !== 'pt-mono') {
     applyFontFamily(state.fontId, { persist: false, repaint: false });
@@ -12787,6 +12815,19 @@ async function _initAsync() {
       state.desktopVersion = String((await native.getAppVersion()) || '').trim();
       state.maximized = Boolean(await native.isMaximized());
       desktopHasAuth = Boolean(await native.hasAuth());
+      if (native.consumePendingInvite) {
+        try {
+          const pendingInvite = await native.consumePendingInvite();
+          const parsedPending = extractInviteFromInput(
+            typeof pendingInvite === 'string'
+              ? pendingInvite
+              : (pendingInvite?.token || pendingInvite?.invite || '')
+          );
+          if (parsedPending?.token) {
+            state.modal = { kind: 'auth-invite', token: parsedPending.token };
+          }
+        } catch {}
+      }
       desktopWindowSlot = Number(await window.go?.main?.App?.GetWindowSlot?.()) || 0;
     } catch {
       state.platform = 'windows';
@@ -12876,6 +12917,9 @@ async function _initAsync() {
 
   window.AmadeusKAS1?.loadReel().catch(() => {});
   startMidiIfWanted();
+  if (state.modal?.kind === 'auth-invite') {
+    draw();
+  }
 
   if (native && !desktopHasAuth) {
     return;

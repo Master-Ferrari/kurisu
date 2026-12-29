@@ -10,7 +10,9 @@ import {
   publicOrigin,
 } from "./api/public-origin.mjs";
 
-if (!process.env.AMADEUS_ADMIN_ID) throw Error("missing Core settings");
+if (process.env.AMADEUS_ADMIN_ID === undefined && !process.env.AMADEUS_PUBLIC_URL && !process.env.AMADEUS_LISTEN_PORT) {
+  throw Error("missing Core settings");
+}
 if (process.env.AMADEUS_PUBLIC_URL) {
   publicOrigin(process.env);
 }
@@ -34,7 +36,8 @@ secret(path.join(DATA_DIR, "chat_api_key"));
 process.env.KURISU_CONTROL_KEY = secret(path.join(DATA_DIR, "control_key"));
 const proxyToken = secret(path.join(DATA_DIR, "proxy_token"));
 process.env.AMADEUS_PROXY_TOKEN = proxyToken;
-process.env.KURISU_TELEGRAM_USERS = process.env.AMADEUS_ADMIN_ID;
+const rawAdminId = String(process.env.AMADEUS_ADMIN_ID || "").trim();
+process.env.KURISU_TELEGRAM_USERS = /^[1-9]\d{0,18}$/.test(rawAdminId) ? rawAdminId : "";
 process.env.AMADEUS_CORE_RELEASE_STATE = STATE_FILE;
 process.env.AMADEUS_CORE_RELEASES_DIR = RELEASES_DIR;
 process.env.AMADEUS_CORE_SETTINGS_PATH = SETTINGS_FILE;

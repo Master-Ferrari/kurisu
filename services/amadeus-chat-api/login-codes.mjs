@@ -4,12 +4,12 @@ import path from "node:path";
 import { isValidOwner } from "./user-scope.mjs";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 unambiguous chars (no 0/O/1/I)
-const CODE_LEN = 8;
-const TIME_EPOCH_MS = Date.UTC(2023, 0, 1, 0, 0, 0);
-const TIME_BUCKET_MS = 5 * 60 * 1000; // 5-minute buckets; 20 bits covers ~10 years (2023-2033)
-const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
-const RETAIN_MS = 7 * 24 * 60 * 60 * 1000; // keep expired/revoked entries 7d
-const REUSE_GRACE_MS = 5 * 60 * 1000; // allow immediate retry within 5 min if network blipped
+const CODE_LEN = 8; // 8 Base32 chars = 40 bits pure CSPRNG (1,099,511,627,776 combinations)
+const HANDOFF_LEN = 24; // 24 Base32 chars = 120 bits pure CSPRNG (single-use native bridge handoff)
+const DEFAULT_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const HANDOFF_TTL_MS = 60 * 1000; // 60 seconds
+const RETAIN_MS = 24 * 60 * 60 * 1000; // retain expired/revoked entries 24h for audit/cleanup
+const DEFAULT_MAX_ATTEMPTS = 5;
 
 export function normalizeLoginCode(raw) {
   return String(raw || "")
@@ -18,74 +18,94 @@ export function normalizeLoginCode(raw) {
 }
 
 export function formatLoginCode(key) {
-  return `${key.slice(0, 4)}-${key.slice(4)}`;
+  const clean = normalizeLoginCode(key);
+  if (clean.length === HANDOFF_LEN) {
+    return `${clean.slice(0, 6)}-${clean.slice(6, 12)}-${clean.slice(12, 18)}-${clean.slice(18)}`;
+  }
+  if (clean.length === CODE_LEN) {
+    return `${clean.slice(0, 4)}-${clean.slice(4)}`;
+  }
+  return clean;
 }
 
-function encodeBase32_20(num) {
-  let n = num & 0xfffff;
+export function generateRandomCodeKey(length = CODE_LEN) {
+  // 32 divides 256 evenly: byte & 31 has zero modulo bias
+  const bytes = crypto.randomBytes(length);
   let out = "";
-  for (let i = 3; i >= 0; i--) {
-    out = CODE_ALPHABET[n & 31] + out;
-    n >>>= 5;
+  for (let i = 0; i < length; i++) {
+    out += CODE_ALPHABET[bytes[i] & 31];
   }
   return out;
 }
 
-function decodeBase32_20(str4) {
-  if (typeof str4 !== "string" || str4.length !== 4) return -1;
-  let n = 0;
-  for (let i = 0; i < 4; i++) {
-    const idx = CODE_ALPHABET.indexOf(str4[i]);
-    if (idx < 0) return -1;
-    n = (n << 5) | idx;
+export function hashLoginCodeKey(cleanKey) {
+  return crypto
+    .createHash("sha256")
+    .update(`amadeus-login-code-v2:${cleanKey}`)
+    .digest("hex");
+}
+
+function constantTimeHexEqual(hexA, hexB) {
+  if (typeof hexA !== "string" || typeof hexB !== "string" || hexA.length !== 64 || hexB.length !== 64) {
+    return false;
   }
-  return n;
-}
-
-function timeMask20(rand20) {
-  return (
-    crypto
-      .createHash("sha256")
-      .update(`amadeus-login-ts-v1:${rand20}`)
-      .digest()
-      .readUInt32BE(0) & 0xfffff
-  );
-}
-
-/** Encode a 20-bit masked timestamp + 20-bit random nonce directly inside an 8-char XXXX-XXXX code */
-export function encodeLoginCodeKey(issuedAtMs) {
-  const bucket20 = Math.max(0, Math.floor((issuedAtMs - TIME_EPOCH_MS) / TIME_BUCKET_MS)) & 0xfffff;
-  const rand20 = crypto.randomInt(0, 0x100000);
-  const maskedTime20 = (bucket20 ^ timeMask20(rand20)) & 0xfffff;
-  return encodeBase32_20(maskedTime20) + encodeBase32_20(rand20);
-}
-
-/** Decode the embedded issuedAt timestamp (ms) directly from an XXXX-XXXX login code */
-export function decodeLoginCodeTimestamp(rawCode) {
-  const key = normalizeLoginCode(rawCode);
-  if (key.length !== CODE_LEN) return null;
-  const maskedTime20 = decodeBase32_20(key.slice(0, 4));
-  const rand20 = decodeBase32_20(key.slice(4, 8));
-  if (maskedTime20 < 0 || rand20 < 0) return null;
-  const bucket20 = (maskedTime20 ^ timeMask20(rand20)) & 0xfffff;
-  return TIME_EPOCH_MS + bucket20 * TIME_BUCKET_MS;
+  return crypto.timingSafeEqual(Buffer.from(hexA, "hex"), Buffer.from(hexB, "hex"));
 }
 
 export function createLoginCodeStore({
   filePath = null,
   ttlMs = DEFAULT_TTL_MS,
+  maxAttempts = DEFAULT_MAX_ATTEMPTS,
   clock = Date.now,
 } = {}) {
-  /** @type {Array<{codeKey: string, owner: string, topic: number, issuedAt: number, expiresAt: number, redeemedAt: number|null, revokedAt: number|null}>} */
+  /**
+   * @type {Array<{
+   *   codeHash: string,
+   *   codeLen: number,
+   *   kind: string,
+   *   owner: string,
+   *   topic: number,
+   *   method: string,
+   *   issuedAt: number,
+   *   expiresAt: number,
+   *   attempts: number,
+   *   redeemedAt: number|null,
+   *   revokedAt: number|null
+   * }>}
+   */
   let records = [];
 
   if (filePath) {
     try {
       const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
       if (Array.isArray(raw?.codes)) {
-        records = raw.codes.filter(
-          (r) => r && typeof r.codeKey === "string" && typeof r.owner === "string"
-        );
+        for (const r of raw.codes) {
+          if (!r || typeof r.owner !== "string") continue;
+          let codeHash = typeof r.codeHash === "string" && /^[a-f0-9]{64}$/.test(r.codeHash) ? r.codeHash : "";
+          let codeLen = Number(r.codeLen) || CODE_LEN;
+          // Migrate any pre-v2 in-flight record on disk without keeping plaintext
+          if (!codeHash && typeof r.codeKey === "string") {
+            const norm = normalizeLoginCode(r.codeKey);
+            if (norm.length === CODE_LEN || norm.length === HANDOFF_LEN) {
+              codeHash = hashLoginCodeKey(norm);
+              codeLen = norm.length;
+            }
+          }
+          if (!codeHash) continue;
+          records.push({
+            codeHash,
+            codeLen,
+            kind: typeof r.kind === "string" ? r.kind : "code",
+            owner: r.owner,
+            topic: Number.isInteger(Number(r.topic)) && Number(r.topic) >= 0 ? Number(r.topic) : 0,
+            method: typeof r.method === "string" ? r.method : "telegram",
+            issuedAt: Number(r.issuedAt || 0),
+            expiresAt: Math.min(Number(r.expiresAt || 0), Number(r.issuedAt || 0) + Math.max(ttlMs, DEFAULT_TTL_MS)),
+            attempts: Number(r.attempts || 0),
+            redeemedAt: r.redeemedAt ? Number(r.redeemedAt) : null,
+            revokedAt: r.revokedAt ? Number(r.revokedAt) : null,
+          });
+        }
       }
     } catch {}
   }
@@ -100,42 +120,60 @@ export function createLoginCodeStore({
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
       const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-      fs.writeFileSync(tmp, JSON.stringify({ codes: records }, null, 2), { mode: 0o600 });
+      fs.writeFileSync(tmp, JSON.stringify({ version: 2, codes: records }, null, 2), { mode: 0o600 });
       fs.renameSync(tmp, filePath);
     } catch {}
   }
 
-  function issue(owner, topic = 0, { issuedAt = null } = {}) {
+  function issue(
+    owner,
+    topic = 0,
+    { issuedAt = null, ttlMs: customTtlMs = null, kind = "code", method = "telegram" } = {}
+  ) {
     const ownerStr = String(owner || "").trim();
     if (!isValidOwner(ownerStr)) {
-      throw Object.assign(new Error("Invalid Telegram user"), { status: 400 });
+      throw Object.assign(new Error("Некорректный идентификатор пользователя"), { status: 400 });
     }
     const topicNum = Number.isInteger(Number(topic)) && Number(topic) >= 0 ? Number(topic) : 0;
     const now = clock();
     const ts = Number.isFinite(Number(issuedAt)) && issuedAt !== null ? Number(issuedAt) : now;
+    const isHandoff = kind === "handoff";
+    const keyLen = isHandoff ? HANDOFF_LEN : CODE_LEN;
+    const effectiveTtl =
+      Number.isFinite(Number(customTtlMs)) && Number(customTtlMs) >= 1000
+        ? Math.round(Number(customTtlMs))
+        : isHandoff
+          ? HANDOFF_TTL_MS
+          : ttlMs;
     prune(now);
 
-    // Revoke any previous active codes for this owner when issuing a fresh active code
-    if (ts + ttlMs > now) {
+    // Revoke previous active codes of the same kind for this owner when issuing a fresh active code
+    if (!isHandoff && ts + effectiveTtl > now) {
       for (const r of records) {
-        if (r.owner === ownerStr && !r.redeemedAt && !r.revokedAt) {
+        if (r.owner === ownerStr && r.kind === kind && !r.redeemedAt && !r.revokedAt) {
           r.revokedAt = now;
         }
       }
     }
 
-    let codeKey = encodeLoginCodeKey(ts);
+    let codeKey = generateRandomCodeKey(keyLen);
+    let codeHash = hashLoginCodeKey(codeKey);
     let guard = 0;
-    while (records.some((r) => r.codeKey === codeKey) && guard++ < 16) {
-      codeKey = encodeLoginCodeKey(ts);
+    while (records.some((r) => r.codeHash === codeHash) && guard++ < 16) {
+      codeKey = generateRandomCodeKey(keyLen);
+      codeHash = hashLoginCodeKey(codeKey);
     }
 
     const rec = {
-      codeKey,
+      codeHash,
+      codeLen: keyLen,
+      kind,
       owner: ownerStr,
       topic: topicNum,
+      method: String(method || "telegram"),
       issuedAt: ts,
-      expiresAt: ts + ttlMs,
+      expiresAt: ts + effectiveTtl,
+      attempts: 0,
       redeemedAt: null,
       revokedAt: null,
     };
@@ -145,45 +183,99 @@ export function createLoginCodeStore({
       code: formatLoginCode(codeKey),
       owner: ownerStr,
       topic: topicNum,
+      kind,
+      method: rec.method,
       issuedAt: ts,
       expiresAt: rec.expiresAt,
     };
   }
 
-  function redeem(rawCode) {
+  function recordFailedAttempt(targetOwner, now) {
+    let changed = false;
+    const target = String(targetOwner || "").trim();
+    if (target) {
+      for (const r of records) {
+        if (r.owner === target && r.kind !== "handoff" && !r.redeemedAt && !r.revokedAt && r.expiresAt > now) {
+          r.attempts = (r.attempts || 0) + 1;
+          if (r.attempts >= maxAttempts) {
+            r.revokedAt = now;
+          }
+          changed = true;
+        }
+      }
+    } else {
+      // On targetless 1-step redeem, charge attempts across active human codes so global guessing burns them
+      for (const r of records) {
+        if (r.kind !== "handoff" && !r.redeemedAt && !r.revokedAt && r.expiresAt > now) {
+          r.attempts = (r.attempts || 0) + 1;
+          if (r.attempts >= maxAttempts) {
+            r.revokedAt = now;
+          }
+          changed = true;
+        }
+      }
+    }
+    if (changed) persist();
+  }
+
+  function redeem(rawCode, { targetOwner = "" } = {}) {
     const key = normalizeLoginCode(rawCode);
-    const embeddedTs = decodeLoginCodeTimestamp(key);
     const now = clock();
-    if (key.length !== CODE_LEN || embeddedTs === null) {
-      throw Object.assign(new Error("Код устарел"), { status: 410 });
+    if (key.length !== CODE_LEN && key.length !== HANDOFF_LEN) {
+      recordFailedAttempt(targetOwner, now);
+      throw Object.assign(new Error("Неверный или устаревший код"), { status: 410 });
     }
-    // Check timestamp embedded right inside the code first
-    if (now - embeddedTs > ttlMs + TIME_BUCKET_MS || embeddedTs > now + TIME_BUCKET_MS) {
-      throw Object.assign(new Error("Код устарел"), { status: 410 });
+    for (const c of key) {
+      if (!CODE_ALPHABET.includes(c)) {
+        recordFailedAttempt(targetOwner, now);
+        throw Object.assign(new Error("Неверный или устаревший код"), { status: 410 });
+      }
     }
-    let rec = null;
+    const wantHash = hashLoginCodeKey(key);
+    const target = String(targetOwner || "").trim();
+    let matched = null;
     for (let i = records.length - 1; i >= 0; i--) {
-      if (records[i].codeKey === key) {
-        rec = records[i];
+      const r = records[i];
+      if (constantTimeHexEqual(r.codeHash, wantHash)) {
+        matched = r;
         break;
       }
     }
-    if (!rec || rec.revokedAt || now > rec.expiresAt) {
-      throw Object.assign(new Error("Код устарел"), { status: 410 });
+    if (
+      !matched ||
+      (target && matched.owner !== target) ||
+      matched.revokedAt ||
+      matched.redeemedAt ||
+      now > matched.expiresAt ||
+      (matched.attempts || 0) >= maxAttempts
+    ) {
+      recordFailedAttempt(target, now);
+      throw Object.assign(new Error("Код недействителен или устарел"), { status: 410 });
     }
-    if (rec.redeemedAt && now - rec.redeemedAt > REUSE_GRACE_MS) {
-      throw Object.assign(new Error("Код устарел"), { status: 410 });
-    }
-    if (!rec.redeemedAt) {
-      rec.redeemedAt = now;
-      persist();
-    }
+    matched.redeemedAt = now;
+    persist();
     return {
       ok: true,
-      owner: rec.owner,
-      topic: rec.topic,
+      owner: matched.owner,
+      topic: matched.topic,
+      kind: matched.kind,
+      method: matched.method || "telegram",
     };
   }
 
-  return { issue, redeem };
+  function revokeOwnerCodes(owner) {
+    const ownerStr = String(owner || "").trim();
+    if (!ownerStr) return;
+    const now = clock();
+    let changed = false;
+    for (const r of records) {
+      if (r.owner === ownerStr && !r.redeemedAt && !r.revokedAt) {
+        r.revokedAt = now;
+        changed = true;
+      }
+    }
+    if (changed) persist();
+  }
+
+  return { issue, redeem, revokeOwnerCodes };
 }
