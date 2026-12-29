@@ -560,6 +560,38 @@ test("4. AMADEUS_LAN_ENABLED=0 in Core: strict allowlist blocks everything excep
   assert.equal(hbLoopback.status, 403);
   assert.equal(hbLoopback.json?.error, "Device disconnected");
 
+  // Legacy amadeus-workspace-server Go client omits Content-Type on POST /device/workspace-heartbeat; MUST NOT 415
+  const hbNoContentType = await new Promise((resolve, reject) => {
+    const payload = JSON.stringify({ device: "00000000-0000-0000-0000-000000000000", ready: false });
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: relayPort,
+        method: "POST",
+        path: "/device/workspace-heartbeat",
+        headers: {
+          Host: "127.0.0.1:24781",
+          Authorization: "Bearer dummy-token",
+          "Content-Length": Buffer.byteLength(payload),
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let json = null;
+          try { json = JSON.parse(text); } catch {}
+          resolve({ status: res.statusCode, json, text });
+        });
+      }
+    );
+    req.on("error", reject);
+    req.end(payload);
+  });
+  assert.equal(hbNoContentType.status, 403);
+  assert.equal(hbNoContentType.json?.error, "Device disconnected");
+
   // ALL non-healthcheck plain HTTP routes MUST return 403 (allowlist)
   const blockedRequests = [
     ["GET", "/app/api/me", null],

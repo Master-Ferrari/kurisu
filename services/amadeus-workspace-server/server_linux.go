@@ -34,6 +34,7 @@ func heartbeat(id, token string, ready bool) error {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
 	res, err := relayHTTP.Do(req)
 	if err != nil {
 		return err

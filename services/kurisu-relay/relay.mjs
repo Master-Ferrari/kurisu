@@ -1657,7 +1657,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     try {
       if (req.method !== 'POST') fail(405, 'Use POST');
       expire();
-      const data = await body(req);
+      const data = await body(req, { requireJson: urlPath !== '/device/workspace-heartbeat' });
       const auth = req.headers.authorization || '';
       let result;
       if (urlPath === '/device/pair') {
