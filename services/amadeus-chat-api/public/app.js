@@ -3592,6 +3592,7 @@ function buildSessionItems(innerW) {
         width: headW,
         text: headText,
         color: PALETTE.muted,
+        bold: true,
       },
       {
         id: `padd-${proj.id}`,
