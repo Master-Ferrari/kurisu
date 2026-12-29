@@ -237,7 +237,7 @@ func compareSemver(a, b string) (int, error) {
 	return comparePrerelease(va.pre, vb.pre), nil
 }
 
-func effectiveURLPort(scheme, port string) string {
+func installerEffectivePort(scheme, port string) string {
 	if port != "" {
 		return port
 	}
@@ -265,7 +265,7 @@ func sameSchemeAndHost(a, b *url.URL) bool {
 	if ha == "" || ha != hb {
 		return false
 	}
-	return effectiveURLPort(sa, a.Port()) == effectiveURLPort(sb, b.Port())
+	return installerEffectivePort(sa, a.Port()) == installerEffectivePort(sb, b.Port())
 }
 
 func sameOriginInstallerClient(base *http.Client, originOrTargetURL string) (*http.Client, error) {

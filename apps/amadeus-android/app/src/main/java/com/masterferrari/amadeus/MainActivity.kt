@@ -52,12 +52,14 @@ import java.io.ByteArrayInputStream
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
 
+internal enum class WebHostKind { BLOCKED, PUBLIC, PRIVATE }
+
 class MainActivity : AppCompatActivity() {
 
     companion object {
 
         private const val DEFAULT_ORIGIN = "https://amadeus.master-ferrari.com"
-        private const val APP_VERSION = "2.5.1"
+        private const val APP_VERSION = "2.5.2"
         private const val DEFAULT_BG = "#130E20"
         private const val NOTIF_CHANNEL_ID = "amadeus_alerts"
 
@@ -357,7 +359,7 @@ class MainActivity : AppCompatActivity() {
             return "$scheme://$hostPart$portPart" to null
         }
 
-        internal enum class WebHostKind { BLOCKED, PUBLIC, PRIVATE }
+
 
         private val WEB_TLD_RE = Regex("^([a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
 

@@ -50,27 +50,27 @@ internal class PluginViews(private val activity: Activity, private val root: Fra
         }
     }
 
-    private fun classifyInitialAddress(address: String): MainActivity.WebHostKind {
+    private fun classifyInitialAddress(address: String): WebHostKind {
         if (address.isEmpty() || address.length > 16384 ||
             address.any { it.code <= 0x1f || it.code == 0x7f || it == '\\' }) {
-            return MainActivity.WebHostKind.BLOCKED
+            return WebHostKind.BLOCKED
         }
-        val uri = runCatching { Uri.parse(address) }.getOrNull() ?: return MainActivity.WebHostKind.BLOCKED
-        val scheme = uri.scheme?.lowercase() ?: return MainActivity.WebHostKind.BLOCKED
+        val uri = runCatching { Uri.parse(address) }.getOrNull() ?: return WebHostKind.BLOCKED
+        val scheme = uri.scheme?.lowercase() ?: return WebHostKind.BLOCKED
         return when (val kind = MainActivity.classifyWebUri(uri)) {
-            MainActivity.WebHostKind.BLOCKED -> MainActivity.WebHostKind.BLOCKED
-            MainActivity.WebHostKind.PRIVATE -> kind
-            MainActivity.WebHostKind.PUBLIC ->
-                if (scheme == "https") kind else MainActivity.WebHostKind.BLOCKED
+            WebHostKind.BLOCKED -> WebHostKind.BLOCKED
+            WebHostKind.PRIVATE -> kind
+            WebHostKind.PUBLIC ->
+                if (scheme == "https") kind else WebHostKind.BLOCKED
         }
     }
 
     private fun allowedForPage(uri: Uri?, allowPrivateTargets: Boolean): Boolean {
         val scheme = uri?.scheme?.lowercase() ?: return false
         return when (MainActivity.classifyWebUri(uri)) {
-            MainActivity.WebHostKind.BLOCKED -> false
-            MainActivity.WebHostKind.PRIVATE -> allowPrivateTargets
-            MainActivity.WebHostKind.PUBLIC -> scheme == "https"
+            WebHostKind.BLOCKED -> false
+            WebHostKind.PRIVATE -> allowPrivateTargets
+            WebHostKind.PUBLIC -> scheme == "https"
         }
     }
 
@@ -96,10 +96,10 @@ internal class PluginViews(private val activity: Activity, private val root: Fra
         val address = request.optString("url")
         if (op == "destroy") return close(key)
         val create = op == "window" || op == "embedded"
-        var initialKind = MainActivity.WebHostKind.BLOCKED
+        var initialKind = WebHostKind.BLOCKED
         if (create || op == "navigate") {
             initialKind = classifyInitialAddress(address)
-            require(initialKind != MainActivity.WebHostKind.BLOCKED)
+            require(initialKind != WebHostKind.BLOCKED)
         }
         if (create) {
             require(pages.size < 12 && key !in pages)
@@ -108,7 +108,7 @@ internal class PluginViews(private val activity: Activity, private val root: Fra
             val page = Page(
                 view = view,
                 dialog = dialog,
-                allowPrivateTargets = initialKind == MainActivity.WebHostKind.PRIVATE
+                allowPrivateTargets = initialKind == WebHostKind.PRIVATE
             )
             pages[key] = page
             try {
@@ -163,7 +163,7 @@ internal class PluginViews(private val activity: Activity, private val root: Fra
         val view = page.view
         when (op) {
             "navigate" -> {
-                page.allowPrivateTargets = initialKind == MainActivity.WebHostKind.PRIVATE
+                page.allowPrivateTargets = initialKind == WebHostKind.PRIVATE
                 view.loadUrl(address)
             }
             "back" -> if (view.canGoBack()) view.goBack()
