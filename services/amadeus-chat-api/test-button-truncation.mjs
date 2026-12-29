@@ -279,3 +279,29 @@ test('wait-card chat links truncate inside parentheses and keep full label for b
   assert.equal(snapTxt.type, 'text');
   assert.ok(snapTxt.text.startsWith('(') && snapTxt.text.endsWith('…)'));
 });
+
+test('text items sharing buttonGroup with a hovered button highlight like buttons', async (t) => {
+  installAppResolveHook(t);
+  const { FrameMono } = await import('./public/framemono/index.js');
+  const { Grid } = await import('./public/framemono/grid.js');
+  const fm = makeFakeFrameMono(FrameMono, Grid, 32, 3);
+  const group = 'project-p1';
+  fm.items = [
+    { id: 'pfold-p1', type: 'button', x: 1, y: 0, width: 30, fullHitWidth: true, hoverGroup: group, buttonGroup: group, text: '[▾]', color: fm.palette.muted },
+    { id: 'pgrp-p1', type: 'text', x: 5, y: 0, width: 18, buttonGroup: group, text: 'моя группа', color: fm.palette.muted, bold: true },
+    { id: 'padd-p1', type: 'button', x: 24, y: 0, hoverGroup: group, text: '[+]', color: fm.palette.muted },
+  ];
+  fm.layoutCells();
+  assert.equal(fm.grid.cells[0][5].color, fm.palette.muted);
+  assert.equal(fm.grid.cells[0][5].bold, true);
+  fm.hovered = 'pfold-p1';
+  fm.layoutCells();
+  assert.equal(fm.grid.cells[0][2].color, fm.palette.amber);
+  assert.equal(fm.grid.cells[0][5].color, fm.palette.amber);
+  assert.equal(fm.grid.cells[0][5].bold, true);
+  assert.equal(fm.grid.cells[0][25].color, fm.palette.muted);
+  fm.hovered = 'padd-p1';
+  fm.layoutCells();
+  assert.equal(fm.grid.cells[0][5].color, fm.palette.muted);
+  assert.equal(fm.grid.cells[0][25].color, fm.palette.amber);
+});

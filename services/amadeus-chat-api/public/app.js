@@ -3579,6 +3579,7 @@ function buildSessionItems(innerW) {
         height: wrapActions ? 2 : 1,
         fullHitWidth: true,
         hoverGroup,
+        buttonGroup: hoverGroup,
         x: 1,
         y,
         text: foldBtnTxt,
@@ -3589,6 +3590,7 @@ function buildSessionItems(innerW) {
       {
         id: `pgrp-${proj.id}`,
         type: 'text',
+        buttonGroup: hoverGroup,
         x: titleX,
         y,
         width: headW,

@@ -4395,8 +4395,12 @@ export class FrameMono {
     let writtenEnd = rangeEnd;
 
     // Wrapped inline buttons share their pointer state across visual rows.
-    const hoveredButtonGroup = this.nodes.get(this.hovered)?.item.buttonGroup;
-    const pressedButtonGroup = this.nodes.get(this.pressed?.id)?.item.buttonGroup;
+    const hoveredButtonGroup =
+      this.nodes.get(this.hovered)?.item.buttonGroup ??
+      (this.hovered ? this.items.find((i) => i.id === this.hovered)?.buttonGroup : undefined);
+    const pressedButtonGroup =
+      this.nodes.get(this.pressed?.id)?.item.buttonGroup ??
+      (this.pressed?.id ? this.items.find((i) => i.id === this.pressed.id)?.buttonGroup : undefined);
     const boxes = [];
     for (const item of this.items) {
       if (item.type === 'box') {
@@ -4634,7 +4638,7 @@ export class FrameMono {
         : item.color ?? p.foreground;
       const color = item.disabled
         ? (isInteractiveButton ? p.dim : nativeColor)
-        : active && ['button', 'link', 'menu', 'input', 'textarea'].includes(item.type)
+        : active && (['button', 'link', 'menu', 'input', 'textarea'].includes(item.type) || (item.type === 'text' && Boolean(item.buttonGroup)))
           ? item.hoverColor ?? intentHoverColor(item.intent, p)
           : nativeColor;
 
