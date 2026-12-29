@@ -249,6 +249,7 @@ export function renderEventSystemCard(items, {
 export function renderWaitSystemCard(items, {
   idx,
   wait,
+  cancelWait,
   state,
   trackW,
   systemMaxBoxW,
@@ -261,6 +262,7 @@ export function renderWaitSystemCard(items, {
   const maxInnerW = Math.max(10, systemMaxBoxW - 4);
   const rowAvailW = Math.max(8, maxInnerW - 2);
 
+  const footerButtons = [];
   let headTitle = 'ожидание';
   const rows = [];
 
@@ -308,6 +310,18 @@ export function renderWaitSystemCard(items, {
   } else {
     const targets = Array.isArray(wait.targets) ? wait.targets : [];
     const total = targets.length;
+    const sessionKey = state.activeKey;
+    if (total && wait.id && sessionKey && !state.snapshotMode && cancelWait) {
+      const label = total > 1 ? 'отвязать все' : 'отвязать';
+      footerButtons.push({
+        id: `wait-${idx}-detach`,
+        type: 'button',
+        text: `(${label})`,
+        label,
+        color: PALETTE.muted,
+        onActivate: () => cancelWait(sessionKey, wait.id),
+      });
+    }
     const doneCount = targets.filter((t) => t.done).length;
     headTitle = total > 1 ? `ожидание · ${doneCount}/${total}` : 'ожидание';
     targets.forEach((t, ti) => {
@@ -390,6 +404,7 @@ export function renderWaitSystemCard(items, {
 
   return emitSystemCard(items, {
     idPrefix: `wait-${idx}`,
+    footerButtons,
     trackW,
     maxBoxW: systemMaxBoxW,
     y,

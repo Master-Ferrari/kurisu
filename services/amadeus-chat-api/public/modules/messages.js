@@ -851,6 +851,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
       const card = renderWaitSystemCard(items, {
         idx,
         wait: m.wait,
+        cancelWait,
         state,
         trackW,
         systemMaxBoxW,

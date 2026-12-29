@@ -303,6 +303,7 @@ test("buildMessageItems renders all system cards centered with full frame, shrin
   const innerW = 90;
   const maxSysW = resolveSystemMessageMaxWidth(innerW);
   const longNote = "очень длинное описание системного сообщения которое должно упереться в максимальную ширину карточки и аккуратно перенестись на новые строки без выхода за границы";
+  const detached = [];
   let cfgOpened = false;
   let cancelCalled = false;
 
@@ -339,12 +340,18 @@ test("buildMessageItems renders all system cards centered with full frame, shrin
       },
       {
         id: "w-chat",
-        kind: "chat",
+        kind: "chats",
         targets: [
           { title: "тесты", ref: "amadeus://chat/t1", done: true, status: "done" },
           { title: "сборка", ref: "amadeus://chat/t2", done: false, liveStatus: "думает…" },
         ],
         createdAt: 1700,
+      },
+      {
+        id: "w-single",
+        kind: "chats",
+        targets: [{ title: "аудит", ref: "amadeus://chat/t3", done: false }],
+        createdAt: 1800,
       },
     ],
     streamingRunId: null,
@@ -373,6 +380,7 @@ test("buildMessageItems renders all system cards centered with full frame, shrin
       }),
       isSelfChatActive: () => false,
       getQueueForSession: () => [],
+      cancelWait: (...args) => detached.push(args),
       openEventConfigModal: () => { cfgOpened = true; },
       cancelTransferDialog: () => { cancelCalled = true; },
       openChatRef: () => {},
@@ -453,6 +461,18 @@ test("buildMessageItems renders all system cards centered with full frame, shrin
   assert.ok(timerTop && timerBot && timerTop.width < maxSysW && timerTop.x === Math.floor((innerW - timerTop.width) / 2));
   assert.equal(timerBot.text, "╰" + "─".repeat(timerBot.width - 2) + "╯");
 
+  assert.ok(!built.items.some((it) => it.id === "wait-6-detach"));
+  for (const [idx, text] of [[7, "(отвязать все)"], [8, "(отвязать)"]]) {
+    const button = built.items.find((it) => it.id === `wait-${idx}-detach`);
+    const left = built.items.find((it) => it.id === `wait-${idx}-bot-l`);
+    const right = built.items.find((it) => it.id === `wait-${idx}-bot-r`);
+    assert.equal(button.text, text);
+    assert.equal(button.y, left.y);
+    assert.equal(button.x, left.x + left.width);
+    assert.equal(button.x + button.width, right.x);
+    button.onActivate();
+  }
+  assert.deepEqual(detached, [[state.activeKey, "w-chat"], [state.activeKey, "w-single"]]);
   const chatWaitTop = built.items.find((it) => it.id === "wait-7-top");
   assert.ok(chatWaitTop && chatWaitTop.text.includes(" ожидание · 1/2 ") && chatWaitTop.x === Math.floor((innerW - chatWaitTop.width) / 2));
 
