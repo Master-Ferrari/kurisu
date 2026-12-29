@@ -303,8 +303,7 @@ export function buildRoutingTabItems({
       const marker = isDisabled ? '○ ' : isMatched ? '★ ' : '▸ ';
 
       const topLine = '╭' + '─'.repeat(splitRel - 1) + '┬' + '─'.repeat(cardW - splitRel - 2) + '╮';
-      const botJoin = isLast ? '┴' : '┼';
-      const botLine = '╰' + '─'.repeat(splitRel - 1) + botJoin + '─'.repeat(cardW - splitRel - 2) + '╯';
+      const botLine = '╰' + '─'.repeat(splitRel - 1) + '┴' + '─'.repeat(cardW - splitRel - 2) + '╯';
       const midDivLine = '├' + '─'.repeat(splitRel - 1) + '┼' + '─'.repeat(cardW - splitRel - 2) + '┤';
 
       const cardH = isSelected ? 6 : 3;

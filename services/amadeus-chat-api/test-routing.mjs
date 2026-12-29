@@ -409,6 +409,12 @@ test("admin-routing 1B UI and client modals render auto controls cleanly", async
   assert.ok(scroll, "scroll-routing should exist");
   const arrows = scroll.items.filter((i) => i.text === "▼");
   assert.equal(arrows.length, 2, "3 rules should have 2 seamless ▼ transitions");
+  const botBorders = scroll.items.filter((i) => String(i.id || "").endsWith("-bot"));
+  assert.equal(botBorders.length, 3);
+  for (const b of botBorders) {
+    assert.ok(b.text.includes("┴"), "card bottom border uses ┴");
+    assert.ok(!b.text.includes("┼"), "card bottom border does not use ┼");
+  }
 
   // Default live mode: no "итог", no node/engine auto filters, single [тест] button, no test controls visible
   assert.equal(items.find((i) => i.id === "rt-result"), undefined);
