@@ -409,7 +409,7 @@ test("buildMessageItems renders wait boxes for pendingQuestion and pendingMcpReq
     messageBodyExpansion: new Map(),
   };
   const builtQ = buildMessageItems(makeCtx(qState), 80, 30);
-  assert.ok(builtQ.items.some((it) => it.id?.startsWith("wait-") && String(it.text || "").startsWith("╭─ вопрос ")));
+  assert.ok(builtQ.items.some((it) => it.id?.startsWith("wait-") && String(it.text || "").startsWith("╭─") && String(it.text || "").endsWith("─╮") && String(it.text || "").includes(" вопрос ")));
   assert.ok(builtQ.items.some((it) => it.text === "ожидание ответа"));
   assert.ok(builtQ.items.some((it) => it._liveMeta?.kind === "waitSpin"));
   assert.equal(builtQ.items.some((it) => it.id?.startsWith("mlst-")), false, "Preamble bubble must end cleanly without live status spinner");
@@ -424,10 +424,10 @@ test("buildMessageItems renders wait boxes for pendingQuestion and pendingMcpReq
   };
   const builtMcp = buildMessageItems(makeCtx(mcpState), 80, 30);
   assert.equal(builtMcp.items.some((it) => String(it.text || "").includes("@kurisu")), false, "Empty streaming bubble must be hidden while waiting on MCP");
-  assert.ok(builtMcp.items.some((it) => it.id?.startsWith("wait-") && String(it.text || "").startsWith("╭─ доступ к мсп ")));
+  assert.ok(builtMcp.items.some((it) => it.id?.startsWith("wait-") && String(it.text || "").startsWith("╭─") && String(it.text || "").endsWith("─╮") && String(it.text || "").includes(" доступ к мсп ")));
   assert.ok(builtMcp.items.some((it) => it.text === "ожидание ответа · browser"));
 
-  // 3. Answered question_answer and mcp_decision render in the same left-aligned frame
+  // 3. Answered question_answer and mcp_decision render in the same centered full-frame system card style
   const doneState = {
     ...qState,
     pendingQuestion: null,
@@ -444,8 +444,12 @@ test("buildMessageItems renders wait boxes for pendingQuestion and pendingMcpReq
   const builtDone = buildMessageItems(makeCtx(doneState), 80, 30);
   const qaHeader = builtDone.items.find((it) => it.id === "mh-1");
   const mcpHeader = builtDone.items.find((it) => it.id === "mh-2");
-  assert.ok(qaHeader && qaHeader.x === 1 && qaHeader.text.startsWith("╭─ вопрос "));
-  assert.ok(mcpHeader && mcpHeader.x === 1 && mcpHeader.text.startsWith("╭─ доступ к мсп "));
+  assert.ok(qaHeader && qaHeader.x > 1 && qaHeader.text.startsWith("╭─") && qaHeader.text.endsWith("─╮") && qaHeader.text.includes(" вопрос "));
+  assert.ok(mcpHeader && mcpHeader.x > 1 && mcpHeader.text.startsWith("╭─") && mcpHeader.text.endsWith("─╮") && mcpHeader.text.includes(" доступ к мсп "));
+  const qaMenuBtn = builtDone.items.find((it) => it.id === "mact-1");
+  const qaBotL = builtDone.items.find((it) => it.id === "mf-1-l");
+  const qaBotR = builtDone.items.find((it) => it.id === "mf-1-r");
+  assert.ok(qaMenuBtn && qaBotL && qaBotR && qaMenuBtn.y === qaBotL.y && qaMenuBtn.y === qaBotR.y);
 });
 
 test("chatOrchestrator commits preamble before question_answer without duplication and persists mcp_decision", async () => {

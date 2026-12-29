@@ -9,8 +9,11 @@ import {
   MESSAGE_BUBBLE_MIN_COMFORT_COLS,
   MESSAGE_BUBBLE_WIDTH_RATIO,
   MESSAGE_TRACK_MAX_COLS,
+  SYSTEM_MESSAGE_MAX_COLS,
+  SYSTEM_MESSAGE_WIDTH_RATIO,
   resolveMessageBubbleBodyWidth,
   resolveMessageTrackLayout,
+  resolveSystemMessageMaxWidth,
 } from "./public/modules/formatters.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -273,4 +276,208 @@ test("formatToolsSummary collapses bash commands and groups pc:* tools, and buil
   const execModalBtn = built.items.find((it) => it.id === "mexb-0");
   assert.equal(execModalBtn?.text, "[команды: 2]");
 });
+
+test("resolveSystemMessageMaxWidth stays strictly narrower than regular bubbles and monotonically grows to cap", () => {
+  assert.equal(SYSTEM_MESSAGE_WIDTH_RATIO, 0.72);
+  assert.equal(SYSTEM_MESSAGE_MAX_COLS, 64);
+
+  let prev = 0;
+  for (let w = 20; w <= 260; w++) {
+    const sysW = resolveSystemMessageMaxWidth(w);
+    const { trackW } = resolveMessageTrackLayout(w);
+    const normalFrameW = resolveMessageBubbleBodyWidth(trackW, { alignRight: false }) + 2;
+    assert.ok(sysW >= 18, `system card too narrow at w=${w}: ${sysW}`);
+    assert.ok(sysW <= trackW - 2, `system card exceeds track at w=${w}: ${sysW} > ${trackW - 2}`);
+    assert.ok(sysW <= SYSTEM_MESSAGE_MAX_COLS, `system card exceeds cap at w=${w}: ${sysW}`);
+    if (normalFrameW > 24) {
+      assert.ok(sysW < normalFrameW, `system card must be narrower than regular bubble at w=${w}: ${sysW} >= ${normalFrameW}`);
+    }
+    assert.ok(sysW >= prev, `system card max width decreased at w=${w}: ${sysW} < ${prev}`);
+    prev = sysW;
+  }
+  assert.equal(resolveSystemMessageMaxWidth(180), SYSTEM_MESSAGE_MAX_COLS);
+  assert.equal(resolveSystemMessageMaxWidth(240), SYSTEM_MESSAGE_MAX_COLS);
+});
+
+test("buildMessageItems renders all system cards centered with full frame, shrink-to-fit width, wrap at max, and buttons in bottom border", () => {
+  const innerW = 90;
+  const maxSysW = resolveSystemMessageMaxWidth(innerW);
+  const longNote = "очень длинное описание системного сообщения которое должно упереться в максимальную ширину карточки и аккуратно перенестись на новые строки без выхода за границы";
+  let cfgOpened = false;
+  let cancelCalled = false;
+
+  const state = {
+    activeKey: "v3:codex:owner:sys-cards",
+    loadingHistory: false,
+    loadingSessions: false,
+    messages: [
+      { entryId: "c-short", role: "system", kind: "compaction", text: "сжато: 50k → 12k", timestamp: 1000 },
+      { entryId: "c-long", role: "system", kind: "compaction", text: longNote, timestamp: 1100 },
+      { entryId: "qa1", num: 1, role: "user", kind: "question_answer", text: "какая тема?\n— тёмная", timestamp: 1200 },
+      { entryId: "mcp1", num: 2, role: "user", kind: "mcp_decision", text: "browser · разрешено", timestamp: 1300 },
+      { entryId: "tr1", role: "system", kind: "transfer", text: "переезд: nd5 · codex → nd5 · claude", timestamp: 1400 },
+    ],
+    queuedTurns: [],
+    pendingEvents: [
+      {
+        id: "ev1",
+        recurring: true,
+        enabled: true,
+        scheduleText: "каждый день в 09:00",
+        label: "утренняя сводка",
+        nextFireAt: Date.now() + 7200_000,
+        createdAt: 1500,
+      },
+    ],
+    pendingWaits: [
+      {
+        id: "w-timer",
+        kind: "timer",
+        fireAt: Date.now() + 600_000,
+        label: "проверить деплой",
+        createdAt: 1600,
+      },
+      {
+        id: "w-chat",
+        kind: "chat",
+        targets: [
+          { title: "тесты", ref: "amadeus://chat/t1", done: true, status: "done" },
+          { title: "сборка", ref: "amadeus://chat/t2", done: false, liveStatus: "думает…" },
+        ],
+        createdAt: 1700,
+      },
+    ],
+    streamingRunId: null,
+    streamingText: "",
+    streamingStatus: "",
+    streamingSteps: [],
+    activeTools: [],
+    animFrame: 0,
+    me: { owner: "owner", username: "testuser" },
+    snapshotMode: false,
+    messageBodyExpansion: new Map(),
+  };
+
+  const built = buildMessageItems(
+    {
+      state,
+      draw: () => {},
+      showNotice: () => {},
+      getNative: () => null,
+      activeSession: () => ({
+        key: state.activeKey,
+        source: "codex",
+        capabilities: { fork: true, rewind: true },
+        workspace: { mode: "none" },
+        pendingTransfer: { fromNodeId: "nd5", fromEngine: "codex", noticeEntryId: "tr1" },
+      }),
+      isSelfChatActive: () => false,
+      getQueueForSession: () => [],
+      openEventConfigModal: () => { cfgOpened = true; },
+      cancelTransferDialog: () => { cancelCalled = true; },
+      openChatRef: () => {},
+      forwardMessageToSelfChat: () => {},
+      copyMessageRefLink: () => {},
+      speechPlayer: { key: null, start: () => {} },
+    },
+    innerW,
+    40
+  );
+
+  // 1. Short compaction shrinks tightly to content and centers
+  const shortTop = built.items.find((it) => it.id === "compact-0-top");
+  const shortBot = built.items.find((it) => it.id === "compact-0-bot");
+  const shortBody = built.items.find((it) => it.id === "compact-0-0");
+  const shortLeftWall = built.items.find((it) => it.id === "compact-0-lr-0");
+  const shortRightWall = built.items.find((it) => it.id === "compact-0-rr-0");
+  assert.ok(shortTop && shortBot && shortBody && shortLeftWall && shortRightWall);
+  assert.equal(shortTop.width, 20, "short compaction card must shrink to content + 4");
+  assert.equal(shortTop.x, Math.floor((innerW - shortTop.width) / 2));
+  assert.equal(shortBot.x, shortTop.x);
+  assert.equal(shortBot.width, shortTop.width);
+  assert.equal(shortLeftWall.text, "│ ");
+  assert.equal(shortLeftWall.x, shortTop.x);
+  assert.equal(shortRightWall.text, " │");
+  assert.equal(shortRightWall.x, shortTop.x + shortTop.width - 2);
+  assert.equal(shortBody.x, shortTop.x + 2, "content stays left-aligned inside frame");
+
+  // 2. Long compaction caps at resolveSystemMessageMaxWidth and wraps onto multiple lines
+  const longTop = built.items.find((it) => it.id === "compact-1-top");
+  const longLines = built.items.filter((it) => typeof it.id === "string" && /^compact-1-\d+$/.test(it.id));
+  assert.ok(longTop && longTop.width <= maxSysW);
+  assert.ok(longTop.width > shortTop.width);
+  assert.ok(longLines.length >= 3, `expected wrapped lines for long compaction, got ${longLines.length}`);
+  for (const ln of longLines) {
+    assert.equal(ln.x, longTop.x + 2);
+    assert.ok(ln.x + ln.width <= longTop.x + longTop.width - 2);
+  }
+
+  // 3. question_answer and mcp_decision share the same full centered frame with [···] in bottom border
+  const qaTop = built.items.find((it) => it.id === "mh-2");
+  const qaMenu = built.items.find((it) => it.id === "mact-2");
+  const qaBotL = built.items.find((it) => it.id === "mf-2-l");
+  const qaBotR = built.items.find((it) => it.id === "mf-2-r");
+  assert.ok(qaTop && qaMenu && qaBotL && qaBotR);
+  assert.equal(qaTop.x, Math.floor((innerW - qaTop.width) / 2));
+  assert.equal(qaMenu.y, qaBotL.y);
+  assert.equal(qaMenu.y, qaBotR.y);
+  assert.equal(qaBotL.x, qaTop.x);
+  assert.equal(qaBotR.x + qaBotR.width, qaTop.x + qaTop.width);
+
+  const mcpTop = built.items.find((it) => it.id === "mh-3");
+  assert.ok(mcpTop && mcpTop.width < maxSysW && mcpTop.text.includes(" доступ к мсп "));
+
+  // 4. Event card has [настроить] centered in bottom border
+  const evTop = built.items.find((it) => it.id === "ev-5-top");
+  const evBtn = built.items.find((it) => it.id === "ev-5-cfg");
+  const evBotL = built.items.find((it) => it.id === "ev-5-bot-l");
+  const evBotR = built.items.find((it) => it.id === "ev-5-bot-r");
+  assert.ok(evTop && evBtn && evBotL && evBotR);
+  assert.equal(evBtn.y, evBotL.y);
+  assert.equal(evBtn.y, evBotR.y);
+  assert.equal(evBotL.x, evTop.x);
+  assert.equal(evBotR.x + evBotR.width, evTop.x + evTop.width);
+  evBtn.onActivate();
+  assert.equal(cfgOpened, true);
+
+  // 5. Wait cards (timer & chat) shrink and center with full frame
+  const timerTop = built.items.find((it) => it.id === "wait-6-top");
+  const timerBot = built.items.find((it) => it.id === "wait-6-bot");
+  assert.ok(timerTop && timerBot && timerTop.width < maxSysW && timerTop.x === Math.floor((innerW - timerTop.width) / 2));
+  assert.equal(timerBot.text, "╰" + "─".repeat(timerBot.width - 2) + "╯");
+
+  const chatWaitTop = built.items.find((it) => it.id === "wait-7-top");
+  assert.ok(chatWaitTop && chatWaitTop.text.includes(" ожидание · 1/2 ") && chatWaitTop.x === Math.floor((innerW - chatWaitTop.width) / 2));
+
+  // 6. Transfer card is last in messages, so when pendingEvents/pendingWaits are absent, [отмена] appears in bottom border
+  const builtTransferOnly = buildMessageItems(
+    {
+      state: { ...state, pendingEvents: [], pendingWaits: [] },
+      draw: () => {},
+      showNotice: () => {},
+      getNative: () => null,
+      activeSession: () => ({
+        key: state.activeKey,
+        source: "codex",
+        capabilities: {},
+        pendingTransfer: { fromNodeId: "nd5", fromEngine: "codex", noticeEntryId: "tr1" },
+      }),
+      isSelfChatActive: () => false,
+      getQueueForSession: () => [],
+      cancelTransferDialog: () => { cancelCalled = true; },
+      forwardMessageToSelfChat: () => {},
+      copyMessageRefLink: () => {},
+      speechPlayer: { key: null, start: () => {} },
+    },
+    innerW,
+    40
+  );
+  const trBtn = builtTransferOnly.items.find((it) => it.id === "transfer-cancel-4");
+  const trBotL = builtTransferOnly.items.find((it) => it.id === "compact-4-bot-l");
+  const trBotR = builtTransferOnly.items.find((it) => it.id === "compact-4-bot-r");
+  assert.ok(trBtn && trBotL && trBotR && trBtn.y === trBotL.y && trBtn.y === trBotR.y);
+  trBtn.onActivate();
+  assert.equal(cancelCalled, true);
+});
+
 

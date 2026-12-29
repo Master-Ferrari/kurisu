@@ -514,7 +514,13 @@ test("UI modules expose (переместить?), (перенести диал�
     72,
     24
   );
-  assert.ok(scrollCommitted.items.some((it) => it.type === "text" && String(it.text || "").includes("переезд:")));
+  assert.ok(
+    scrollCommitted.items.some(
+      (it) => it.type === "text" && String(it.text || "").startsWith("╭─") && String(it.text || "").includes(" переезд ") && String(it.text || "").endsWith("─╮")
+    ),
+    "transfer notice must render centered full-frame header with переезд"
+  );
+  assert.ok(scrollCommitted.items.some((it) => it.type === "text" && String(it.text || "").includes("nd9 · codex → nd1 · agy")));
   assert.equal(
     scrollCommitted.items.some((it) => it.type === "button" && String(it.text || "").includes("отмена")),
     false,
@@ -553,6 +559,9 @@ test("UI modules expose (переместить?), (перенести диал�
   );
   const cancelBtn = scrollPending.items.find((it) => it.type === "button" && it.text === "[отмена]");
   assert.ok(cancelBtn, "last uncommitted transfer notice must expose [отмена] button");
+  const trBotL = scrollPending.items.find((it) => it.id === "compact-1-bot-l");
+  const trBotR = scrollPending.items.find((it) => it.id === "compact-1-bot-r");
+  assert.ok(trBotL && trBotR && cancelBtn.y === trBotL.y && cancelBtn.y === trBotR.y, "[отмена] button must sit inside bottom frame border");
   cancelBtn.onActivate();
   assert.deepEqual(cancelledArgs, { sk: "v3:agy:1:new", eid: "sys2" });
 });

@@ -679,9 +679,9 @@ test("buildMessageItems populates valid y, endY and height in messageRowMap for 
 
   // End-to-end anchor capture -> resize to 45 -> back to 90 recovers exact row
   const built90 = buildMessageItems(ctx, 90, 20);
-  const max90 = Math.max(0, built90.contentRows - 20);
+  const max90 = Math.max(state.messageRowMap[2].y + 8, built90.contentRows - 20);
   const anchor = captureChatScrollAnchor(
-    { topRow: state.messageRowMap[2].y, maxRow: Math.max(10, max90), remainingRows: Math.max(10, max90) - state.messageRowMap[2].y },
+    { topRow: state.messageRowMap[2].y, maxRow: max90, remainingRows: max90 - state.messageRowMap[2].y },
     state.messageRowMap,
     { width: 90, height: 20 }
   );

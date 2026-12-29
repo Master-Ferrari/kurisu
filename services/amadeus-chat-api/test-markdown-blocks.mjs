@@ -648,14 +648,17 @@ test("non-message dialog bubbles use compact 18-char top and bottom frames while
   );
 
   const qaTop = built.items.find((it) => it.id === "mh-0");
-  assert.equal(qaTop.text, "╭─ вопрос ────────");
-  assert.equal(qaTop.width, 18);
+  assert.ok(qaTop.text.startsWith("╭─") && qaTop.text.endsWith("─╮") && qaTop.text.includes(" вопрос "));
+  assert.equal(qaTop.width, 22);
+  assert.equal(qaTop.x, Math.floor((100 - 22) / 2));
 
   const waitTop = built.items.find((it) => it.id === "wait-1-top");
   const waitBot = built.items.find((it) => it.id === "wait-1-bot");
-  assert.equal(waitTop.text, "╭─ ожидание ──────");
-  assert.equal(waitTop.width, 18);
-  assert.equal(waitBot.text, "╰─────────────────");
-  assert.equal(waitBot.width, 18);
+  assert.ok(waitTop.text.startsWith("╭─") && waitTop.text.endsWith("─╮") && waitTop.text.includes(" ожидание "));
+  assert.equal(waitBot.text, "╰" + "─".repeat(waitBot.width - 2) + "╯");
+  assert.equal(waitTop.width, waitBot.width);
+  assert.ok(waitTop.width <= 51, `wait card must stay narrower than regular bubble (got ${waitTop.width})`);
+  assert.equal(waitTop.x, Math.floor((100 - waitTop.width) / 2));
+  assert.equal(waitBot.x, waitTop.x);
 });
 

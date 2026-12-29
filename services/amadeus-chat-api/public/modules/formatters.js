@@ -672,6 +672,8 @@ export const MESSAGE_BUBBLE_MIN_COMFORT_COLS = 64;
 export const MESSAGE_BUBBLE_WIDTH_RATIO = 0.7;
 export const MESSAGE_BUBBLE_MAX_COLS = 100;
 export const MESSAGE_TRACK_MAX_COLS = 180;
+export const SYSTEM_MESSAGE_WIDTH_RATIO = 0.72;
+export const SYSTEM_MESSAGE_MAX_COLS = 64;
 
 // Caps the horizontal track of the dialog feed at MESSAGE_TRACK_MAX_COLS and centers it
 // when innerW exceeds the cap so left/right bubbles stop drifting apart on ultrawide screens.
@@ -699,4 +701,16 @@ export function resolveMessageBubbleBodyWidth(innerW, { alignRight = false } = {
     Math.min(MESSAGE_BUBBLE_MAX_COLS, Math.floor(w * MESSAGE_BUBBLE_WIDTH_RATIO))
   );
   return Math.max(12, Math.min(narrowAvailW, clampedTarget));
+}
+
+// Maximum outer frame width for centered system cards: always narrower than regular
+// message bubbles while staying readable on narrow viewports and capped on wide screens.
+export function resolveSystemMessageMaxWidth(innerW) {
+  const { trackW } = resolveMessageTrackLayout(innerW);
+  const normalFrameW = resolveMessageBubbleBodyWidth(trackW, { alignRight: false }) + 2;
+  const availW = Math.max(18, trackW - 2);
+  const ratioTarget = Math.floor(normalFrameW * SYSTEM_MESSAGE_WIDTH_RATIO);
+  const narrowerCap = Math.max(18, normalFrameW - 2);
+  const target = Math.min(SYSTEM_MESSAGE_MAX_COLS, Math.max(18, ratioTarget));
+  return Math.max(18, Math.min(availW, narrowerCap, target));
 }

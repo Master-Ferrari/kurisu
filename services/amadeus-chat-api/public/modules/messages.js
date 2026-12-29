@@ -11,7 +11,13 @@ import { resolveArtifactMediaFile, resolveArtifactTextFile } from './media-viewe
 import { highlightQuoteInMessageItems, parseQuoteLabel } from './message-quotes.js';
 import { buildMessageSelectionRegion, fitButtonText, fitText, textWidth, wrapWords } from '/app/framemono/index.js';
 import { BRAILLE_SPINNER, PALETTE, TYPING_DOTS } from './constants.js';
-import { buildStepsDividerItems, formatBytes, formatCountdownCompact, formatElapsed, formatShortTime, formatTokensShort, resolveMessageBubbleBodyWidth, resolveMessageTrackLayout } from './formatters.js';
+import { buildStepsDividerItems, formatBytes, formatElapsed, formatShortTime, formatTokensShort, resolveMessageBubbleBodyWidth, resolveMessageTrackLayout, resolveSystemMessageMaxWidth } from './formatters.js';
+import {
+  renderCompactionSystemCard,
+  renderEventSystemCard,
+  renderInteractionAnswerSystemCard,
+  renderWaitSystemCard,
+} from './system-card.js';
 import {
   SHORT_BUBBLE_FRAME_W,
   chatRefLabel,
@@ -23,7 +29,6 @@ import {
 } from './markdown.js?v=3.0.12';
 import { buildChatSettingsCardItems } from './modals.js?v=3.0.51';
 import { describeDeferredQueue, describeServerQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.2';
-import { formatEventScheduleRu } from './event-schedule.js?v=1.0.0';
 
 const messageLayoutCache = new WeakMap();
 const wholeMessageCache = new WeakMap();
@@ -530,6 +535,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
   const contentW = Math.max(20, trackW - 3);
   const leftBubbleBodyW = resolveMessageBubbleBodyWidth(trackW, { alignRight: false });
   const rightBubbleBodyW = resolveMessageBubbleBodyWidth(trackW, { alignRight: true });
+  const systemMaxBoxW = resolveSystemMessageMaxWidth(trackW);
   const myNick = state.me?.username || 'вы';
   const rowMap = [];
   const hl = state.highlightMsg;
@@ -739,6 +745,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const isCompaction = (m.kind === 'compaction' || m.kind === 'transfer') && m.role === 'system';
     const isWait = m.kind === 'wait' && m.role === 'system' && Boolean(m.wait);
     const isEvent = m.kind === 'event' && m.role === 'system' && Boolean(m.event);
+    const isInteractionAnswer = isUser && (m.kind === 'question_answer' || m.kind === 'mcp_decision');
     const msgNum =
       !isCompaction && !isWait && !isEvent && !isQueued && !m.streaming
         ? Number.isSafeInteger(m.num) && m.num > 0
@@ -768,7 +775,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const expanded = highlightQuote ? true : (state.messageBodyExpansion?.get(foldKey) ?? (idx === latestReply));
     const copiedThis = state.copiedCodeKey && state.copiedCodeKey.startsWith(`m${idx}-`) ? state.copiedCodeKey : '';
     const canCacheWhole = !isEvent &&
-      !isCompaction && !isWait &&
+      !isCompaction && !isWait && !isInteractionAnswer &&
       !isQueued &&
       !m.streaming &&
       !rawSearchQ &&
@@ -811,7 +818,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         continue;
       }
     }
-    if (perfCounters && !isCompaction && !isWait && !isEvent) perfCounters.messageCacheMisses += 1;
+    if (perfCounters && !isCompaction && !isWait && !isEvent && !isInteractionAnswer) perfCounters.messageCacheMisses += 1;
 
     const msgStartY = y;
     const msgStartItem = items.length;
@@ -825,335 +832,54 @@ export function buildMessageItems(ctx, innerW, viewH) {
     };
     rowMap.push(rowMapEntry);
     if (isEvent) {
-      const ev = m.event;
-      const railColor = PALETTE.dim;
-      const bodyW = leftBubbleBodyW;
-      const maxBoxW = Math.max(24, Math.min(contentW, bodyW + 3));
-      const schedText = String(ev.scheduleText || formatEventScheduleRu(ev.schedule) || 'событие').trim().toLowerCase();
-      const isPaused = ev.enabled === false;
-      const rem = !isPaused && ev.nextFireAt ? formatCountdownCompact(ev.nextFireAt) : '';
-      const headKind = ev.recurring ? 'событие · повтор' : 'событие';
-      const headTitle = isPaused
-        ? `${headKind} · пауза`
-        : rem
-          ? `${headKind} · ${rem}`
-          : headKind;
-
-      const headerLeft = fitText(`╭─ ${headTitle} `, Math.max(4, maxBoxW - 2), true);
-      const topW = Math.min(maxBoxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headerLeft) + 1));
-      const topFill = Math.max(1, topW - textWidth(headerLeft));
-      const botW = Math.max(2, Math.min(maxBoxW, SHORT_BUBBLE_FRAME_W));
-
-      items.push({
-        id: `ev-${idx}-top`,
-        type: 'text',
-        x: 1,
-        y: y++,
-        width: topW,
-        text: headerLeft + '─'.repeat(topFill),
-        color: railColor,
-      });
-
-      const schedLines = wrapWords(schedText, Math.max(10, bodyW - 2)).slice(0, 2);
-      const iconChar = isPaused ? '◦' : ev.recurring ? '↻' : '◇';
-      const iconColor = isPaused ? PALETTE.dim : PALETTE.amber;
-      schedLines.forEach((line, li) => {
-        items.push({ id: `ev-${idx}-sr-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
-        if (li === 0) {
-          items.push({ id: `ev-${idx}-ic`, type: 'text', x: 3, y, width: 2, text: `${iconChar} `, color: iconColor });
-        }
-        items.push({
-          id: `ev-${idx}-sc-${li}`,
-          type: 'text',
-          x: 5,
-          y,
-          width: Math.max(10, bodyW - 2),
-          text: line,
-          color: isPaused ? PALETTE.dim : PALETTE.foreground,
-        });
-        y++;
-      });
-
-      const noteText = String(ev.label || ev.prompt || '').replace(/\s+/g, ' ').trim().toLowerCase();
-      if (noteText) {
-        const noteLines = wrapWords(noteText, Math.max(10, bodyW - 2)).slice(0, 3);
-        noteLines.forEach((line, li) => {
-          items.push({ id: `ev-${idx}-nr-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
-          items.push({
-            id: `ev-${idx}-nt-${li}`,
-            type: 'text',
-            x: 5,
-            y,
-            width: Math.max(10, bodyW - 2),
-            text: line,
-            color: isPaused ? PALETTE.dim : PALETTE.muted,
-          });
-          y++;
-        });
-      }
-
-      if (!state.snapshotMode && openEventConfigModal) {
-        items.push(
-          { id: `ev-${idx}-br`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
-          {
-            id: `ev-${idx}-cfg`,
-            type: 'button',
-            x: 5,
-            y,
-            text: '[настроить]',
-            color: PALETTE.muted,
-            label: 'настроить событие',
-            onActivate: () => openEventConfigModal(state.activeKey, ev),
-          }
-        );
-        y++;
-      }
-
-      items.push({
-        id: `ev-${idx}-bot`,
-        type: 'text',
-        x: 1,
+      const card = renderEventSystemCard(items, {
+        idx,
+        ev: m.event,
+        state,
+        trackW,
+        systemMaxBoxW,
         y,
-        width: botW,
-        text: '╰' + '─'.repeat(Math.max(1, botW - 1)),
-        color: railColor,
+        railColor: isHighlighted ? PALETTE.muted : PALETTE.dim,
+        openEventConfigModal,
       });
       applyMessageTextBg(items, msgStartItem, PALETTE.background);
-      y += 2;
+      y = card.endY + 2;
       finalizeRowMapEntry();
       continue;
     }
     if (isWait) {
-      const w = m.wait;
-      const railColor = PALETTE.dim;
-      const spin = BRAILLE_SPINNER[state.animFrame % BRAILLE_SPINNER.length];
-      const bodyW = leftBubbleBodyW;
-      const maxBoxW = Math.max(24, Math.min(contentW, bodyW + 3));
-
-      let headTitle = 'ожидание';
-      let contentMaxW = 0;
-      const timerNoteLines = [];
-      const preparedTargets = [];
-
-      if (w.kind === 'question' || w.kind === 'mcp') {
-        headTitle = w.kind === 'mcp' ? 'доступ к мсп' : 'вопрос';
-        const promptLine =
-          w.kind === 'mcp' && w.name
-            ? `ожидание ответа · ${String(w.name).trim().toLowerCase()}`
-            : 'ожидание ответа';
-        for (const line of wrapWords(promptLine, Math.max(10, bodyW - 2)).slice(0, 2)) {
-          timerNoteLines.push(line);
-          contentMaxW = Math.max(contentMaxW, 4 + textWidth(line));
-        }
-      } else if (w.kind === 'timer') {
-        const rem = formatCountdownCompact(w.fireAt) || 'скоро';
-        headTitle = `таймер · ${rem}`;
-        const noteText = String(w.label || w.prompt || '').replace(/\s+/g, ' ').trim().toLowerCase() || 'таймер';
-        for (const line of wrapWords(noteText, Math.max(10, bodyW - 2)).slice(0, 3)) {
-          timerNoteLines.push(line);
-          contentMaxW = Math.max(contentMaxW, 4 + textWidth(line));
-        }
-      } else {
-        const targets = Array.isArray(w.targets) ? w.targets : [];
-        const total = targets.length;
-        const doneCount = targets.filter((t) => t.done).length;
-        headTitle = total > 1 ? `ожидание · ${doneCount}/${total}` : 'ожидание';
-        const rowAvailW = Math.max(10, bodyW - 2);
-        for (const t of targets) {
-          const isErr = t.status === 'error' || t.status === 'deleted' || t.status === 'aborted';
-          const linkUrl = String(t.messageRef || t.ref || '').trim();
-          const parsedLinkLabel = linkUrl ? chatRefLabel(linkUrl) : null;
-          const rawLinkLabel = parsedLinkLabel || `(${String(t.title || 'диалог').trim()})`;
-          const liveFromSse = !t.done && t.sessionKey ? String(state.liveStatusBySession?.[t.sessionKey] || '').trim() : '';
-          const statusRaw = String(liveFromSse || t.liveStatus || (t.done ? 'готово' : 'думает…')).trim().toLowerCase();
-          const linkMaxW = statusRaw ? Math.max(8, Math.floor(rowAvailW * 0.55)) : rowAvailW;
-          const fittedLink = fitButtonText(rawLinkLabel, linkMaxW, true);
-          const linkW = textWidth(fittedLink);
-          const sep = statusRaw ? ' · ' : '';
-          const statusAvailW = Math.max(0, rowAvailW - linkW - textWidth(sep));
-          const fittedStatus = statusAvailW >= 4 && statusRaw ? fitText(statusRaw, statusAvailW, true) : '';
-          const rowTotalW = 4 + linkW + (fittedStatus ? textWidth(sep) + textWidth(fittedStatus) : 0);
-          contentMaxW = Math.max(contentMaxW, rowTotalW);
-          preparedTargets.push({ t, isErr, linkUrl, rawLinkLabel, fittedLink, linkW, sep, fittedStatus });
-        }
-      }
-
-      const headerLeft = fitText(`╭─ ${headTitle} `, Math.max(4, maxBoxW - 2), true);
-      const topW = Math.min(maxBoxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headerLeft) + 1));
-      const topFill = Math.max(1, topW - textWidth(headerLeft));
-      const botW = Math.max(2, Math.min(maxBoxW, SHORT_BUBBLE_FRAME_W));
-      items.push({
-        id: `wait-${idx}-top`,
-        type: 'text',
-        x: 1,
-        y: y++,
-        width: topW,
-        text: headerLeft + '─'.repeat(topFill),
-        color: railColor,
-      });
-
-      if (w.kind === 'timer' || w.kind === 'question' || w.kind === 'mcp') {
-        timerNoteLines.forEach((line, li) => {
-          items.push({ id: `wait-${idx}-tr-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
-          if (li === 0) {
-            const spinId = `wait-${idx}-tspin`;
-            liveIndicatorIds.push(spinId);
-            items.push({
-              id: spinId,
-              type: 'text',
-              x: 3,
-              y,
-              width: 2,
-              text: `${spin} `,
-              color: PALETTE.amber,
-              _liveMeta: { kind: 'waitSpin' },
-            });
-          }
-          items.push({
-            id: `wait-${idx}-tn-${li}`,
-            type: 'text',
-            x: 5,
-            y,
-            width: Math.max(10, bodyW - 2),
-            text: line,
-            color: PALETTE.muted,
-          });
-          y++;
-        });
-      } else {
-        preparedTargets.forEach(({ t, isErr, linkUrl, rawLinkLabel, fittedLink, linkW, sep, fittedStatus }, ti) => {
-          items.push({ id: `wait-${idx}-r-${ti}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
-          if (t.done) {
-            items.push({
-              id: `wait-${idx}-ic-${ti}`,
-              type: 'text',
-              x: 3,
-              y,
-              width: 2,
-              text: `${isErr ? '✕' : '✓'} `,
-              color: isErr ? PALETTE.negative : PALETTE.green,
-            });
-          } else {
-            const spinId = `wait-${idx}-sp-${ti}`;
-            liveIndicatorIds.push(spinId);
-            items.push({
-              id: spinId,
-              type: 'text',
-              x: 3,
-              y,
-              width: 2,
-              text: `${spin} `,
-              color: PALETTE.amber,
-              _liveMeta: { kind: 'waitSpin' },
-            });
-          }
-
-          if (!state.snapshotMode && linkUrl && openChatRef) {
-            items.push({
-              id: `wait-${idx}-lnk-${ti}`,
-              type: 'button',
-              buttonGroup: Symbol(),
-              x: 5,
-              y,
-              width: Math.max(1, linkW),
-              fullHitWidth: true,
-              text: rawLinkLabel,
-              color: PALETTE.muted,
-              label: `открыть ссылку ${rawLinkLabel}`,
-              onActivate: () => openChatRef(linkUrl),
-            });
-          } else {
-            items.push({
-              id: `wait-${idx}-lnk-${ti}`,
-              type: 'text',
-              x: 5,
-              y,
-              width: Math.max(1, linkW),
-              text: fittedLink,
-              color: PALETTE.muted,
-            });
-          }
-
-          if (fittedStatus) {
-            const stX = 5 + linkW;
-            const stW = textWidth(sep) + textWidth(fittedStatus);
-            items.push({
-              id: `wait-${idx}-st-${ti}`,
-              type: 'rich',
-              x: stX,
-              y,
-              width: stW,
-              runs: [
-                { text: sep, color: PALETTE.dim },
-                { text: fittedStatus, color: t.done ? (isErr ? PALETTE.negative : PALETTE.dim) : PALETTE.amber },
-              ],
-            });
-          }
-          y++;
-        });
-      }
-
-      items.push({
-        id: `wait-${idx}-bot`,
-        type: 'text',
-        x: 1,
+      const card = renderWaitSystemCard(items, {
+        idx,
+        wait: m.wait,
+        state,
+        trackW,
+        systemMaxBoxW,
         y,
-        width: botW,
-        text: '╰' + '─'.repeat(Math.max(1, botW - 1)),
-        color: railColor,
+        railColor: isHighlighted ? PALETTE.muted : PALETTE.dim,
+        liveIndicatorIds,
+        openChatRef,
       });
       applyMessageTextBg(items, msgStartItem, PALETTE.background);
-      y += 2;
+      y = card.endY + 2;
       finalizeRowMapEntry();
       continue;
     }
     if (isCompaction) {
-      const isLastItem = idx === list.length - 1;
-      const curSess = m.kind === 'transfer' ? activeSession?.() : null;
-      const pt = curSess?.pendingTransfer;
-      const canCancelTransfer =
-        m.kind === 'transfer' &&
-        isLastItem &&
-        Boolean(pt && pt.fromNodeId && pt.fromEngine && (!pt.noticeEntryId || pt.noticeEntryId === m.entryId)) &&
-        !state.streamingRunId;
-      const cancelBusy = Boolean(canCancelTransfer && state.cancellingTransferKey === curSess?.key);
-      const cancelTxt = cancelBusy ? '[отмена…]' : '[отмена]';
-      const cancelW = canCancelTransfer ? textWidth(cancelTxt) : 0;
-      const lines = wrapWords(m.text || m.liveStatus, leftBubbleBodyW);
-      let lastLineY = y;
-      let lastLineW = 0;
-      for (const [i, line] of lines.entries()) {
-        const isFinalLine = i === lines.length - 1;
-        const lineW = textWidth(line);
-        const inlineCancel = canCancelTransfer && isFinalLine && lineW + 2 + cancelW <= leftBubbleBodyW;
-        lastLineY = y;
-        lastLineW = lineW;
-        items.push({
-          id: `compact-${idx}-${i}`,
-          type: 'text',
-          x: 1,
-          y: y++,
-          width: inlineCancel ? lineW : leftBubbleBodyW,
-          text: line,
-          color: PALETTE.muted,
-        });
-      }
-      if (canCancelTransfer) {
-        const inlineCancel = lines.length > 0 && lastLineW + 2 + cancelW <= leftBubbleBodyW;
-        items.push({
-          id: `transfer-cancel-${idx}`,
-          type: 'button',
-          x: inlineCancel ? 1 + lastLineW + 2 : 1,
-          y: inlineCancel ? lastLineY : y++,
-          text: cancelTxt,
-          color: PALETTE.muted,
-          disabled: cancelBusy,
-          label: 'отменить переезд',
-          onActivate: () => ctx.cancelTransferDialog?.(curSess.key, m.entryId),
-        });
-      }
+      const card = renderCompactionSystemCard(items, {
+        idx,
+        m,
+        isLastItem: idx === list.length - 1,
+        state,
+        activeSession,
+        cancelTransferDialog: ctx.cancelTransferDialog,
+        trackW,
+        systemMaxBoxW,
+        y,
+        railColor: isHighlighted ? PALETTE.muted : PALETTE.dim,
+        liveIndicatorIds,
+      });
       applyMessageTextBg(items, msgStartItem, PALETTE.background);
-      y++;
+      y = card.endY + 2;
       finalizeRowMapEntry();
       continue;
     }
@@ -1297,9 +1023,33 @@ export function buildMessageItems(ctx, innerW, viewH) {
       if (opts.length) menuOpts = opts;
     }
 
+    if (isInteractionAnswer) {
+      const card = renderInteractionAnswerSystemCard(items, {
+        idx,
+        m,
+        msgNum,
+        state,
+        trackW,
+        systemMaxBoxW,
+        y,
+        railColor,
+        menuOpts,
+        searchHighlight,
+        highlightQuote,
+        rowMapEntry,
+        copyCode,
+        openInlineOrCardLink,
+        measureRenderedItemsWidth,
+        applyMessageTextBg,
+        msgStartItem,
+      });
+      y = card.endY + 2;
+      finalizeRowMapEntry();
+      continue;
+    }
+
     const isSelfAssistant = isSelfChatActive() && m.origin?.role === 'assistant';
-    const isInteractionAnswer = isUser && (m.kind === 'question_answer' || m.kind === 'mcp_decision');
-    const alignRight = isUser && !isSelfAssistant && !isInteractionAnswer;
+    const alignRight = isUser && !isSelfAssistant;
     const rightRailX = Math.max(4, trackW - 2);
     const bodyW = alignRight ? rightBubbleBodyW : leftBubbleBodyW;
     const bubbleFrameW = Math.min(alignRight ? rightRailX : contentW, bodyW + 2);
@@ -1344,13 +1094,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
         : '';
       const effortTag = rawMsgEffort && rawMsgEffort !== 'off' ? ` · ${rawMsgEffort}` : '';
       const modelMetaTag = !isUser && shortModel ? ` · ${shortModel}${effortTag}` : '';
-      const headerTitle = isInteractionAnswer
-        ? (m.kind === 'mcp_decision' ? 'доступ к мсп' : 'вопрос')
-        : `${who}${modelMetaTag}${originTag}`;
+      const headerTitle = `${who}${modelMetaTag}${originTag}`;
       const headerLeft = fitText(`╭─ ${headerTitle} `, maxBubbleTopW - 3, true);
-      const bubbleLineW = isInteractionAnswer
-        ? Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 1, SHORT_BUBBLE_FRAME_W))
-        : Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
+      const bubbleLineW = Math.min(maxBubbleTopW, Math.max(textWidth(headerLeft) + 4, 28));
       const ruleFill = Math.max(1, bubbleLineW - textWidth(headerLeft));
       items.push({ id: `mh-${idx}`, type: 'text', x: 1, y, width: bubbleLineW, text: headerLeft + '─'.repeat(ruleFill), color: railColor });
       y++;
@@ -1369,7 +1115,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     if (hasFiles && m.files.some((f) => f.kind === 'image') && !/```+\s*carousel/i.test(displayRawText)) {
       displayRawText = displayRawText.replace(/!\[[^\]]*\]\((?:\/|file:\/\/\/)[^)\n]+\)/gi, '').trim();
     }
-    const baseTextColor = isQueued ? PALETTE.muted : isInteractionAnswer ? PALETTE.foreground : isUser ? PALETTE.userAccent : PALETTE.foreground;
+    const baseTextColor = isQueued ? PALETTE.muted : isUser ? PALETTE.userAccent : PALETTE.foreground;
     const mdLinks = [];
     const seenMdLinks = new Set();
     const collectLink = (lnk) => {
