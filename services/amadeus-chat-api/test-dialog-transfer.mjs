@@ -40,6 +40,10 @@ test("dialog transfer endpoint, deferred history injection on first message, mul
       enginePrompts.push({ engine: name, sessionKey: session.key, text });
       const tid = session.engineThreadId || `thr_${name}_${enginePrompts.length}`;
       onThreadReady?.({ engineThreadId: tid, engineCwd: root });
+      if (text.includes("simulate-quota")) {
+        return { status: "error", text: text.includes("partial") ? "часть ответа" : "",
+          errorMessage: "Individual quota reached. Resets in 3h22m38s." };
+      }
       const reply = `Ответ ${name} (#${enginePrompts.length})`;
       onDelta?.(reply);
       return {
@@ -344,6 +348,22 @@ test("dialog transfer endpoint, deferred history injection on first message, mul
   assert.match(enginePrompts[2].text, /напомни кодовое слово\?/);
   assert.deepEqual(app.db.getAgentMessagesForSession(oldSess.key).map((m) => m.num), [1, 2, 3, 4, 5, 6, 7, 8]);
 
+  for (const partial of [false, true]) {
+    await apiCall("/app/api/sessions/send", {
+      sessionKey: oldSess.key, message: partial ? "simulate-quota partial" : "simulate-quota",
+    });
+    for (let i = 0; i < 40 && app.chatOrchestrator.getActiveRun(oldSess.key); i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const { messages } = await apiCall(`/app/api/sessions/history?key=${encodeURIComponent(oldSess.key)}`);
+    assert.equal(messages.at(-1).role, "system");
+    assert.equal(messages.at(-1).kind, "quota");
+    assert.match(messages.at(-1).text, /3h22m38s/);
+    assert.equal(messages.at(-2).role, partial ? "assistant" : "user");
+    if (partial) assert.equal(messages.at(-2).text, "часть ответа");
+    assert.ok(!app.db.getAgentMessagesForSession(oldSess.key).some(m => m.text.includes("Individual quota")));
+  }
+
   // 6. Telegram unavailable node shows "переместить в новую" button and callback transfers the SAME session in-place
   const tgOfflineSess = app.db.createSession(owner, {
     nodeId: "nd9",
@@ -398,6 +418,23 @@ test("UI modules expose (переместить?), (перенести диал�
   const { buildChatSettingsCardItems, buildModalOverlay } = await import("./public/modules/modals.js");
   const { buildMessageItems } = await import("./public/modules/messages.js");
   const pane = { rightView: "chat", activeKey: "v3:agy:1:abc" };
+  const session = { key: pane.activeKey };
+  let target;
+  const quotaCtx = {
+    state: { ...pane, messages: [{ entryId: "q", role: "system", kind: "quota", text: "Individual quota reached" }],
+      queuedTurns: [], pendingWaits: [], expandedTools: {}, expandedThinking: {}, me: { owner: "1" } },
+    draw: () => {}, getNative: () => null, isSelfChatActive: () => false,
+    activeSession: () => session, getQueueForSession: () => [],
+    openTransferDialogModal: s => { target = s; },
+  };
+  const renderQuota = () => buildMessageItems(quotaCtx, 32, 24).items;
+  const quotaCard = renderQuota();
+  const move = quotaCard.find(it => it.text === "[переехать]");
+  assert.ok(move && quotaCard.some(it => it.y === move.y && it.text.startsWith("╰")));
+  move.onActivate();
+  assert.equal(target, session);
+  quotaCtx.state.messages.push({ entryId: "u", role: "user", text: "дальше", num: 1 });
+  assert.ok(!renderQuota().some(it => it.text === "[переехать]"));
   const unavailHeader = paneComposer(pane, { key: "v3:agy:1:abc", nodeUnavailable: true }, false, false, false, [], true);
   assert.equal(unavailHeader.title, "нода недоступна");
   assert.equal(unavailHeader.transferable, true);

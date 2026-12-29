@@ -1389,6 +1389,8 @@ export function createAmadeusDb({ dbPath }) {
       vals.push(val);
     };
 
+    if (patch.role !== undefined) push("role", patch.role);
+    if (patch.kind !== undefined) push("kind", patch.kind);
     if (patch.text !== undefined) push("text", String(patch.text || ""));
     if (patch.model !== undefined) push("model", String(patch.model || ""));
     if (patch.thinkingLevel !== undefined) push("thinking_level", String(patch.thinkingLevel || ""));

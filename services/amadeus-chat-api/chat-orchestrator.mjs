@@ -1014,6 +1014,12 @@ export function createChatOrchestrator(opts) {
       status: "streaming",
     });
 
+    function quotaNotice(error) {
+      const exhausted = /\bquota (?:has been )?(?:reached|exceeded|exhausted)|\b(?:usage|rate|session|weekly|daily|plan)[ _-]limit[ _-](?:reached|exceeded|exhausted)|\bhit your (?:\w+ )?limit\b|(?:исчерпана|закончилась) квота|квота исчерпана/i;
+      if (!error || !exhausted.test(error)) return null;
+      return { role: "system", kind: "quota", text: error, status: "error" };
+    }
+
     const MAX_MCP_RELOADS = 3;
     const initialContextUsed = Number(session.contextUsed || 0);
     const liveRun = {
@@ -1470,6 +1476,10 @@ export function createChatOrchestrator(opts) {
           : collectAssistantMedia(ownerStr, session, result.text, result.diffs, result.generatedPaths, workspaceEnv.mounts, result.received);
 
         let finalText = cleanText.trim();
+        const quota = result.status === "error" && quotaNotice(result.errorMessage);
+        const keepPartial = quota && !compact && Boolean(
+          finalText || files.length || artifacts.length || result.diffs?.length || result.execs?.length
+        );
         const emptyWaitOnly =
           !compact &&
           result.status === "complete" &&
@@ -1557,7 +1567,8 @@ export function createChatOrchestrator(opts) {
           db.deleteMessage(assistantPlaceholder.entryId);
         } else {
           savedAssistant = db.updateMessage(assistantPlaceholder.entryId, {
-            text: finalText,
+            text: keepPartial ? cleanText.trim() : finalText,
+            ...(quota && !keepPartial ? quota : {}),
             engineTurnId: result.engineTurnId || "",
             tools: result.tools || [],
             execs: result.execs || [],
@@ -1567,6 +1578,12 @@ export function createChatOrchestrator(opts) {
             status: result.status,
             createdAt: finishedAt,
           });
+        }
+
+        if (keepPartial) {
+          db.appendMessage({ sessionKey: session.key, owner: ownerStr, ...quota });
+          // Keep the combined failure for turn consumers and the Telegram mirror.
+          savedAssistant = { ...savedAssistant, text: finalText };
         }
 
         const draftSettled = feedback?.finish(result.status);
@@ -1610,7 +1627,7 @@ export function createChatOrchestrator(opts) {
           sessionKey: session.key,
           runId,
           state: sseState,
-          ...(compact ? { kind: "compaction" } : {}),
+          ...(quota ? { kind: "quota" } : compact ? { kind: "compaction" } : {}),
           ...(emptyWaitOnly || isMutedSubchat ? { silent: true } : {}),
           message: finalText,
           ...(result.errorMessage ? { errorMessage: result.errorMessage } : {}),
@@ -1662,8 +1679,10 @@ export function createChatOrchestrator(opts) {
           ]);
         }
         const errText = `${compact ? "не удалось сжать контекст:" : "⚠️"} ${unexpectedErr?.message || "внутренняя ошибка хода"}`;
+        const quota = quotaNotice(unexpectedErr?.message);
         const failed = db.updateMessage(assistantPlaceholder.entryId, {
           text: errText,
+          ...quota,
           status: "error",
           createdAt: Date.now(),
         });
@@ -1675,7 +1694,8 @@ export function createChatOrchestrator(opts) {
           sessionKey: session.key,
           runId,
           state: "error",
-          message: errText,
+          ...(quota ? { kind: "quota" } : {}),
+          message: quota?.text || errText,
           errorMessage: unexpectedErr?.message || "Внутренняя ошибка",
         });
         if (compact && session.tgMirrorEnabled && failed) {

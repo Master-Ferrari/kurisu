@@ -742,7 +742,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     if (m.kind === 'context') continue; // Legacy synthetic entries from older servers.
     const isUser = m.role === 'user';
     const isQueued = Boolean(m.queued);
-    const isCompaction = (m.kind === 'compaction' || m.kind === 'transfer') && m.role === 'system';
+    const isCompaction = (m.kind === 'compaction' || m.kind === 'transfer' || m.kind === 'quota') && m.role === 'system';
     const isWait = m.kind === 'wait' && m.role === 'system' && Boolean(m.wait);
     const isEvent = m.kind === 'event' && m.role === 'system' && Boolean(m.event);
     const isInteractionAnswer = isUser && (m.kind === 'question_answer' || m.kind === 'mcp_decision');
@@ -872,6 +872,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         state,
         activeSession,
         cancelTransferDialog: ctx.cancelTransferDialog,
+        openTransferDialogModal: ctx.openTransferDialogModal,
         trackW,
         systemMaxBoxW,
         y,

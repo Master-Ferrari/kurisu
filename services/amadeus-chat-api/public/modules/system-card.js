@@ -406,6 +406,7 @@ export function renderCompactionSystemCard(items, {
   state,
   activeSession,
   cancelTransferDialog,
+  openTransferDialogModal,
   trackW,
   systemMaxBoxW,
   y,
@@ -413,7 +414,8 @@ export function renderCompactionSystemCard(items, {
   liveIndicatorIds,
 }) {
   const isTransfer = m.kind === 'transfer';
-  const curSess = isTransfer ? activeSession?.() : null;
+  const isQuota = m.kind === 'quota';
+  const curSess = isTransfer || isQuota ? activeSession?.() : null;
   const pt = curSess?.pendingTransfer;
   const canCancelTransfer =
     isTransfer &&
@@ -427,7 +429,7 @@ export function renderCompactionSystemCard(items, {
   const bodyText = isTransfer
     ? rawText.replace(/^переезд\s*:\s*/i, '').trim() || rawText
     : rawText;
-  const headTitle = isTransfer ? 'переезд' : 'контекст';
+  const headTitle = isQuota ? 'квота' : isTransfer ? 'переезд' : 'контекст';
   const rows = [];
 
   if (!isTransfer && m.streaming) {
@@ -460,7 +462,7 @@ export function renderCompactionSystemCard(items, {
       rows.push({ width: 2 + lineW, parts });
     });
   } else {
-    const lines = wrapSystemParagraphs(bodyText, maxInnerW);
+    const lines = wrapSystemParagraphs(isQuota ? bodyText.toLowerCase() : bodyText, maxInnerW);
     lines.forEach((line, li) => {
       const lineW = textWidth(line);
       rows.push({
@@ -488,6 +490,17 @@ export function renderCompactionSystemCard(items, {
         onActivate: () => cancelTransferDialog?.(curSess.key, m.entryId),
       }]
     : [];
+  if (isQuota && isLastItem && curSess?.key && !state.snapshotMode && !state.streamingRunId &&
+      !curSess.key.startsWith('self:') && openTransferDialogModal) {
+    footerButtons.push({
+      id: `quota-transfer-${idx}`,
+      type: 'button',
+      text: '[переехать]',
+      color: PALETTE.positive,
+      label: 'переехать',
+      onActivate: () => openTransferDialogModal(curSess),
+    });
+  }
 
   return emitSystemCard(items, {
     idPrefix: `compact-${idx}`,
