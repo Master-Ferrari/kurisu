@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "android": {
-    "version": "2.5.1",
-    "commit": "40cf6e2bba3fef3685524cc468b8848856c2f4c0",
-    "build": 14,
-    "tag": "amadeus-android-14",
+    "version": "2.5.2",
+    "commit": "c5b3726a2996fd2ef504a21b4f762318ab90a853",
+    "build": 16,
+    "tag": "amadeus-android-16",
     "files": {
       "Amadeus-Android.apk": {
-        "sha256": "92ccb53320a187a525e69f8e283f796b250f6c20bfa06a97d284873673073816",
-        "size": 2918963,
-        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-android-14/Amadeus-Android.apk"
+        "sha256": "35fa903ee259cdd036dec6d219601a863af4cd91c76c33d51496d9d48c548224",
+        "size": 2921495,
+        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-android-16/Amadeus-Android.apk"
       }
     }
   },
