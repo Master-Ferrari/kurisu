@@ -2913,7 +2913,9 @@ function buildSplashItems() {
   const rows = state.rows;
   const items = [...buildTitlebarItems()];
 
+  const hasDesktopServer = Boolean(getNative()?.setCoreOrigin);
   const enterTxt = state.authChecking && state.pendingEnter ? '[вход…]' : '[войти]';
+  const serverTxt = '[сервер]';
   const midiTxt = state.midiWanted
     ? state.midiPlaying
       ? '[♪ музыка:вкл]'
@@ -2931,8 +2933,59 @@ function buildSplashItems() {
     const titleY = 2;
     const animTop = showSub ? 5 : 4;
 
-    const singleRowBtns = textWidth(enterTxt) + 2 + textWidth(midiTxt) <= cols - 4;
-    const btnBlockH = state.authed ? (singleRowBtns ? 3 : 5) : (singleRowBtns ? 1 : 3);
+    const enterBtn = {
+      id: 'splash-enter',
+      text: enterTxt,
+      disabled: Boolean(state.authChecking && state.pendingEnter),
+      onActivate: () => enterWorkspace(),
+    };
+    const serverBtn = hasDesktopServer
+      ? {
+          id: 'splash-server',
+          text: serverTxt,
+          label: 'выбрать сервер core',
+          onActivate: () => openServerModal(),
+        }
+      : null;
+    const midiBtn = {
+      id: 'splash-midi',
+      text: midiTxt,
+      onActivate: () => toggleMidi(),
+    };
+    const logoutBtn = state.authed
+      ? {
+          id: 'splash-logout',
+          text: logoutTxt,
+          intent: 'danger',
+          onActivate: () => logoutApp(),
+        }
+      : null;
+
+    const maxBtnW = Math.max(10, cols - 4);
+    const col1W = hasDesktopServer ? Math.max(textWidth(enterTxt), textWidth(serverTxt)) : textWidth(enterTxt);
+    const useAlignedGrid =
+      Boolean(serverBtn && logoutBtn) &&
+      col1W + 2 + Math.max(textWidth(midiTxt), textWidth(logoutTxt)) <= maxBtnW;
+
+    const visualRows = [];
+    if (useAlignedGrid) {
+      visualRows.push([serverBtn, midiBtn], [enterBtn, logoutBtn]);
+    } else {
+      const pushCompactRow = (rowBtns) => {
+        const list = rowBtns.filter(Boolean);
+        if (!list.length) return;
+        const rowW = list.reduce((s, b) => s + textWidth(b.text), 0) + Math.max(0, list.length - 1) * 2;
+        if (rowW <= maxBtnW) {
+          visualRows.push(list);
+        } else {
+          for (const b of list) visualRows.push([b]);
+        }
+      };
+      pushCompactRow([serverBtn, midiBtn]);
+      pushCompactRow([enterBtn, logoutBtn]);
+    }
+
+    const btnBlockH = Math.max(1, visualRows.length * 2 - 1);
     const btnStartY = Math.max(animTop + 8, rows - btnBlockH - 2);
     const animBottom = Math.max(animTop + 6, btnStartY - 1);
 
@@ -2961,76 +3014,51 @@ function buildSplashItems() {
       });
     }
 
-    if (singleRowBtns) {
-      const pairW = textWidth(enterTxt) + 2 + textWidth(midiTxt);
-      const enterX = Math.max(1, Math.floor((cols - pairW) / 2));
-      const midiX = enterX + textWidth(enterTxt) + 2;
-      items.push(
-        {
-          id: 'splash-enter',
-          type: 'button',
-          x: enterX,
-          y: btnStartY,
-          text: enterTxt,
-          disabled: Boolean(state.authChecking && state.pendingEnter),
-          bg: PALETTE.background,
-          onActivate: () => enterWorkspace(),
-        },
-        {
-          id: 'splash-midi',
-          type: 'button',
-          x: midiX,
-          y: btnStartY,
-          text: midiTxt,
-          bg: PALETTE.background,
-          onActivate: () => toggleMidi(),
-        }
-      );
-      if (state.authed) {
+    if (useAlignedGrid) {
+      const gridW = col1W + 2 + Math.max(textWidth(midiTxt), textWidth(logoutTxt));
+      const leftX = Math.max(1, Math.floor((cols - gridW) / 2));
+      const rightX = leftX + col1W + 2;
+      const placed = [
+        [serverBtn, leftX, btnStartY],
+        [midiBtn, rightX, btnStartY],
+        [enterBtn, leftX, btnStartY + 2],
+        [logoutBtn, rightX, btnStartY + 2],
+      ];
+      for (const [b, bx, by] of placed) {
         items.push({
-          id: 'splash-logout',
+          id: b.id,
           type: 'button',
-          x: centerX(logoutTxt),
-          y: btnStartY + 2,
-          text: logoutTxt,
-          intent: 'danger',
+          x: bx,
+          y: by,
+          text: b.text,
+          ...(b.label ? { label: b.label } : {}),
+          ...(b.disabled ? { disabled: true } : {}),
+          ...(b.intent ? { intent: b.intent } : {}),
           bg: PALETTE.background,
-          onActivate: () => logoutApp(),
+          onActivate: b.onActivate,
         });
       }
     } else {
-      items.push(
-        {
-          id: 'splash-enter',
-          type: 'button',
-          x: centerX(enterTxt),
-          y: btnStartY,
-          text: enterTxt,
-          disabled: Boolean(state.authChecking && state.pendingEnter),
-          bg: PALETTE.background,
-          onActivate: () => enterWorkspace(),
-        },
-        {
-          id: 'splash-midi',
-          type: 'button',
-          x: centerX(midiTxt),
-          y: btnStartY + 2,
-          text: midiTxt,
-          bg: PALETTE.background,
-          onActivate: () => toggleMidi(),
+      for (let rIdx = 0; rIdx < visualRows.length; rIdx++) {
+        const rBtns = visualRows[rIdx];
+        const rowY = btnStartY + rIdx * 2;
+        const rowW = rBtns.reduce((s, b) => s + textWidth(b.text), 0) + Math.max(0, rBtns.length - 1) * 2;
+        let curX = Math.max(1, Math.floor((cols - rowW) / 2));
+        for (const b of rBtns) {
+          items.push({
+            id: b.id,
+            type: 'button',
+            x: curX,
+            y: rowY,
+            text: b.text,
+            ...(b.label ? { label: b.label } : {}),
+            ...(b.disabled ? { disabled: true } : {}),
+            ...(b.intent ? { intent: b.intent } : {}),
+            bg: PALETTE.background,
+            onActivate: b.onActivate,
+          });
+          curX += textWidth(b.text) + 2;
         }
-      );
-      if (state.authed) {
-        items.push({
-          id: 'splash-logout',
-          type: 'button',
-          x: centerX(logoutTxt),
-          y: btnStartY + 4,
-          text: logoutTxt,
-          intent: 'danger',
-          bg: PALETTE.background,
-          onActivate: () => logoutApp(),
-        });
       }
     }
 
@@ -3085,42 +3113,70 @@ function buildSplashItems() {
     lines: logoLines,
   });
 
-  // Buttons perched directly above the horizontal bar (|@@|____________________) over 'u'
-  const totalBtnsW =
-    textWidth(enterTxt) + 2 + textWidth(midiTxt) + (state.authed ? 2 + textWidth(logoutTxt) : 0);
-  const btnY = Math.max(2, Math.min(rows - 2, logoY + 15));
-  const btnX = Math.max(2, Math.min(cols - totalBtnsW - 1, logoX + 64));
-  const midiX = btnX + textWidth(enterTxt) + 2;
-  const logoutX = midiX + textWidth(midiTxt) + 2;
+  // Two rows perched directly above the horizontal bar (|@@|____________________) over 'u'
+  // Bottom-left is always [войти]; top row holds environment controls ([сервер], [♪ музыка:…]).
+  const col1W = hasDesktopServer ? Math.max(textWidth(enterTxt), textWidth(serverTxt)) : textWidth(enterTxt);
+  const row1W = hasDesktopServer ? col1W + 2 + textWidth(midiTxt) : textWidth(midiTxt);
+  const row2W = state.authed
+    ? (hasDesktopServer ? col1W : textWidth(enterTxt)) + 2 + textWidth(logoutTxt)
+    : textWidth(enterTxt);
+  const maxBtnsW = Math.max(row1W, row2W);
+  const btnBottomY = Math.max(3, Math.min(rows - 2, logoY + 15));
+  const btnTopY = btnBottomY - 1;
+  const btnX = Math.max(2, Math.min(cols - maxBtnsW - 1, logoX + 63));
+  const col2X = btnX + (hasDesktopServer ? col1W : textWidth(enterTxt)) + 2;
 
-  items.push(
-    {
-      id: 'splash-enter',
-      type: 'button',
-      x: btnX,
-      y: btnY,
-      text: enterTxt,
-      disabled: Boolean(state.authChecking && state.pendingEnter),
-      bg: PALETTE.background,
-      onActivate: () => enterWorkspace(),
-    },
-    {
+  if (hasDesktopServer) {
+    items.push(
+      {
+        id: 'splash-server',
+        type: 'button',
+        x: btnX,
+        y: btnTopY,
+        text: serverTxt,
+        label: 'выбрать сервер core',
+        bg: PALETTE.background,
+        onActivate: () => openServerModal(),
+      },
+      {
+        id: 'splash-midi',
+        type: 'button',
+        x: col2X,
+        y: btnTopY,
+        text: midiTxt,
+        bg: PALETTE.background,
+        onActivate: () => toggleMidi(),
+      }
+    );
+  } else {
+    items.push({
       id: 'splash-midi',
       type: 'button',
-      x: midiX,
-      y: btnY,
+      x: btnX,
+      y: btnTopY,
       text: midiTxt,
       bg: PALETTE.background,
       onActivate: () => toggleMidi(),
-    }
-  );
+    });
+  }
+
+  items.push({
+    id: 'splash-enter',
+    type: 'button',
+    x: btnX,
+    y: btnBottomY,
+    text: enterTxt,
+    disabled: Boolean(state.authChecking && state.pendingEnter),
+    bg: PALETTE.background,
+    onActivate: () => enterWorkspace(),
+  });
 
   if (state.authed) {
     items.push({
       id: 'splash-logout',
       type: 'button',
-      x: logoutX,
-      y: btnY,
+      x: col2X,
+      y: btnBottomY,
       text: logoutTxt,
       intent: 'danger',
       bg: PALETTE.background,
@@ -6626,6 +6682,19 @@ async function logoutApp() {
   showNotice('вы вышли из аккаунта');
 }
 
+function openServerModal() {
+  if (!getNative()?.setCoreOrigin) return;
+  state.modal = {
+    kind: 'auth-server',
+    serverInput: undefined,
+    serverDirty: false,
+    error: '',
+    busy: false,
+  };
+  draw();
+  setTimeout(() => frame.focus('au-server-in'), 0);
+}
+
 function enterWorkspace() {
   if (state.screen === 'main') return;
   if (state.authChecking) {
@@ -6640,6 +6709,7 @@ function enterWorkspace() {
     }
     state.modal = {
       kind: 'login-code',
+      authTab: '',
       step: 'target',
       target: '',
       display: '',
@@ -6651,7 +6721,7 @@ function enterWorkspace() {
       busy: false,
     };
     draw();
-    setTimeout(() => frame.focus('au-totp-handle'), 0);
+    setTimeout(() => frame.focus('au-pick-totp'), 0);
     return;
   }
   state.screen = 'main';

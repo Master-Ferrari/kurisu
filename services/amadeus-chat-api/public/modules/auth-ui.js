@@ -114,6 +114,62 @@ function pushButtonFlow(items, { x0, innerW, y, gap = 2, buttons }) {
   return curY + 1;
 }
 
+function pushCenteredButtonRows(items, { viewportW, y, buttons }) {
+  const visible = buttons.filter(Boolean);
+  if (!visible.length) return y;
+  const maxRowW = Math.max(8, viewportW - 2);
+  const measured = visible.map((b) => {
+    const txt = fitBtn(b.text, maxRowW);
+    return { ...b, txt, w: textWidth(txt) };
+  });
+  const totalWithGap2 = measured.reduce((s, b) => s + b.w, 0) + Math.max(0, measured.length - 1) * 2;
+  const gap = totalWithGap2 <= maxRowW ? 2 : 1;
+
+  const rows = [];
+  let row = [];
+  let rowW = 0;
+  for (const b of measured) {
+    const nextW = row.length ? rowW + gap + b.w : b.w;
+    if (row.length && nextW > maxRowW) {
+      rows.push({ items: row, width: rowW });
+      row = [b];
+      rowW = b.w;
+    } else {
+      row.push(b);
+      rowW = nextW;
+    }
+  }
+  if (row.length) rows.push({ items: row, width: rowW });
+
+  let curY = y;
+  for (const r of rows) {
+    let curX = Math.max(0, Math.floor((viewportW - r.width) / 2));
+    for (const b of r.items) {
+      items.push({
+        id: b.id,
+        type: 'button',
+        x: curX,
+        y: curY,
+        text: b.txt,
+        label: b.label || b.txt.slice(1, -1),
+        disabled: Boolean(b.disabled),
+        color: b.positive ? posColor() : b.dim ? PALETTE.dim : PALETTE.muted,
+        ...(b.positive ? { intent: 'success' } : {}),
+        onActivate: b.onActivate,
+      });
+      curX += b.w + gap;
+    }
+    curY++;
+  }
+  return curY;
+}
+
+function computeModalWidth(state, desiredW) {
+  const cols = state.cols || 80;
+  const maxCols = Math.max(22, cols - 2);
+  return Math.max(22, Math.min(maxCols, cols <= 30 ? maxCols : Math.min(cols - 4, desiredW)));
+}
+
 function pushQrAndSecret(items, { idPrefix, x0, innerW, y, otpauthUri, secret, copied, onCopy }) {
   let qrLines = [];
   if (otpauthUri) {
@@ -287,28 +343,7 @@ function copyWithTemporaryFlag(ctx, holder, flagKey, timerKey, text) {
     .catch(() => {});
 }
 
-function ensureLoginConfigLoaded(ctx, m) {
-  if (!m.configLoaded && !m.configLoading && ctx.api) {
-    m.configLoading = true;
-    Promise.resolve(ctx.api('/app/auth/config'))
-      .then((cfg) => {
-        m.configLoading = false;
-        m.configLoaded = true;
-        if (cfg && typeof cfg === 'object') {
-          m.authConfig = cfg;
-          if (!m.userPickedTab && cfg.needsBootstrap && !m.handle && !m.target) {
-            m.authTab = 'invite';
-          }
-        }
-        if (ctx.state.modal === m) ctx.draw?.();
-      })
-      .catch(() => {
-        m.configLoading = false;
-        m.configLoaded = true;
-        if (ctx.state.modal === m) ctx.draw?.();
-      });
-  }
-
+function ensureCoreOriginLoaded(ctx, m) {
   const native = ctx.getNative?.();
   if (native?.getCoreOrigin && !m.coreOriginLoaded && !m.coreOriginLoading) {
     m.coreOriginLoading = true;
@@ -327,6 +362,31 @@ function ensureLoginConfigLoaded(ctx, m) {
         if (ctx.state.modal === m) ctx.draw?.();
       });
   }
+}
+
+function ensureLoginConfigLoaded(ctx, m) {
+  if (!m.configLoaded && !m.configLoading && ctx.api) {
+    m.configLoading = true;
+    Promise.resolve(ctx.api('/app/auth/config'))
+      .then((cfg) => {
+        m.configLoading = false;
+        m.configLoaded = true;
+        if (cfg && typeof cfg === 'object') {
+          m.authConfig = cfg;
+          if (!m.userPickedTab && !m.authTab && cfg.needsBootstrap && !m.handle && !m.target) {
+            m.authTab = 'invite';
+          }
+        }
+        if (ctx.state.modal === m) ctx.draw?.();
+      })
+      .catch(() => {
+        m.configLoading = false;
+        m.configLoaded = true;
+        if (ctx.state.modal === m) ctx.draw?.();
+      });
+  }
+
+  ensureCoreOriginLoaded(ctx, m);
 }
 
 function ensureInviteInspected(ctx, m) {
@@ -364,13 +424,12 @@ function ensureInviteInspected(ctx, m) {
     });
 }
 
-function wrapInScrollableModalOverlay(ctx, m, modalCloseBtn, { title, label, bodyItems, contentRows, canDismiss = true, onClose = null }) {
+function wrapInScrollableModalOverlay(ctx, m, modalCloseBtn, { title, label, bodyItems, contentRows, canDismiss = true, onClose = null, targetW = null }) {
   const { state, draw } = ctx;
-  const maxCols = Math.max(22, (state.cols || 80) - 2);
-  const targetW = m.kind === 'auth-invite' ? 62 : 60;
-  const w = Math.max(22, Math.min(maxCols, (state.cols || 80) <= 30 ? maxCols : Math.min((state.cols || 80) - 4, targetW)));
+  const desiredW = targetW || (m.kind === 'auth-invite' ? 62 : 60);
+  const w = computeModalWidth(state, desiredW);
   const maxBoxH = Math.max(7, (state.rows || 28) - ((state.rows || 28) >= 12 ? 4 : 2));
-  const maxScrollH = Math.max(5, maxBoxH - 2);
+  const maxScrollH = Math.max(3, maxBoxH - 2);
   const cleanRows = Math.max(3, contentRows);
   const scrollH = Math.min(cleanRows, maxScrollH);
   const h = scrollH + 2;
@@ -427,38 +486,186 @@ function wrapInScrollableModalOverlay(ctx, m, modalCloseBtn, { title, label, bod
   };
 }
 
+function buildServerModal(ctx, m, modalCloseBtn) {
+  const { state, frame, draw } = ctx;
+  ensureCoreOriginLoaded(ctx, m);
+
+  const native = ctx.getNative?.();
+  const desiredW = 50;
+  const w = computeModalWidth(state, desiredW);
+  const viewportW = Math.max(12, w - 2);
+  const x0 = viewportW <= 24 ? 1 : 2;
+  const innerW = Math.max(10, viewportW - x0 * 2);
+  const curOrigin = m.currentCoreOrigin || normalizeOriginString(globalThis.location?.origin || '');
+
+  const submitServer = async () => {
+    if (m.busy || !native?.setCoreOrigin) return;
+    const raw = String(m.serverInput ?? curOrigin ?? '').trim();
+    if (!raw) {
+      m.error = 'укажи адрес сервера core';
+      draw?.();
+      setTimeout(() => frame?.focus?.('au-server-in'), 0);
+      return;
+    }
+    m.busy = true;
+    m.error = '';
+    draw?.();
+    try {
+      const res = await native.setCoreOrigin(raw);
+      const parsed = extractInviteFromInput(raw);
+      const nextLoc = res?.targetPath || (parsed?.token ? `/app/#${parsed.token}` : '/app/');
+      globalThis.location?.replace?.(nextLoc);
+    } catch (err) {
+      m.busy = false;
+      m.error = toUiLower(typeof err === 'string' ? err : err?.message || 'не удалось сменить сервер core');
+      draw?.();
+    }
+  };
+
+  const bodyItems = [];
+  let y = 1;
+
+  bodyItems.push(
+    {
+      id: 'au-srv-lbl',
+      type: 'text',
+      x: x0,
+      y: y++,
+      width: innerW,
+      text: 'адрес:',
+      color: PALETTE.muted,
+      marquee: false,
+    },
+    {
+      id: 'au-server-in',
+      type: 'input',
+      x: x0,
+      y: y++,
+      width: innerW,
+      value: m.serverInput ?? curOrigin,
+      placeholder: 'https://core.example.com',
+      label: 'адрес сервера core',
+      maxLength: 260,
+      onInput: (v) => {
+        m.serverInput = v;
+        m.serverDirty = true;
+        if (m.error) {
+          m.error = '';
+          draw?.();
+        }
+      },
+      onSubmit: submitServer,
+    }
+  );
+  y++;
+  y = pushButtonFlow(bodyItems, {
+    x0,
+    innerW,
+    y,
+    buttons: [
+      {
+        id: 'au-srv-save',
+        text: m.busy ? '[переключение…]' : '[переключить]',
+        label: 'переключить сервер core',
+        positive: true,
+        disabled: Boolean(m.busy || !native?.setCoreOrigin),
+        onActivate: submitServer,
+      },
+    ],
+  });
+
+  if (m.error) {
+    y++;
+    y = pushWrappedText(bodyItems, {
+      id: 'au-srv-err',
+      x: x0,
+      y,
+      width: innerW,
+      text: m.error,
+      color: PALETTE.negative,
+      maxLines: 4,
+    });
+  }
+
+  return wrapInScrollableModalOverlay(ctx, m, modalCloseBtn, {
+    title: 'сервер',
+    label: 'сервер core',
+    bodyItems,
+    contentRows: y + 1,
+    targetW: desiredW,
+  });
+}
+
 function buildLoginCodeModal(ctx, m, modalCloseBtn) {
   const { state, frame, draw, api } = ctx;
   ensureLoginConfigLoaded(ctx, m);
 
   const native = ctx.getNative?.();
-  const hasDesktopServer = Boolean(native?.setCoreOrigin);
   const cfgMethods = m.authConfig?.methods || null;
   const tgEnabled = cfgMethods ? Boolean(cfgMethods.telegram?.enabled) : true;
-  const emailEnabled = cfgMethods ? Boolean(cfgMethods.email?.enabled) : true;
-  const botUsername = String(cfgMethods?.telegram?.botUsername || '')
-    .trim()
-    .replace(/^@+/, '')
-    .toLowerCase();
+  const emailEnabled = Boolean(cfgMethods?.email?.enabled);
 
-  const tabs = [
+  const methods = [
     { id: 'totp', label: '2fa' },
     ...(tgEnabled ? [{ id: 'tg', label: 'тг' }] : []),
     ...(emailEnabled ? [{ id: 'email', label: 'почта' }] : []),
     { id: 'invite', label: 'приглашение' },
-    ...(hasDesktopServer ? [{ id: 'server', label: 'сервер' }] : []),
   ];
 
-  if (!m.authTab) {
-    m.authTab = m.step === 'code' || m.target ? 'tg' : 'totp';
+  if (!m.authTab && !m.userPickedTab && (m.step === 'code' || m.target)) {
+    m.authTab = 'tg';
   }
-  if (!tabs.some((t) => t.id === m.authTab)) {
-    m.authTab = tabs[0].id;
-  }
-  const activeTab = m.authTab;
+  const activeTab = m.authTab && methods.some((t) => t.id === m.authTab) ? m.authTab : '';
 
-  const maxCols = Math.max(22, (state.cols || 80) - 2);
-  const w = Math.max(22, Math.min(maxCols, (state.cols || 80) <= 30 ? maxCols : Math.min((state.cols || 80) - 4, 60)));
+  const selectMethod = (tabId) => {
+    if (m.busy) return;
+    m.authTab = tabId;
+    m.userPickedTab = true;
+    m.error = '';
+    m.info = '';
+    m.canRequestAccess = false;
+    m.accessSent = false;
+    draw?.();
+    const focusMap = {
+      totp: 'au-totp-handle',
+      tg: (m.tgStep || m.step) === 'code' ? 'lc-input' : 'lc-target',
+      email: m.emailStep === 'code' ? 'au-email-code' : 'au-email-target',
+      invite: 'au-inv-input',
+    };
+    if (focusMap[tabId]) {
+      setTimeout(() => frame?.focus?.(focusMap[tabId]), 0);
+    }
+  };
+
+  if (!activeTab) {
+    const pickerW = 46;
+    const w = computeModalWidth(state, pickerW);
+    const viewportW = Math.max(12, w - 2);
+    const bodyItems = [];
+    let y = 1;
+    y = pushCenteredButtonRows(bodyItems, {
+      viewportW,
+      y,
+      buttons: methods.map((t) => ({
+        id: `au-pick-${t.id}`,
+        text: `[${t.label}]`,
+        label: `войти через ${t.label}`,
+        disabled: Boolean(m.busy),
+        onActivate: () => selectMethod(t.id),
+      })),
+    });
+
+    return wrapInScrollableModalOverlay(ctx, m, modalCloseBtn, {
+      title: 'вход в Amadeus',
+      label: 'вход в Amadeus',
+      bodyItems,
+      contentRows: y + 1,
+      targetW: pickerW,
+    });
+  }
+
+  const desiredW = 50;
+  const w = computeModalWidth(state, desiredW);
   const viewportW = Math.max(12, w - 2);
   const x0 = viewportW <= 24 ? 1 : 2;
   const innerW = Math.max(10, viewportW - x0 * 2);
@@ -473,25 +680,17 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
     }
   };
 
-  const selectTab = (tabId) => {
-    if (m.busy || m.authTab === tabId) return;
-    m.authTab = tabId;
+  const goBackToPicker = () => {
+    if (m.busy) return;
+    const prevTab = activeTab;
+    m.authTab = '';
     m.userPickedTab = true;
     m.error = '';
     m.info = '';
     m.canRequestAccess = false;
     m.accessSent = false;
     draw?.();
-    const focusMap = {
-      totp: 'au-totp-handle',
-      tg: (m.tgStep || m.step) === 'code' ? 'lc-input' : 'lc-target',
-      email: m.emailStep === 'code' ? 'au-email-code' : 'au-email-target',
-      invite: 'au-inv-input',
-      server: 'au-server-in',
-    };
-    if (focusMap[tabId]) {
-      setTimeout(() => frame?.focus?.(focusMap[tabId]), 0);
-    }
+    setTimeout(() => frame?.focus?.(`au-pick-${prevTab || methods[0].id}`), 0);
   };
 
   const requestAccessFor = async (rawTarget) => {
@@ -524,34 +723,6 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
 
   const bodyItems = [];
   let y = 1;
-
-  y = pushButtonFlow(bodyItems, {
-    x0,
-    innerW,
-    y,
-    gap: 1,
-    buttons: tabs.map((t) => ({
-      id: `au-tab-${t.id}`,
-      text: t.id === activeTab ? `[● ${t.label}]` : `[${t.label}]`,
-      label: `способ входа ${t.label}`,
-      positive: t.id === activeTab,
-      disabled: Boolean(m.busy),
-      onActivate: () => selectTab(t.id),
-    })),
-  });
-
-  bodyItems.push({
-    id: 'au-tab-div',
-    type: 'text',
-    x: x0,
-    y: y++,
-    width: innerW,
-    text: '─'.repeat(innerW),
-    color: PALETTE.line,
-    marquee: false,
-  });
-  y++;
-
   let requestAccessTarget = '';
 
   if (activeTab === 'totp') {
@@ -685,6 +856,13 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
             setTimeout(() => frame?.focus?.('au-totp-code'), 0);
           },
         },
+        {
+          id: 'au-totp-back',
+          text: '[← назад]',
+          label: 'выбрать другой способ входа',
+          disabled: Boolean(m.busy),
+          onActivate: goBackToPicker,
+        },
       ],
     });
   } else if (activeTab === 'tg') {
@@ -717,7 +895,7 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
         m.tgStep = 'code';
         m.step = 'code';
         m.display = res?.display || target;
-        m.info = toUiLower(res?.message || '');
+        m.info = '';
         m.error = '';
         draw?.();
         setTimeout(() => frame?.focus?.('lc-input'), 0);
@@ -763,7 +941,6 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
     };
 
     if (tgStep === 'target') {
-      const lbl = botUsername ? `ник или @username (бот @${botUsername}):` : 'ник или @username в тг:';
       bodyItems.push(
         {
           id: 'lc-lbl',
@@ -771,7 +948,7 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
           x: x0,
           y: y++,
           width: innerW,
-          text: fitText(lbl, innerW, true),
+          text: 'ник или @username:',
           color: PALETTE.muted,
           marquee: false,
         },
@@ -782,7 +959,7 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
           y: y++,
           width: innerW,
           value: m.target || '',
-          placeholder: 'ник или @username',
+          placeholder: '@username',
           label: 'ник или @username в telegram',
           maxLength: 80,
           onInput: (v) => {
@@ -808,7 +985,7 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
           },
           {
             id: 'lc-has-code',
-            text: '[уже есть код]',
+            text: '[есть код]',
             label: 'ввести готовый код',
             disabled: Boolean(m.busy),
             onActivate: () => {
@@ -819,15 +996,16 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
               setTimeout(() => frame?.focus?.('lc-input'), 0);
             },
           },
+          {
+            id: 'lc-pick-back',
+            text: '[← назад]',
+            label: 'выбрать другой способ входа',
+            disabled: Boolean(m.busy),
+            onActivate: goBackToPicker,
+          },
         ],
       });
     } else {
-      const dispLower = String(m.display || '').toLowerCase();
-      const subTxt = dispLower
-        ? `код отправлен в лс (${fitText(dispLower, Math.max(8, innerW - 21), true)}):`
-        : botUsername
-          ? `код от бота @${botUsername}:`
-          : 'код из telegram:';
       bodyItems.push(
         {
           id: 'lc-sub',
@@ -835,7 +1013,7 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
           x: x0,
           y: y++,
           width: innerW,
-          text: fitText(subTxt, innerW, true),
+          text: 'код:',
           color: PALETTE.muted,
           marquee: false,
         },
@@ -921,7 +1099,7 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
         m.maskedEmail = res?.maskedEmail || '';
         m.emailStep = 'code';
         m.emailCode = '';
-        m.info = toUiLower(res?.message || '');
+        m.info = '';
         m.error = '';
         draw?.();
         setTimeout(() => frame?.focus?.('au-email-code'), 0);
@@ -983,7 +1161,7 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
           y: y++,
           width: innerW,
           value: m.emailTarget || '',
-          placeholder: 'mail@example.com или ник',
+          placeholder: 'mail@example.com',
           label: 'почта или ник',
           maxLength: 120,
           onInput: (v) => {
@@ -1007,12 +1185,16 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
             disabled: Boolean(m.busy),
             onActivate: requestEmailCode,
           },
+          {
+            id: 'au-email-pick-back',
+            text: '[← назад]',
+            label: 'выбрать другой способ входа',
+            disabled: Boolean(m.busy),
+            onActivate: goBackToPicker,
+          },
         ],
       });
     } else {
-      const sub = m.maskedEmail
-        ? `код из письма (${fitText(String(m.maskedEmail).toLowerCase(), Math.max(8, innerW - 18), true)}):`
-        : 'код из письма:';
       bodyItems.push(
         {
           id: 'au-email-clbl',
@@ -1020,7 +1202,7 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
           x: x0,
           y: y++,
           width: innerW,
-          text: fitText(sub, innerW, true),
+          text: 'код:',
           color: PALETTE.muted,
           marquee: false,
         },
@@ -1121,18 +1303,6 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
       draw?.();
     };
 
-    if (m.authConfig?.needsBootstrap) {
-      y = pushWrappedText(bodyItems, {
-        id: 'au-inv-boot',
-        x: x0,
-        y,
-        width: innerW,
-        text: 'первый запуск core — вставь ссылку или токен приглашения владельца:',
-        color: PALETTE.amber,
-      });
-      y++;
-    }
-
     bodyItems.push(
       {
         id: 'au-inv-lbl',
@@ -1140,7 +1310,7 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
         x: x0,
         y: y++,
         width: innerW,
-        text: 'ссылка или код приглашения:',
+        text: 'ссылка или код:',
         color: PALETTE.muted,
         marquee: false,
       },
@@ -1151,7 +1321,7 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
         y: y++,
         width: innerW,
         value: m.inviteInput || '',
-        placeholder: 'https://…/app/#inv_… или inv_…',
+        placeholder: 'inv_…',
         label: 'ссылка или код приглашения',
         maxLength: 320,
         onInput: (v) => {
@@ -1175,89 +1345,12 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
           disabled: Boolean(m.busy),
           onActivate: submitInvite,
         },
-      ],
-    });
-  } else if (activeTab === 'server' && hasDesktopServer) {
-    const curOrigin = m.currentCoreOrigin || normalizeOriginString(globalThis.location?.origin || '');
-    const submitServer = async () => {
-      if (m.busy) return;
-      const raw = String(m.serverInput || '').trim();
-      if (!raw) {
-        m.error = 'укажи адрес сервера core';
-        draw?.();
-        setTimeout(() => frame?.focus?.('au-server-in'), 0);
-        return;
-      }
-      m.busy = true;
-      m.error = '';
-      m.info = '';
-      draw?.();
-      try {
-        const res = await native.setCoreOrigin(raw);
-        const parsed = extractInviteFromInput(raw);
-        const nextLoc = res?.targetPath || (parsed?.token ? `/app/#${parsed.token}` : '/app/');
-        globalThis.location?.replace?.(nextLoc);
-      } catch (err) {
-        m.busy = false;
-        m.error = toUiLower(typeof err === 'string' ? err : err?.message || 'не удалось сменить сервер core');
-        draw?.();
-      }
-    };
-
-    if (curOrigin) {
-      y = pushWrappedText(bodyItems, {
-        id: 'au-srv-cur',
-        x: x0,
-        y,
-        width: innerW,
-        text: `текущий core: ${curOrigin}`,
-        color: PALETTE.dim,
-      });
-      y++;
-    }
-
-    bodyItems.push(
-      {
-        id: 'au-srv-lbl',
-        type: 'text',
-        x: x0,
-        y: y++,
-        width: innerW,
-        text: 'адрес сервера core:',
-        color: PALETTE.muted,
-        marquee: false,
-      },
-      {
-        id: 'au-server-in',
-        type: 'input',
-        x: x0,
-        y: y++,
-        width: innerW,
-        value: m.serverInput ?? curOrigin,
-        placeholder: 'https://core.example.com',
-        label: 'адрес сервера core',
-        maxLength: 260,
-        onInput: (v) => {
-          m.serverInput = v;
-          m.serverDirty = true;
-          clearFeedback();
-        },
-        onSubmit: submitServer,
-      }
-    );
-    y++;
-    y = pushButtonFlow(bodyItems, {
-      x0,
-      innerW,
-      y,
-      buttons: [
         {
-          id: 'au-srv-save',
-          text: m.busy ? '[переключение…]' : '[переключить]',
-          label: 'переключить сервер core',
-          positive: true,
+          id: 'au-inv-back',
+          text: '[← назад]',
+          label: 'выбрать другой способ входа',
           disabled: Boolean(m.busy),
-          onActivate: submitServer,
+          onActivate: goBackToPicker,
         },
       ],
     });
@@ -1310,11 +1403,20 @@ function buildLoginCodeModal(ctx, m, modalCloseBtn) {
     });
   }
 
+  const stageTitles = {
+    totp: 'вход · 2fa',
+    tg: 'вход · тг',
+    email: 'вход · почта',
+    invite: 'вход · приглашение',
+  };
+  const modalTitle = stageTitles[activeTab] || 'вход в Amadeus';
+
   return wrapInScrollableModalOverlay(ctx, m, modalCloseBtn, {
-    title: 'вход в Amadeus',
-    label: 'вход в Amadeus',
+    title: modalTitle,
+    label: modalTitle,
     bodyItems,
     contentRows: y + 1,
+    targetW: desiredW,
   });
 }
 
@@ -1457,7 +1559,7 @@ function buildInviteOnboardingModal(ctx, m, modalCloseBtn) {
           text: '[обычный вход]',
           label: 'перейти ко входу',
           onActivate: () => {
-            state.modal = { kind: 'login-code', authTab: 'totp', userPickedTab: true };
+            state.modal = { kind: 'login-code', authTab: '', userPickedTab: true };
             draw?.();
           },
         },
@@ -2061,6 +2163,9 @@ export function buildAuthModal(ctx, m, modalCloseBtn) {
   if (!m) return null;
   if (m.kind === 'auth-invite') {
     return buildInviteOnboardingModal(ctx, m, modalCloseBtn);
+  }
+  if (m.kind === 'auth-server') {
+    return buildServerModal(ctx, m, modalCloseBtn);
   }
   return buildLoginCodeModal(ctx, m, modalCloseBtn);
 }

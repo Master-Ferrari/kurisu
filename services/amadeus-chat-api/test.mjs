@@ -53,6 +53,7 @@ import "./test-collapsed-projects.mjs";
 import "./test-totp-qr.mjs";
 import "./test-email-sender.mjs";
 import "./test-auth-system.mjs";
+import "./test-auth-ui.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";

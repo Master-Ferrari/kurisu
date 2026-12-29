@@ -587,7 +587,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
   const noticesOverlay = buildNoticesModal(ctx, m, modalCloseBtn);
   if (noticesOverlay) return noticesOverlay;
 
-  if (m.kind === 'login-code' || m.kind === 'auth-invite') {
+  if (m.kind === 'login-code' || m.kind === 'auth-invite' || m.kind === 'auth-server') {
     return buildAuthModal(ctx, m, modalCloseBtn);
   }
 
