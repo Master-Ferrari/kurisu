@@ -37,15 +37,15 @@
     }
   },
   "ios": {
-    "version": "2.4.0",
-    "commit": "40cf6e2bba3fef3685524cc468b8848856c2f4c0",
-    "build": 7,
-    "tag": "amadeus-ios-7",
+    "version": "2.4.1",
+    "commit": "641fdf8109edab8a4a5f6a98845de34b60c8d8bd",
+    "build": 9,
+    "tag": "amadeus-ios-9",
     "files": {
       "Amadeus-iOS.ipa": {
-        "sha256": "1961046acf779f7118248590da42b2c970287678dd4e13d5ea5c762aea2e0364",
-        "size": 252037,
-        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-ios-7/Amadeus-iOS.ipa"
+        "sha256": "6d24f8d130872e01b84208334b0059579d57330ae8f4ca3ff84961b7a1c355fc",
+        "size": 256197,
+        "url": "https://github.com/Master-Ferrari/kurisu/releases/download/amadeus-ios-9/Amadeus-iOS.ipa"
       }
     }
   }
