@@ -412,22 +412,26 @@ test("buildMessageItems renders all system cards centered with full frame, shrin
     assert.ok(ln.x + ln.width <= longTop.x + longTop.width - 2);
   }
 
-  // 3. question_answer and mcp_decision share the same full centered frame with [···] in bottom border
+  // 3. question_answer and mcp_decision share the same full centered frame with [···] in bottom border (no spaces around buttons)
   const qaTop = built.items.find((it) => it.id === "mh-2");
   const qaMenu = built.items.find((it) => it.id === "mact-2");
   const qaBotL = built.items.find((it) => it.id === "mf-2-l");
   const qaBotR = built.items.find((it) => it.id === "mf-2-r");
   assert.ok(qaTop && qaMenu && qaBotL && qaBotR);
+  assert.ok(qaTop.text.includes("─ вопрос ─"), "title in top frame must keep spaces around text");
   assert.equal(qaTop.x, Math.floor((innerW - qaTop.width) / 2));
   assert.equal(qaMenu.y, qaBotL.y);
   assert.equal(qaMenu.y, qaBotR.y);
   assert.equal(qaBotL.x, qaTop.x);
   assert.equal(qaBotR.x + qaBotR.width, qaTop.x + qaTop.width);
+  assert.ok(!qaBotL.text.endsWith(" ") && !qaBotR.text.startsWith(" "), "buttons in bottom frame must not have spaces around them");
+  assert.equal(qaBotL.x + qaBotL.width, qaMenu.x);
+  assert.equal(qaMenu.x + qaMenu.width, qaBotR.x);
 
   const mcpTop = built.items.find((it) => it.id === "mh-3");
   assert.ok(mcpTop && mcpTop.width < maxSysW && mcpTop.text.includes(" доступ к мсп "));
 
-  // 4. Event card has [настроить] centered in bottom border
+  // 4. Event card has [настроить] centered in bottom border without padding spaces
   const evTop = built.items.find((it) => it.id === "ev-5-top");
   const evBtn = built.items.find((it) => it.id === "ev-5-cfg");
   const evBotL = built.items.find((it) => it.id === "ev-5-bot-l");
@@ -437,6 +441,9 @@ test("buildMessageItems renders all system cards centered with full frame, shrin
   assert.equal(evBtn.y, evBotR.y);
   assert.equal(evBotL.x, evTop.x);
   assert.equal(evBotR.x + evBotR.width, evTop.x + evTop.width);
+  assert.ok(!evBotL.text.endsWith(" ") && !evBotR.text.startsWith(" "));
+  assert.equal(evBotL.x + evBotL.width, evBtn.x);
+  assert.equal(evBtn.x + evBtn.width, evBotR.x);
   evBtn.onActivate();
   assert.equal(cfgOpened, true);
 
@@ -449,7 +456,7 @@ test("buildMessageItems renders all system cards centered with full frame, shrin
   const chatWaitTop = built.items.find((it) => it.id === "wait-7-top");
   assert.ok(chatWaitTop && chatWaitTop.text.includes(" ожидание · 1/2 ") && chatWaitTop.x === Math.floor((innerW - chatWaitTop.width) / 2));
 
-  // 6. Transfer card is last in messages, so when pendingEvents/pendingWaits are absent, [отмена] appears in bottom border
+  // 6. Transfer card is last in messages, so when pendingEvents/pendingWaits are absent, [отмена] appears in bottom border without spaces
   const builtTransferOnly = buildMessageItems(
     {
       state: { ...state, pendingEvents: [], pendingWaits: [] },
@@ -476,6 +483,9 @@ test("buildMessageItems renders all system cards centered with full frame, shrin
   const trBotL = builtTransferOnly.items.find((it) => it.id === "compact-4-bot-l");
   const trBotR = builtTransferOnly.items.find((it) => it.id === "compact-4-bot-r");
   assert.ok(trBtn && trBotL && trBotR && trBtn.y === trBotL.y && trBtn.y === trBotR.y);
+  assert.ok(!trBotL.text.endsWith(" ") && !trBotR.text.startsWith(" "));
+  assert.equal(trBotL.x + trBotL.width, trBtn.x);
+  assert.equal(trBtn.x + trBtn.width, trBotR.x);
   trBtn.onActivate();
   assert.equal(cancelCalled, true);
 });

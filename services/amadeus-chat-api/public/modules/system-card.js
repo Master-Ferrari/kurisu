@@ -28,7 +28,7 @@ export function buildSystemCardFrameMetrics(trackW, maxBoxW, title, contentW, fo
   const titleMinW = fittedTitle ? textWidth(fittedTitle) + 6 : 6;
   const btns = Array.isArray(footerButtons) ? footerButtons.filter(Boolean) : [];
   const btnsTotalW = btns.reduce((acc, b, i) => acc + (b.width ?? textWidth(b.text || '')) + (i ? 1 : 0), 0);
-  const btnMinW = btns.length ? btnsTotalW + 6 : 0;
+  const btnMinW = btns.length ? btnsTotalW + 4 : 0;
   const clampedContentW = Math.max(0, Math.min(maxInnerW, Math.ceil(Number(contentW) || 0)));
   const boxW = Math.min(safeMaxBoxW, Math.max(10, clampedContentW + 4, titleMinW, btnMinW));
   const innerW = Math.max(1, boxW - 4);
@@ -64,12 +64,10 @@ export function emitSystemCardBottom(items, { botId, boxX, boxW, y, railColor, b
     });
     return y;
   }
-  const padSpaces = boxW - 2 - btnsTotalW >= 4 ? 1 : 0;
-  const spanW = btnsTotalW + padSpaces * 2;
-  const remBot = Math.max(0, boxW - 2 - spanW);
+  const remBot = Math.max(0, boxW - 2 - btnsTotalW);
   const leftBot = Math.floor(remBot / 2);
   const rightBot = remBot - leftBot;
-  const leftTxt = '╰' + '─'.repeat(leftBot) + (padSpaces ? ' ' : '');
+  const leftTxt = '╰' + '─'.repeat(leftBot);
   const leftW = textWidth(leftTxt);
   items.push({
     id: `${botId}-l`,
@@ -89,7 +87,7 @@ export function emitSystemCardBottom(items, { botId, boxX, boxW, y, railColor, b
         x: bx,
         y,
         width: 1,
-        text: ' ',
+        text: '─',
         color: railColor,
       });
       bx += 1;
@@ -98,7 +96,7 @@ export function emitSystemCardBottom(items, { botId, boxX, boxW, y, railColor, b
     items.push({ ...btn, x: bx, y, width: bw });
     bx += bw;
   });
-  const rightTxt = (padSpaces ? ' ' : '') + '─'.repeat(rightBot) + '╯';
+  const rightTxt = '─'.repeat(rightBot) + '╯';
   items.push({
     id: `${botId}-r`,
     type: 'text',
