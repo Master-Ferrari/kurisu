@@ -499,7 +499,10 @@ test("UI modules expose (переместить?), (перенести диал�
   assert.equal(trBox?.dividers, undefined);
   assert.equal(overlay.items.some((it) => it.id === "tr-src"), false);
   const trHint = overlay.items.find((it) => it.id === "tr-hint");
-  assert.equal(trHint?.text, "переезд сбрасывает только kv-кэш");
+  const hints = overlay.items.filter((it) => it.id?.startsWith("tr-hint"));
+  assert.equal(hints.length, 2);
+  assert.equal(hints.map((it) => it.text).join(" "), "переносятся только сообщения, вложения и параметры чата");
+  assert.equal(hints[1].y, trHint.y + 1);
   for (const id of ["tr-node", "tr-engine", "tr-model", "tr-think", "tr-ok"]) {
     assert.ok(overlay.items.some((it) => it.id === id), `missing ${id} in transfer-dialog modal`);
   }
@@ -509,7 +512,7 @@ test("UI modules expose (переместить?), (перенести диал�
   assert.equal(trNode.y, 1);
   assert.equal(trModel.y, 2);
   assert.equal(trHint.y, 3);
-  assert.equal(overlay.height, 5);
+  assert.equal(overlay.height, 6);
 
   const narrowOverlay = buildModalOverlay({
     state: { ...mockState, cols: 34, rows: 36 },
@@ -521,7 +524,7 @@ test("UI modules expose (переместить?), (перенести диал�
     .filter((it) => String(it.id || "").startsWith("tr-hint"))
     .map((it) => it.text)
     .join(" ");
-  assert.equal(narrowHintText, "переезд сбрасывает только kv-кэш");
+  assert.equal(narrowHintText, "переносятся только сообщения, вложения и параметры чата");
 
   // Committed transfer notice (followed by a user message) must NOT show (отмена) button
   const scrollCommitted = buildMessageItems(

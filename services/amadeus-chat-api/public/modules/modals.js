@@ -2040,8 +2040,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     const hint = unavailable
       ? (!state.nodes ? 'загрузка нод…' : isAutoNode ? 'нет подходящих нод в сети' : !node?.online ? 'нода недоступна' : 'загрузка моделей…')
-      : 'переезд сбрасывает только kv-кэш';
-    const hintLines = wrapWords(hint, fieldWidth).slice(0, 3);
+      : 'переносятся только сообщения, вложения и параметры чата';
+    const hintLines = wrapWords(hint, fieldWidth);
 
     const nodeY = 1;
     const engineY = paired ? nodeY : nodeY + 1;
