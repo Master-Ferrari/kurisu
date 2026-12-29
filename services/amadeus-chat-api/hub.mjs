@@ -49,8 +49,21 @@ export function checkIndex({ manifest, signature }, key, floor = 0, expectedChan
   if (manifest.schema !== 1 || !Number.isSafeInteger(manifest.sequence) || manifest.sequence < floor ||
       !Number.isSafeInteger(manifest.web.version) || manifest.web.minCoreProtocol !== 1)
     fail("unsupported or stale hub release");
-  if (expectedChannel && manifest.channel !== undefined && manifest.channel !== null) {
-    if (manifest.channel !== expectedChannel) fail("hub channel mismatch");
+  if (expectedChannel && manifest.channel !== expectedChannel) {
+    fail("hub channel mismatch");
+  }
+  if (manifest.installers !== undefined && manifest.installers !== null) {
+    if (typeof manifest.installers !== "object" || Array.isArray(manifest.installers)) {
+      fail("unsupported installer hub release");
+    }
+    for (const k of ["core", "node", "workspace"]) {
+      const inst = manifest.installers[k];
+      if (inst !== undefined && inst !== null) {
+        if (!validHash(inst.sha256) || !Number.isSafeInteger(inst.size) || inst.size < 1 || inst.size > 4 * 1024 ** 2) {
+          fail("unsupported installer hub release");
+        }
+      }
+    }
   }
   if (manifest.core !== undefined && manifest.core !== null) {
     const c = manifest.core;
@@ -242,6 +255,8 @@ export function createHub(dir, transport = fetch, opts = {}) {
     const next = checkIndex(JSON.parse(raw), key, index?.sequence, channel);
     if (index && next.web.version < index.web.version) fail("web rollback");
     if (index?.core && next.core && next.core.version < index.core.version) fail("core rollback");
+    if (index?.node && next.node && next.node.version < index.node.version) fail("node rollback");
+    if (index?.workspace && next.workspace && next.workspace.version < index.workspace.version) fail("workspace rollback");
     // Core-first rule: only unpack & serve new web AFTER Core itself matches the bundle's CORE_VERSION.
     const needsCore = isCoreSupported() && next.core && next.core.version > currentCoreVersion;
     const web = next.web;
@@ -450,10 +465,42 @@ export function createHub(dir, transport = fetch, opts = {}) {
     onUpdate = typeof fn === "function" ? fn : null;
     if (enabled() && index) notifyListeners();
   }
+  function desktopInstallerMeta(artifactFile) {
+    if (!enabled() || !index || coreNeedsUpdate() || !dir || typeof artifactFile !== "string" || !artifactFile) {
+      return null;
+    }
+    try {
+      const indexFile = file("index");
+      if (!fs.existsSync(indexFile)) return null;
+      const parsed = JSON.parse(fs.readFileSync(indexFile, "utf8"));
+      if (!parsed || typeof parsed !== "object" || typeof parsed.signature !== "string") return null;
+      checkIndex(parsed, key, 0, config.autoUpdate);
+      const nativeMap = parsed.manifest?.native;
+      if (!nativeMap || typeof nativeMap !== "object" || !Object.hasOwn(nativeMap, artifactFile)) {
+        return null;
+      }
+      const spec = nativeMap[artifactFile];
+      if (!spec || !validHash(spec.sha256) || !Number.isSafeInteger(spec.size) || spec.size < 1) {
+        return null;
+      }
+      return {
+        mode: "hub",
+        manifestRaw: JSON.stringify(parsed.manifest),
+        signature: parsed.signature,
+        officialKeyUsed: key === officialKey,
+        desktopVersion: parsed.manifest.desktop || null,
+        artifactName: artifactFile,
+        artifact: spec,
+      };
+    } catch {
+      return null;
+    }
+  }
 
   return {
     start, stop, configure, webRoot, artifact, catalog, refresh, nodeRelease, workspaceRelease, workspaceVersion,
     coreStatus, coreNeedsUpdate, prepareCoreUpdate, cancelCoreUpdate, requestRestartMarker, setUpdateListener,
+    desktopInstallerMeta,
     updateMode: () => config.updateMode,
     autoUpdate: () => config.autoUpdate,
     release: () => enabled() && index && !coreNeedsUpdate()

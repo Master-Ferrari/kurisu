@@ -24,7 +24,7 @@ test("web pages: served bridge and shell compile as browser scripts", async (t) 
   }
 });
 
-function makeFixture(t, { maxPageAssetsBytes } = {}) {
+function makeFixture(t, { maxPageAssetsBytes, pageApiRateLimitPerMin, clock } = {}) {
   const db = new DatabaseSync(":memory:");
   const pagesDbRoot = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-page-db-"));
   const pagesAssetsRoot = fs.mkdtempSync(path.join(os.tmpdir(), "amadeus-page-assets-"));
@@ -45,6 +45,8 @@ function makeFixture(t, { maxPageAssetsBytes } = {}) {
     pagesDbRoot,
     pagesAssetsRoot,
     ...(maxPageAssetsBytes ? { maxPageAssetsBytes } : {}),
+    ...(pageApiRateLimitPerMin !== undefined ? { pageApiRateLimitPerMin } : {}),
+    ...(clock ? { clock } : {}),
     resolveOwnerUsername: async (owner) => (users.has(owner) ? `@${users.get(owner)}` : owner),
     lookupUsernameOwner: (h) => byHandle.get(String(h || "").replace(/^@+/, "").toLowerCase()) || null,
     resolveTargetIdentity: async (raw) => {
@@ -1005,4 +1007,376 @@ test("pages MCP: publish_page(htmlPath) and upload_page_asset(filePath) stream d
   const delData = JSON.parse(delResp.result.content[0].text);
   assert.equal(delData.deleted, true);
   assert.equal(delData.usage.count, 1);
+});
+
+test("web pages security: protects _amadeus_shared_* from client /sql, limits SQLite VM steps, isolates anon shared clocks, strips __proto__, and rate-limits /_page-api", async (t) => {
+  const { wa, req } = makeFixture(t);
+
+  const sharedHtml = `<!doctype html>
+<html>
+<head>
+  <script type="application/amadeus-shared">
+    export const initialState = { ticks: 0, protoCheck: null };
+
+    export function anonTick(state, args, ctx) {
+      const next = structuredClone(state);
+      next.ticks += Math.max(1, Math.min(5, Number(args?.delta || 1)));
+      next.protoCheck = {
+        hasOwnProto: Object.prototype.hasOwnProperty.call(args, "__proto__"),
+        polluted: ({}).polluted === true || args?.polluted === true,
+        at: ctx.now,
+      };
+      return next;
+    }
+  </script>
+</head>
+<body><p>public shared</p></body>
+</html>`;
+
+  // Explicitly open sqlWriteAccess to "public" so client /sql & /batch are active (dml for anon, ddl for owner)
+  const created = await wa.manage("10001", {
+    operation: "publish",
+    slug: "shared-sec",
+    html: sharedHtml,
+    sqlEnabled: true,
+    sqlWriteAccess: "public",
+  });
+  const pageId = created.page.id;
+
+  // Initialize _amadeus_shared_* tables
+  const syncInit = await req("GET", `/_page-api/${pageId}/sync`);
+  assert.equal(syncInit.status, 200);
+  const serverNow = syncInit.json.serverNow;
+
+  // Owner creates a normal user table via manage("sql")
+  await wa.manage("10001", {
+    operation: "sql",
+    id: pageId,
+    sql: "CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL)",
+  });
+
+  // Normal table works via client /sql
+  const okInsert = await req("POST", `/_page-api/${pageId}/sql`, {
+    body: { sql: "INSERT INTO items (label) VALUES (?)", params: ["visible"] },
+  });
+  assert.equal(okInsert.status, 200);
+
+  // Client /sql and /batch MUST deny any access to _amadeus_shared_* (ro, dml, and even owner ddl!)
+  for (const badSql of [
+    "SELECT * FROM _amadeus_shared_state",
+    "SELECT * FROM _AMADEUS_SHARED_CLOCKS",
+    "SELECT * FROM _amadeus_shared_acks",
+    "INSERT INTO _amadeus_shared_clocks (user_id, last_ts) VALUES ('anon', 9999999999999)",
+    "UPDATE _amadeus_shared_state SET state_json = '{}' WHERE id = 1",
+    "DELETE FROM _amadeus_shared_acks",
+  ]) {
+    await assert.rejects(
+      () => req("POST", `/_page-api/${pageId}/sql`, { body: { sql: badSql } }),
+      { status: 403 },
+      `expected 403 on anon /sql: ${badSql}`
+    );
+  }
+  await assert.rejects(
+    () =>
+      req("POST", `/_page-api/${pageId}/batch`, {
+        headers: { "x-amadeus-page-user": "10001" },
+        body: {
+          statements: [{ sql: "SELECT * FROM _amadeus_shared_state" }],
+        },
+      }),
+    { status: 403 }
+  );
+  await assert.rejects(
+    () =>
+      req("POST", `/_page-api/${pageId}/sql`, {
+        headers: { "x-amadeus-page-user": "10001" },
+        body: { sql: "DROP TABLE _amadeus_shared_state" },
+      }),
+    { status: 403 }
+  );
+
+  // SQLite VM progress handler stops runaway WITH RECURSIVE CPU burn quickly (< 2s)
+  const t0 = Date.now();
+  await assert.rejects(
+    () =>
+      req("POST", `/_page-api/${pageId}/sql`, {
+        body: {
+          sql: "WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 100000000) SELECT sum(x) FROM c",
+        },
+      }),
+    { status: 400 }
+  );
+  assert.ok(Date.now() - t0 < 2500, "recursive query should abort promptly via progress handler");
+
+  // Anonymous visitor 1 sending clientNow = serverNow + 9500 MUST NOT block anonymous visitor 2!
+  const anon1 = await req("POST", `/_page-api/${pageId}/sync`, {
+    body: {
+      baseRev: 0,
+      actions: [{ id: "anon_future_01", fn: "anonTick", args: { delta: 2 }, clientNow: serverNow + 9500 }],
+    },
+  });
+  assert.equal(anon1.status, 200);
+  assert.equal(anon1.json.acks[0].ok, true);
+  assert.equal(anon1.json.state.ticks, 2);
+
+  // Send raw payload containing own "__proto__" key from anonymous visitor 2 with normal/earlier clientNow
+  const rawProtoPayload =
+    `{"baseRev":1,"actions":[{"id":"anon_normal_02","fn":"anonTick","clientNow":${serverNow - 400},"args":{"delta":3,"__proto__":{"polluted":true}}}]}`;
+  const urlObj = new URL(`/_page-api/${pageId}/sync`, "http://127.0.0.1");
+  const rawStream = Readable.from([Buffer.from(rawProtoPayload, "utf8")]);
+  rawStream.method = "POST";
+  rawStream.url = urlObj.pathname;
+  rawStream.headers = { "content-type": "application/json" };
+  let rawBodyOut = "";
+  let rawStatus = 0;
+  await wa.serve(
+    rawStream,
+    {
+      writeHead(s) {
+        rawStatus = s;
+        return this;
+      },
+      end(c = "") {
+        rawBodyOut = Buffer.isBuffer(c) ? c.toString("utf8") : String(c);
+      },
+    },
+    urlObj.pathname,
+    urlObj
+  );
+  assert.equal(rawStatus, 200);
+  const anon2Json = JSON.parse(rawBodyOut);
+  assert.equal(anon2Json.acks[0].ok, true);
+  assert.equal(anon2Json.state.ticks, 5);
+  assert.equal(anon2Json.state.protoCheck.hasOwnProto, false);
+  assert.equal(anon2Json.state.protoCheck.polluted, false);
+
+  // Per-IP rate-limit on /_page-api/<id>/{sql,batch,rpc,sync}
+  const rlFix = makeFixture(t, { pageApiRateLimitPerMin: 3 });
+  const rlPage = await rlFix.wa.manage("10001", {
+    operation: "publish",
+    slug: "rl-demo",
+    html: "<html><body>rl</body></html>",
+    sqlEnabled: true,
+  });
+  for (let i = 0; i < 3; i++) {
+    const r = await rlFix.req("POST", `/_page-api/${rlPage.page.id}/sql`, {
+      headers: { "x-amadeus-client-ip": "198.51.100.10" },
+      body: { sql: "SELECT 1 AS ok" },
+    });
+    assert.equal(r.status, 200);
+  }
+  const blockedRl = await rlFix.req("POST", `/_page-api/${rlPage.page.id}/sql`, {
+    headers: { "x-amadeus-client-ip": "198.51.100.10" },
+    body: { sql: "SELECT 1 AS ok" },
+  });
+  assert.equal(blockedRl.status, 429);
+  // Different IP is unaffected
+  const otherIp = await rlFix.req("POST", `/_page-api/${rlPage.page.id}/sql`, {
+    headers: { "x-amadeus-client-ip": "198.51.100.11" },
+    body: { sql: "SELECT 1 AS ok" },
+  });
+  assert.equal(otherIp.status, 200);
+});
+
+test("web pages security: update auto-switches sql_write_access from owner to rpc on amadeus-server, and hides metadata of private pages", async (t) => {
+  const { wa, req } = makeFixture(t);
+
+  // 1. Initially plain HTML with sqlEnabled: true -> defaults to sqlWriteAccess: "owner"
+  const initial = await wa.manage("10001", {
+    operation: "publish",
+    slug: "upgrade-to-rpc",
+    html: "<!doctype html><html><body>plain v1</body></html>",
+    sqlEnabled: true,
+  });
+  assert.equal(initial.page.sqlWriteAccess, "owner");
+  const openSelect = await req("POST", `/_page-api/${initial.page.id}/sql`, {
+    body: { sql: "SELECT 42 AS n" },
+  });
+  assert.equal(openSelect.status, 200);
+
+  // 2. Update adds <script type="application/amadeus-server"> without explicit sqlWriteAccess -> auto-locks to "rpc"
+  const upgraded = await wa.manage("10001", {
+    operation: "update",
+    id: initial.page.id,
+    html: `<!doctype html><html><head><script type="application/amadeus-server">
+      export async function ping() { return { ok: true }; }
+    </script></head><body>rpc v2</body></html>`,
+  });
+  assert.equal(upgraded.page.sqlWriteAccess, "rpc");
+
+  const lockedSelect = await req("POST", `/_page-api/${initial.page.id}/sql`, {
+    body: { sql: "SELECT 42 AS n" },
+  });
+  assert.equal(lockedSelect.status, 403);
+
+  const rpcCall = await req("POST", `/_page-api/${initial.page.id}/rpc`, {
+    body: { fn: "ping", args: {} },
+  });
+  assert.equal(rpcCall.status, 200);
+  assert.deepEqual(rpcCall.json.result, { ok: true });
+
+  // 3. Private page hides sqlEnabled, sqlWriteAccess, and private title on /_page-api/<id>/me and gate HTML
+  const secretTitle = "TopSecretInternalRoadmap2027";
+  const priv = await wa.manage("10001", {
+    operation: "publish",
+    slug: "roadmap",
+    title: secretTitle,
+    html: "<html><body>secret</body></html>",
+    viewAccess: "approved",
+    approvedUsers: ["@bob"],
+    sqlEnabled: true,
+    sqlWriteAccess: "rpc",
+  });
+
+  const anonMe = await req("GET", `/_page-api/${priv.page.id}/me`);
+  assert.equal(anonMe.status, 200);
+  assert.equal(anonMe.json.canView, false);
+  assert.equal(anonMe.json.sqlEnabled, undefined);
+  assert.equal(anonMe.json.sqlWriteAccess, undefined);
+  assert.equal(anonMe.json.title, undefined);
+  assert.doesNotMatch(anonMe.body, /TopSecretInternalRoadmap2027/);
+
+  const charlieMe = await req("GET", `/_page-api/${priv.page.id}/me`, {
+    headers: { "x-amadeus-page-user": "30003" },
+  });
+  assert.equal(charlieMe.status, 200);
+  assert.equal(charlieMe.json.canView, false);
+  assert.equal(charlieMe.json.sqlEnabled, undefined);
+  assert.equal(charlieMe.json.sqlWriteAccess, undefined);
+
+  const anonGate = await req("GET", "/alice/roadmap");
+  assert.equal(anonGate.status, 200);
+  assert.doesNotMatch(anonGate.body, /TopSecretInternalRoadmap2027/);
+  assert.match(anonGate.body, /<title>@alice\/roadmap · вход · Amadeus<\/title>/);
+
+  const charlieGate = await req("GET", "/alice/roadmap", {
+    headers: { "x-amadeus-page-user": "30003" },
+  });
+  assert.equal(charlieGate.status, 403);
+  assert.doesNotMatch(charlieGate.body, /TopSecretInternalRoadmap2027/);
+
+  // Approved user (bob) sees full /me and real shell title
+  const bobMe = await req("GET", `/_page-api/${priv.page.id}/me`, {
+    headers: { "x-amadeus-page-user": "20002" },
+  });
+  assert.equal(bobMe.status, 200);
+  assert.equal(bobMe.json.canView, true);
+  assert.equal(bobMe.json.sqlEnabled, true);
+  assert.equal(bobMe.json.sqlWriteAccess, "rpc");
+
+  const bobShell = await req("GET", "/alice/roadmap", {
+    headers: { "x-amadeus-page-user": "20002" },
+  });
+  assert.equal(bobShell.status, 200);
+  assert.match(bobShell.body, /TopSecretInternalRoadmap2027/);
+});
+
+test("perimeter hardening: telegram-poller throttles unauthorized 'нет доступа' replies and client routes protect all HTML assets from framing", async () => {
+  const { createTelegramPoller } = await import("./telegram-poller.mjs");
+  const { handleClientRoutes } = await import("./routes/clients.mjs");
+
+  // 1. Telegram poller 60s per-user cooldown on unauthorized "нет доступа"
+  let now = 1_750_000_000_000;
+  const sent = [];
+  const poller = createTelegramPoller({
+    db: {
+      upsertTgUser() {},
+      getTgKv: () => null,
+      setTgKv() {},
+    },
+    adminService: {
+      getAllowList: () => ["10001"],
+    },
+    accessRequests: {
+      findPending: () => null,
+    },
+    getBotToken: () => "123456:FAKE_TOKEN",
+    clock: () => now,
+    fetchImpl: async (url, init = {}) => {
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      sent.push({ url: String(url), body });
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, result: { message_id: sent.length } };
+        },
+      };
+    },
+  });
+
+  const makeDm = (uid, text, id) => ({
+    update_id: id,
+    message: {
+      message_id: id,
+      from: { id: Number(uid), is_bot: false, username: `u${uid}`, first_name: "Spammer" },
+      chat: { id: Number(uid), type: "private" },
+      text,
+    },
+  });
+
+  for (let i = 1; i <= 5; i++) {
+    await poller.processUpdate(makeDm("999111", `spam ${i}`, i));
+    now += 1000;
+  }
+  assert.equal(sent.filter((s) => s.body.chat_id === "999111").length, 1);
+  assert.equal(sent[0].body.text, "нет доступа");
+
+  // Another unauthorized user is tracked independently
+  await poller.processUpdate(makeDm("999222", "/start", 10));
+  assert.equal(sent.filter((s) => s.body.chat_id === "999222").length, 1);
+
+  // After 60s cooldown expires, user 999111 gets one fresh "нет доступа"
+  now += 60_000;
+  await poller.processUpdate(makeDm("999111", "/start", 11));
+  assert.equal(sent.filter((s) => s.body.chat_id === "999111").length, 2);
+
+  // 2. Client routes add X-Frame-Options: DENY and frame-ancestors 'none' to ALL HTML files under /app/clients/*
+  const fakeRegistry = {
+    readPublishedFile(id, relPath) {
+      if (id !== "demo") return null;
+      if (relPath === "sub/extra.html") {
+        return { relPath, contentType: "text/html; charset=utf-8", content: "<html><body>sub</body></html>", meta: {} };
+      }
+      if (relPath === "app.js") {
+        return { relPath, contentType: "application/javascript; charset=utf-8", content: "console.log(1);", meta: {} };
+      }
+      return null;
+    },
+    readDraftFile(_owner, id, relPath) {
+      return this.readPublishedFile(id, relPath);
+    },
+  };
+
+  async function reqClient(pathname) {
+    const out = { status: 0, headers: {}, body: "" };
+    await handleClientRoutes({
+      req: { method: "GET", headers: {} },
+      res: {
+        writeHead(s, h = {}) {
+          out.status = s;
+          out.headers = h;
+          return this;
+        },
+        end(b = "") {
+          out.body = String(b);
+        },
+      },
+      pathname,
+      urlObj: new URL(pathname, "http://127.0.0.1"),
+      owner: "10001",
+      clientsRegistry: fakeRegistry,
+    });
+    return out;
+  }
+
+  for (const htmlPath of ["/app/clients/demo/sub/extra.html", "/app/clients/draft/demo/sub/extra.html"]) {
+    const r = await reqClient(htmlPath);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers["X-Frame-Options"], "DENY");
+    assert.equal(r.headers["Content-Security-Policy"], "frame-ancestors 'none'");
+  }
+  const jsRes = await reqClient("/app/clients/demo/app.js");
+  assert.equal(jsRes.status, 200);
+  assert.equal(jsRes.headers["X-Frame-Options"], undefined);
 });

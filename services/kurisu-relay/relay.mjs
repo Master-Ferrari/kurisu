@@ -97,13 +97,29 @@ function endpoint(handler) {
 
 function parseCookies(header) {
   const out = {};
-  if (typeof header !== 'string') return out;
-  for (const part of header.split(';')) {
+  const raw = Array.isArray(header) ? header.join('; ') : header;
+  if (typeof raw !== 'string') return out;
+  for (const part of raw.split(';')) {
     const idx = part.indexOf('=');
     if (idx <= 0) continue;
     out[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
   }
   return out;
+}
+
+function getCookieValues(header, name) {
+  const values = [];
+  const raw = Array.isArray(header) ? header.join('; ') : header;
+  if (typeof raw !== 'string' || !raw) return values;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === name) {
+      const val = part.slice(idx + 1).trim();
+      if (val) values.push(val);
+    }
+  }
+  return values;
 }
 
 export function isCanonicalRequestUrl(rawUrl) {
@@ -324,8 +340,14 @@ export function isHttpsRequest(req, env = process.env) {
 
 export function cookieSecureAttr(req, env = process.env) {
   if (isCoreLanEnabled(env) && req && !isHttpsRequest(req, env)) {
-    const host = extractRequestHost(req?.headers?.host);
-    if (!host || isPrivateOrLocalHost(host)) return '';
+    const rawHost = req?.headers?.host;
+    if (rawHost !== undefined) {
+      const host = extractRequestHost(rawHost);
+      if (host && isPrivateOrLocalHost(host)) return '';
+    } else {
+      const remote = normalizeRemoteIp(req?.socket?.remoteAddress);
+      if (remote && isPrivateOrLocalHost(remote)) return '';
+    }
   }
   return '; Secure';
 }
@@ -615,25 +637,51 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
     return null;
   }
 
+  const COOKIE_SPECS = {
+    amadeus_app: { domain: 'amadeus-app-v2', v1: signAppCookieV1, scope: 'app' },
+    amadeus_admin: { domain: 'amadeus-admin-v2', v1: signAppCookieV1, scope: 'admin' },
+    amadeus_page: { domain: 'amadeus-page-v2', v1: signPageCookieV1, scope: 'page' },
+    amadeus_controller: { domain: 'amadeus-controller-v2', v1: null, scope: 'controller' },
+  };
+
+  function verifyNamedCookieFirst(cookieHeader, name) {
+    const spec = COOKIE_SPECS[name];
+    if (!spec) return null;
+    for (const rawVal of getCookieValues(cookieHeader, name)) {
+      const info = parseSignedCookie(rawVal, spec.domain, spec.v1);
+      if (info) return { ...info, scope: spec.scope };
+    }
+    return null;
+  }
+
+  function verifyNamedCookieAll(cookieHeader, name) {
+    const spec = COOKIE_SPECS[name];
+    if (!spec) return [];
+    const out = [];
+    for (const rawVal of getCookieValues(cookieHeader, name)) {
+      const info = parseSignedCookie(rawVal, spec.domain, spec.v1);
+      if (info) out.push({ ...info, scope: spec.scope });
+    }
+    return out;
+  }
+
   function verifyAppCookieInfo(req) {
-    const cookies = parseCookies(req.headers.cookie);
-    const info = parseSignedCookie(cookies.amadeus_app, 'amadeus-app-v2', signAppCookieV1);
-    return info ? { ...info, scope: 'app' } : null;
+    return verifyNamedCookieFirst(req?.headers?.cookie, 'amadeus_app');
   }
 
   function verifyAdminCookieInfo(req) {
-    const cookies = parseCookies(req.headers.cookie);
-    const adminInfo = parseSignedCookie(cookies.amadeus_admin, 'amadeus-admin-v2', signAppCookieV1);
-    if (adminInfo) return { ...adminInfo, scope: 'admin' };
+    const adminInfo = verifyNamedCookieFirst(req?.headers?.cookie, 'amadeus_admin');
+    if (adminInfo) return adminInfo;
     // Seamless access to /app/admin/* for admins already signed into /app/ (SameSite=Strict)
-    const appInfo = parseSignedCookie(cookies.amadeus_app, 'amadeus-app-v2', signAppCookieV1);
-    return appInfo ? { ...appInfo, scope: 'app' } : null;
+    return verifyNamedCookieFirst(req?.headers?.cookie, 'amadeus_app');
   }
 
   function verifyPageCookieInfo(req) {
-    const cookies = parseCookies(req.headers.cookie);
-    const info = parseSignedCookie(cookies.amadeus_page, 'amadeus-page-v2', signPageCookieV1);
-    return info ? { ...info, scope: 'page' } : null;
+    return verifyNamedCookieFirst(req?.headers?.cookie, 'amadeus_page');
+  }
+
+  function verifyControllerCookieInfo(req) {
+    return verifyNamedCookieFirst(req?.headers?.cookie, 'amadeus_controller');
   }
 
   function verifyAppCookie(req) {
@@ -851,6 +899,7 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         }
       });
       res.on('close', () => { if (!res.writableEnded) upstream.destroy(); });
+      req.on('error', () => { upstream.destroy(); });
       req.pipe(upstream);
       return;
     }
@@ -1096,10 +1145,14 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         if (mappedPath.startsWith('/admin/auth/') && req.method === 'POST') {
           enforceBrowserCsrf(req);
           if (mappedPath === '/admin/auth/logout') {
-            const cur = verifyAdminCookieInfo(req);
-            if (cur?.owner && cur.sid && cur.sid !== '0') {
-              revokedSids.add(cur.sid);
-              await callChatApiJson('POST', '/internal/auth/logout', { owner: cur.owner, sessionId: cur.sid }).catch(() => {});
+            for (const cur of [
+              ...verifyNamedCookieAll(req?.headers?.cookie, 'amadeus_admin'),
+              ...verifyNamedCookieAll(req?.headers?.cookie, 'amadeus_app'),
+            ]) {
+              if (cur?.owner && cur.sid && cur.sid !== '0') {
+                revokedSids.add(cur.sid);
+                await callChatApiJson('POST', '/internal/auth/logout', { owner: cur.owner, sessionId: cur.sid }).catch(() => {});
+              }
             }
             res.writeHead(200, {
               'Content-Type': 'application/json',
@@ -1241,9 +1294,11 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
         }
         if (urlPath === '/app/logout' && req.method === 'POST') {
           enforceBrowserCsrf(req);
-          const curApp = verifyAppCookieInfo(req);
-          const curAdm = verifyAdminCookieInfo(req);
-          for (const cur of [curApp, curAdm]) {
+          const allMatched = [
+            ...verifyNamedCookieAll(req?.headers?.cookie, 'amadeus_app'),
+            ...verifyNamedCookieAll(req?.headers?.cookie, 'amadeus_admin'),
+          ];
+          for (const cur of allMatched) {
             if (cur?.owner && cur.sid && cur.sid !== '0') {
               revokedSids.add(cur.sid);
               await callChatApiJson('POST', '/internal/auth/logout', { owner: cur.owner, sessionId: cur.sid }).catch(() => {});
@@ -1595,10 +1650,11 @@ export function createRelay({adminKey, dataDir, clock = Date.now, rules, allowed
           return;
         }
         if (urlPath === '/_page-api/auth/logout') {
-          const curPage = verifyPageCookieInfo(req);
-          if (curPage?.owner && curPage.sid && curPage.sid !== '0') {
-            revokedSids.add(curPage.sid);
-            await callChatApiJson('POST', '/internal/auth/logout', { owner: curPage.owner, sessionId: curPage.sid }).catch(() => {});
+          for (const curPage of verifyNamedCookieAll(req?.headers?.cookie, 'amadeus_page')) {
+            if (curPage?.owner && curPage.sid && curPage.sid !== '0') {
+              revokedSids.add(curPage.sid);
+              await callChatApiJson('POST', '/internal/auth/logout', { owner: curPage.owner, sessionId: curPage.sid }).catch(() => {});
+            }
           }
           res.writeHead(200, {
             'Content-Type': 'application/json',

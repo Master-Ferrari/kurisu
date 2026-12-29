@@ -44,8 +44,10 @@ fi
 
 saved_name=$(read_env_value AMADEUS_WORKSPACE_NAME "$dest/.env")
 saved_volume=$(read_env_value AMADEUS_WORKSPACE_VOLUME "$dest/.env")
+saved_host_gw=$(read_env_value AMADEUS_ALLOW_HOST_GATEWAY "$dest/.env")
 ws_name=${AMADEUS_WORKSPACE_NAME:-${saved_name:-amadeus-workspace}}
 ws_volume=${AMADEUS_WORKSPACE_VOLUME:-${saved_volume:-${ws_name}_data}}
+allow_host_gw=${AMADEUS_ALLOW_HOST_GATEWAY:-${saved_host_gw:-0}}
 [[ "$ws_name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || { echo "некорректное имя контейнера: $ws_name" >&2; exit 2; }
 
 if [[ "$engine" == podman ]]; then
@@ -144,6 +146,26 @@ else
   fi
 fi
 
+validate_seccomp() {
+  local file="$1"
+  [[ -s "$file" ]] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1],"r",encoding="utf-8")); assert isinstance(d,dict) and d.get("defaultAction")=="SCMP_ACT_ERRNO" and isinstance(d.get("syscalls"),list)' "$file" >/dev/null 2>&1 || return 1
+  elif command -v jq >/dev/null 2>&1; then
+    jq -e 'type == "object" and .defaultAction == "SCMP_ACT_ERRNO" and (.syscalls | type == "array")' "$file" >/dev/null 2>&1 || return 1
+  elif command -v node >/dev/null 2>&1; then
+    node -e 'const d=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); if(!d||d.defaultAction!=="SCMP_ACT_ERRNO"||!Array.isArray(d.syscalls)) process.exit(1);' "$file" >/dev/null 2>&1 || return 1
+  else
+    grep -q '"defaultAction"[[:space:]]*:[[:space:]]*"SCMP_ACT_ERRNO"' "$file" && grep -q '"syscalls"' "$file" || return 1
+  fi
+}
+
+for f in "${files[@]}"; do
+  [[ -s "$tmp/$f" ]] || { echo "пустой или отсутствующий файл установки: $f" >&2; exit 1; }
+done
+bash -n "$tmp/amadeus" || { echo "ошибка синтаксиса в скачанном скрипте amadeus" >&2; exit 1; }
+validate_seccomp "$tmp/seccomp.json" || { echo "некорректный профиль seccomp.json" >&2; exit 1; }
+
 apparmor_flag=0
 if apparmor_enabled; then
   aa_parser=$(find_apparmor_parser || true)
@@ -207,6 +229,7 @@ AMADEUS_IMAGE=$AMADEUS_IMAGE
 AMADEUS_WORKSPACE_NAME=$ws_name
 AMADEUS_WORKSPACE_VOLUME=$ws_volume
 AMADEUS_APPARMOR=$apparmor_flag
+AMADEUS_ALLOW_HOST_GATEWAY=$allow_host_gw
 EOF
 mv "$dest/.env.new" "$dest/.env"
 

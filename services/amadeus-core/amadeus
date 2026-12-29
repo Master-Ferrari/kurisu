@@ -303,7 +303,10 @@ bot() {
 }
 
 setup() {
-  local choice raw_domains='' lip='' hint='' lan_input=''
+  local choice raw_domains='' lip='' hint='' lan_input='' explicit_lan=0
+  if [[ -n ${LAN_ENABLED:-} || -n ${LAN_ADDRESS:-} ]]; then
+    explicit_lan=1
+  fi
   name=${NAME:-amadeus-core}
   [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die 'invalid core container name'
   domain=''
@@ -314,7 +317,7 @@ setup() {
   poll=${POLL:-0}
   lan_enabled=${LAN_ENABLED:-1}
   lan_address=${LAN_ADDRESS:-}
-  lan_nodes=${LAN_NODES:-$lan_enabled}
+  lan_nodes=${LAN_NODES:-}
   hub=${AMADEUS_HUB_URL-https://amadeus-hub.master-ferrari.com}
   mirror=${AMADEUS_HUB_MIRROR:-}
   key=${AMADEUS_HUB_KEY:-}
@@ -389,6 +392,12 @@ setup() {
       done
     fi
     domain=${domains%%,*}
+    if [[ $explicit_lan == 0 ]]; then
+      lan_enabled=0
+    fi
+    if [[ -z $lan_nodes ]]; then
+      lan_nodes=$lan_enabled
+    fi
     [[ $lan_enabled =~ ^[01]$ ]] || die 'invalid LAN_ENABLED value — expected 0 or 1'
     [[ $lan_nodes =~ ^[01]$ ]] || die 'invalid LAN_NODES value — expected 0 or 1'
     if [[ $lan_enabled == 0 ]]; then
@@ -519,7 +528,11 @@ if [[ -f config ]]; then
     domain=${domains%%,*}
   fi
   if [[ -z $lan_enabled ]]; then
-    lan_enabled=1
+    if [[ $proxy != 2 && -n $domains && -z $lan_address ]]; then
+      lan_enabled=0
+    else
+      lan_enabled=1
+    fi
   fi
   if [[ -z $lan_nodes ]]; then
     lan_nodes=$lan_enabled
@@ -999,16 +1012,125 @@ cancel_cmd() {
   "$engine" exec "$name" node /srv/api/safe-restart.mjs --cancel
 }
 
+digest_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1"
+  else
+    shasum -a 256 "$1"
+  fi
+}
+
+extract_hub_installer_sha() {
+  local idx_file=$1 pub_key=$2 out='' rc=0
+  local verify_js='
+    const fs = require("node:fs");
+    const crypto = require("node:crypto");
+    const raw = fs.readFileSync(0, "utf8");
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !parsed.manifest || typeof parsed.signature !== "string") {
+      process.exit(2);
+    }
+    const pub = crypto.createPublicKey({ key: Buffer.from(process.argv[1], "base64"), type: "spki", format: "der" });
+    if (pub.asymmetricKeyType !== "ed25519" ||
+        !crypto.verify(null, Buffer.from(JSON.stringify(parsed.manifest)), pub, Buffer.from(parsed.signature, "base64"))) {
+      process.exit(3);
+    }
+    const sha = parsed.manifest?.installers?.core?.sha256;
+    if (typeof sha === "string" && sha.length > 0) {
+      process.stdout.write(sha);
+    }
+  '
+  if command -v node >/dev/null 2>&1; then
+    out=$(node -e "$verify_js" "$pub_key" <"$idx_file") || rc=$?
+    if (( rc != 0 )); then return "$rc"; fi
+    printf '%s' "${out%$'\r'}"
+    return 0
+  fi
+  if [[ $(container_state "$name") == running ]]; then
+    out=$("$engine" exec -i "$name" node -e "$verify_js" "$pub_key" <"$idx_file" 2>/dev/null) || rc=$?
+    if (( rc != 0 )); then return "$rc"; fi
+    printf '%s' "${out%$'\r'}"
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    out=$(python3 -c 'import json,sys; d=json.load(sys.stdin); s=((d.get("manifest") or {}).get("installers") or {}).get("core") or {}; v=s.get("sha256",""); print(v if isinstance(v,str) else "", end="")' <"$idx_file") || return 2
+    printf '%s' "${out%$'\r'}"
+    return 0
+  fi
+  if command -v jq >/dev/null 2>&1; then
+    out=$(jq -r '.manifest.installers.core.sha256 // empty' "$idx_file") || return 2
+    printf '%s' "${out%$'\r'}"
+    return 0
+  fi
+  out=$(sed -n 's/.*"installers"[^{]*{.*"core"[^{]*{[^}]*"sha256"[[:space:]]*:[[:space:]]*"\([a-f0-9]\{64\}\)".*/\1/p' "$idx_file" | head -n 1 || true)
+  printf '%s' "${out%$'\r'}"
+}
+
+detect_hub_channel() {
+  local ch=${AMADEUS_HUB_CHANNEL:-}
+  if [[ -z $ch && $(container_state "$name") == running ]]; then
+    ch=$("$engine" exec "$name" node -e '
+      const fs = require("node:fs");
+      try {
+        const c = JSON.parse(fs.readFileSync("/data/hub/config", "utf8"));
+        const v = String(c.autoUpdate || c.channel || "").trim().toLowerCase();
+        if (v === "beta" || v === "stable") process.stdout.write(v);
+      } catch {}
+    ' 2>/dev/null || true)
+    ch=${ch%$'\r'}
+  fi
+  if [[ $ch == beta ]]; then
+    printf 'beta'
+  else
+    printf 'stable'
+  fi
+}
+
+update_tmp_script=''
+update_tmp_idx=''
+cleanup_update_tmp() {
+  rm -f "${update_tmp_script:-}" "${update_tmp_idx:-}"
+}
+
 update() {
-  local mode=${AMADEUS_RESTART_MODE:-normal} script
+  local mode=${AMADEUS_RESTART_MODE:-normal} ch hub_base inst_url idx_url pub_key expected_sha='' actual_sha='' rc=0
   if [[ -n ${1:-} ]]; then
     mode=$(parse_restart_mode "$1") || die "invalid update flag: $1 (expected --normal, --fast, or --hard)"
   fi
-  script=$(mktemp "$PWD/.update.XXXXXXXX")
-  trap 'rm -f "$script"' RETURN
+  hub_base=${hub:-https://amadeus-hub.master-ferrari.com}
+  if [[ $hub_base == 'https://amadeus-hub.master-ferrari.com' && -n ${mirror:-} ]]; then
+    hub_base=$mirror
+  fi
+  hub_base=${hub_base%/}
+  pub_key=${key:-MCowBQYDK2VwAyEAWm8HgT+HqfSCMC9y7erIcVupYtljtppI37zRsf4ay4w=}
+  ch=$(detect_hub_channel)
+  if [[ $ch == beta ]]; then
+    inst_url="$hub_base/core/beta/install.sh"
+    idx_url="$hub_base/v1/beta/index.json"
+  else
+    inst_url="$hub_base/core/install.sh"
+    idx_url="$hub_base/v1/index.json"
+  fi
+  update_tmp_script=$(mktemp "$PWD/.update.XXXXXXXX")
+  update_tmp_idx=$(mktemp "$PWD/.update-idx.XXXXXXXX")
+  trap cleanup_update_tmp EXIT RETURN
   note 'checking for core updates...'
-  curl -fsS --retry 3 https://amadeus-hub.master-ferrari.com/core/install.sh > "$script"
-  AMADEUS_RESTART_MODE="$mode" bash "$script" update "--$mode"
+  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 100 --speed-time 30 --retry 3 "$inst_url" > "$update_tmp_script"
+  if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 --retry 3 "$idx_url" > "$update_tmp_idx" 2>/dev/null && [[ -s "$update_tmp_idx" ]]; then
+    expected_sha=$(extract_hub_installer_sha "$update_tmp_idx" "$pub_key") || rc=$?
+    if (( rc != 0 )); then
+      die 'hub index signature or format verification failed'
+    fi
+    if [[ -n $expected_sha ]]; then
+      [[ $expected_sha =~ ^[a-f0-9]{64}$ ]] || die 'invalid installer checksum in hub index'
+      actual_sha=$(digest_file "$update_tmp_script")
+      [[ ${actual_sha%% *} == "$expected_sha" ]] || die 'checksum verification failed for install.sh'
+    fi
+  fi
+  [[ -s "$update_tmp_script" ]] && bash -n "$update_tmp_script" || die 'downloaded install.sh is empty or invalid'
+  AMADEUS_RESTART_MODE="$mode" bash "$update_tmp_script" update "--$mode"
+  trap - EXIT RETURN
+  cleanup_update_tmp
 }
 
 menu() {

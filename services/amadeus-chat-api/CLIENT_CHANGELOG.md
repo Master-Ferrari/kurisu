@@ -3,6 +3,19 @@
 Журнал изменений официального веб-интерфейса, транспортного SDK (`/app/sdk/`) и клиентского API Core.
 Читается встроенным MCP `clients` (`read_client_changelog`), чтобы легко обновлять альтернативные веб-клиенты.
 
+## /590 · 2026-12-29
+
+### SDK и API
+- В `GET /app/api/desktop-installer?meta=1` добавлена выдача подписанного `Ed25519`-манифеста Hub (`manifestRaw`, `signature`, `artifact`) для криптопроверки автообновлений Desktop.
+- Усилена изоляция Amadeus Pages (`_amadeus_shared_*` закрыты для клиентского `/sql`, ограничены шаги SQLite VM, изолированы очереди `page-db` по странице и часы анонимов в `amadeus-shared`, добавлен per-IP rate-limit на `/_page-api/*`), добавлены `X-Frame-Options` / `CSP frame-ancestors` и защита от cookie shadowing в Relay.
+
+### Официальный клиент
+- В `web-links.js` внешний запуск URI переведён на строгий allowlist безопасных схем (`mailto:`, `tel:`, `tg:`, `steam:`, `vscode:`, `cursor:`, `discord:`, `spotify:`).
+- В нативных клиентах Desktop (`v3.14.11`), Android (`v2.5.2`) и iOS (`v2.4.1`) добавлены `Ed25519`/`SHA-256` проверка обновлений Desktop и защита `amadeus.webview` от SSRF в `169.254.0.0/16` и переходов с внешних сайтов в локальную сеть.
+
+### Для сторонних клиентов
+- Изменений не требуется.
+
 ## /589 · 2026-12-29
 
 ### SDK и API

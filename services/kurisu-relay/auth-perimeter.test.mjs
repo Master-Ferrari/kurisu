@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { createRelay } from "./relay.mjs";
+import { cookieSecureAttr, createRelay } from "./relay.mjs";
 
 const ENV_KEYS = [
   "AMADEUS_CORE_ONLY",
@@ -208,7 +208,7 @@ test("Relay enforces CSRF Origin/Sec-Fetch-Site/Content-Type, cookie domain sepa
             owner: "1000000000000042",
             _setSession: {
               owner: "1000000000000042",
-              sessionId: "s_admin00112233445566778899aabbcc",
+              sessionId: "s_aa0011223344556677889900aabbccdd",
               slotNum: 8,
             },
           })
@@ -342,4 +342,201 @@ test("Relay enforces CSRF Origin/Sec-Fetch-Site/Content-Type, cookie domain sepa
     rawBody: JSON.stringify({ invite: appLogin.json.invite }),
   });
   assert.equal(inviteRevoked.status, 403);
+});
+
+test("Relay resists cookie shadowing across amadeus_app/admin/page and keeps Secure on public Host when LAN_ENABLED=1", async (t) => {
+  const lanEnv = {
+    AMADEUS_CORE_ONLY: "1",
+    AMADEUS_LAN_ENABLED: "1",
+    AMADEUS_PUBLIC_URL: "https://core.example.org",
+  };
+  applyEnv(t, lanEnv);
+
+  // Unit assertions on cookieSecureAttr: public or malformed Host MUST keep '; Secure' even on plain HTTP with LAN_ENABLED=1
+  assert.equal(
+    cookieSecureAttr(
+      { headers: { host: "core.example.org" }, socket: { remoteAddress: "127.0.0.1" } },
+      lanEnv
+    ),
+    "; Secure"
+  );
+  assert.equal(
+    cookieSecureAttr(
+      { headers: { host: "core.example.org:24781" }, socket: { remoteAddress: "192.168.1.10" } },
+      lanEnv
+    ),
+    "; Secure"
+  );
+  assert.equal(
+    cookieSecureAttr(
+      { headers: { host: "" }, socket: { remoteAddress: "127.0.0.1" } },
+      lanEnv
+    ),
+    "; Secure"
+  );
+  assert.equal(
+    cookieSecureAttr(
+      { headers: { host: "192.168.1.50:24881" }, socket: { remoteAddress: "192.168.1.10" } },
+      lanEnv
+    ),
+    ""
+  );
+  assert.equal(
+    cookieSecureAttr(
+      { headers: { host: "my-pc.local:24881" }, socket: { remoteAddress: "192.168.1.10" } },
+      lanEnv
+    ),
+    ""
+  );
+
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "relay-shadow-"));
+  const fakeChatApi = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      let body = {};
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      } catch {}
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (req.url === "/internal/allowed-users") {
+        res.end(JSON.stringify({ ok: true, authoritative: true, users: ["1000000000000042"] }));
+        return;
+      }
+      if (req.url === "/app/auth/login-totp") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            owner: "1000000000000042",
+            _setSession: {
+              owner: "1000000000000042",
+              sessionId: "s_11223344556677889900aabbccddeeff",
+              slotNum: 3,
+              issueInvite: body.scope !== "page",
+            },
+          })
+        );
+        return;
+      }
+      if (req.url === "/admin/auth/login-totp") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            owner: "1000000000000042",
+            _setSession: {
+              owner: "1000000000000042",
+              sessionId: "s_aa0011223344556677889900aabbccdd",
+              slotNum: 4,
+            },
+          })
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          ok: true,
+          path: req.url,
+          owner: req.headers["x-amadeus-owner"] || "",
+          session: req.headers["x-amadeus-session"] || "",
+          pageUser: req.headers["x-amadeus-page-user"] || "",
+          pageSession: req.headers["x-amadeus-page-session"] || "",
+        })
+      );
+    });
+  });
+  await new Promise((r) => fakeChatApi.listen(0, "127.0.0.1", r));
+
+  const relay = createRelay({
+    adminKey: "a".repeat(48),
+    dataDir,
+    chatApiKey: "b".repeat(48),
+    chatApiPort: fakeChatApi.address().port,
+    allowedUsers: new Set(["1000000000000042"]),
+  });
+  await new Promise((r) => relay.publicApi.listen(0, "127.0.0.1", r));
+  const port = relay.publicApi.address().port;
+
+  t.after(async () => {
+    relay.publicApi.closeAllConnections?.();
+    await new Promise((r) => relay.publicApi.close(r));
+    fakeChatApi.closeAllConnections?.();
+    await new Promise((r) => fakeChatApi.close(r));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  // 1. Plain HTTP login on public Host "core.example.org" MUST still carry '; Secure' even when AMADEUS_LAN_ENABLED=1!
+  const appLoginPublicHost = await rawHttpReq(port, "POST", "/app/auth/login-totp", {
+    host: "core.example.org",
+    headers: { "content-type": "application/json", origin: "http://core.example.org" },
+    rawBody: JSON.stringify({ handle: "kurisu", code: "123456" }),
+  });
+  assert.equal(appLoginPublicHost.status, 200);
+  const publicHostSetCookies = getSetCookies(appLoginPublicHost);
+  assert.ok(publicHostSetCookies.some((c) => c.startsWith("amadeus_app=") && /;\s*Secure\b/.test(c)));
+  const appCookieVal = extractCookieValue(publicHostSetCookies, "amadeus_app");
+
+  // Plain HTTP login on private LAN Host "192.168.1.50:24881" omits '; Secure'
+  const appLoginLanHost = await rawHttpReq(port, "POST", "/app/auth/login-totp", {
+    host: "192.168.1.50:24881",
+    headers: { "content-type": "application/json", origin: "http://192.168.1.50:24881" },
+    rawBody: JSON.stringify({ handle: "kurisu", code: "123456" }),
+  });
+  assert.equal(appLoginLanHost.status, 200);
+  assert.ok(getSetCookies(appLoginLanHost).some((c) => c.startsWith("amadeus_app=") && !/;\s*Secure\b/.test(c)));
+
+  const adminLogin = await rawHttpReq(port, "POST", "/app/admin/auth/login-totp", {
+    host: "core.example.org",
+    headers: { "content-type": "application/json", origin: "http://core.example.org" },
+    rawBody: JSON.stringify({ handle: "kurisu", code: "123456" }),
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminCookieVal = extractCookieValue(getSetCookies(adminLogin), "amadeus_admin");
+
+  const pageLogin = await rawHttpReq(port, "POST", "/_page-api/auth/login-totp", {
+    host: "core.example.org",
+    headers: { "content-type": "application/json", origin: "http://core.example.org" },
+    rawBody: JSON.stringify({ handle: "kurisu", code: "123456", scope: "page" }),
+  });
+  assert.equal(pageLogin.status, 200);
+  const pageCookieVal = extractCookieValue(getSetCookies(pageLogin), "amadeus_page");
+
+  const forgedV2 = "1000000000000042.s_deadbeefdeadbeefdeadbeefdeadbeef.1750000000.1999999999." + "A".repeat(43);
+
+  // 2. Cookie shadowing resilience (both trailing junk and leading junk) for amadeus_app
+  for (const hdr of [
+    `amadeus_app=${appCookieVal}; amadeus_app=junk_from_parent_domain`,
+    `amadeus_app=junk_from_parent_domain; amadeus_app=${forgedV2}; amadeus_app=${appCookieVal}`,
+  ]) {
+    const r = await rawHttpReq(port, "GET", "/app/api/me", { cookie: hdr });
+    assert.equal(r.status, 200, `expected 200 for shadowed amadeus_app: ${hdr}`);
+    assert.equal(r.json.owner, "1000000000000042");
+    assert.equal(r.json.session, "s_11223344556677889900aabbccddeeff");
+  }
+
+  // 3. Cookie shadowing resilience for amadeus_admin
+  for (const hdr of [
+    `amadeus_admin=${adminCookieVal}; amadeus_admin=junk_from_parent_domain`,
+    `amadeus_admin=${forgedV2}; amadeus_admin=${adminCookieVal}; amadeus_admin=trailing_junk`,
+  ]) {
+    const r = await rawHttpReq(port, "GET", "/admin/api/check", { cookie: hdr });
+    assert.equal(r.status, 200, `expected 200 for shadowed amadeus_admin: ${hdr}`);
+    assert.equal(r.json.owner, "1000000000000042");
+    assert.equal(r.json.session, "s_aa0011223344556677889900aabbccdd");
+  }
+
+  // 4. Cookie shadowing resilience for amadeus_page
+  for (const hdr of [
+    `amadeus_page=${pageCookieVal}; amadeus_page=junk_from_parent_domain`,
+    `amadeus_page=leading_junk; amadeus_page=${forgedV2}; amadeus_page=${pageCookieVal}`,
+  ]) {
+    const r = await rawHttpReq(port, "GET", "/_page-api/aabbccddeeff/me", { cookie: hdr });
+    assert.equal(r.status, 200, `expected 200 for shadowed amadeus_page: ${hdr}`);
+    assert.equal(r.json.pageUser, "1000000000000042");
+  }
+
+  // 5. Multiple invalid cookies without any valid one MUST still fail with 401
+  const allBad = await rawHttpReq(port, "GET", "/app/api/me", {
+    cookie: `amadeus_app=junk1; amadeus_app=${forgedV2}; amadeus_app=${pageCookieVal}`,
+  });
+  assert.equal(allBad.status, 401);
 });

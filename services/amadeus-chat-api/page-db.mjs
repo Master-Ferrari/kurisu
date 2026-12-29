@@ -32,11 +32,11 @@ function validateStatement(stmt) {
   return { sql, params };
 }
 
-function runWorker(file, bytes, mode, request) {
+function runWorker(file, bytes, mode, request, allowSharedTables = false) {
   return new Promise((resolve, reject) => {
     const child = execFile(
       "/usr/bin/python3",
-      ["-ISB", worker, file, String(bytes), mode],
+      ["-ISB", worker, file, String(bytes), mode, allowSharedTables ? "1" : "0"],
       {
         timeout: 6000,
         killSignal: "SIGKILL",
@@ -80,6 +80,10 @@ export async function pageDbInspect(root, owner, pageId) {
 export async function pageDbDelete(root, owner, pageId) {
   if (!root || !PAGE_ID_RE.test(String(pageId || ""))) return;
   const base = path.join(root, String(owner), `${pageId}.sqlite`);
+  const activeQueue = queues.get(base);
+  if (activeQueue?.tail) {
+    await activeQueue.tail.catch(() => {});
+  }
   await Promise.all([
     rm(base, { force: true }).catch(() => {}),
     rm(`${base}-wal`, { force: true }).catch(() => {}),
@@ -99,6 +103,7 @@ export async function pageDbExecute(
     params = [],
     statements = null,
     user = null,
+    allowSharedTables = false,
     limit = DEFAULT_PAGE_LIMIT,
     totalLimit = DEFAULT_TOTAL_LIMIT,
   } = {}
@@ -126,9 +131,9 @@ export async function pageDbExecute(
   const fileName = `${pageId}.sqlite`;
   const file = path.join(dir, fileName);
 
-  const queue = queues.get(dir) || { tail: Promise.resolve(), pending: 0 };
+  const queue = queues.get(file) || { tail: Promise.resolve(), pending: 0 };
   if (queue.pending >= 32) fail("слишком много одновременных запросов к базе", 429);
-  queues.set(dir, queue);
+  queues.set(file, queue);
   queue.pending++;
   const previous = queue.tail;
   let release;
@@ -176,7 +181,7 @@ export async function pageDbExecute(
         isOwner: Boolean(user?.isOwner),
         isApproved: Boolean(user?.isApproved),
       };
-      result = await runWorker(file, maxBytes, mode, { ...payload, user: userCtx });
+      result = await runWorker(file, maxBytes, mode, { ...payload, user: userCtx }, Boolean(allowSharedTables));
     } finally {
       running--;
     }
@@ -194,6 +199,6 @@ export async function pageDbExecute(
     };
   } finally {
     release();
-    if (!--queue.pending) queues.delete(dir);
+    if (!--queue.pending) queues.delete(file);
   }
 }

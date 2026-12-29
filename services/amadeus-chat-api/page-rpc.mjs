@@ -321,6 +321,7 @@ export async function runPageRpc({
             sql: msg.sql,
             params: msg.params || [],
             statements: msg.statements,
+            allowSharedTables: true,
             user: {
               id: user?.userId || null,
               username: user?.username || null,
@@ -383,6 +384,7 @@ async function ensureSharedStateRow({ transformed, page, pagesDbRoot, now, bwrap
     pageId: page.id,
     mode: "ddl",
     action: "batch",
+    allowSharedTables: true,
     statements: [
       ...SHARED_SCHEMA_STATEMENTS,
       { sql: "SELECT rev, sync_seed, state_json, updated_at FROM _amadeus_shared_state WHERE id = 1" },
@@ -408,6 +410,7 @@ async function ensureSharedStateRow({ transformed, page, pagesDbRoot, now, bwrap
     pageId: page.id,
     mode: "ddl",
     action: "query",
+    allowSharedTables: true,
     sql: "INSERT OR IGNORE INTO _amadeus_shared_state (id, rev, sync_seed, state_json, updated_at) VALUES (1, 0, ?, ?, ?)",
     params: [syncSeed, JSON.stringify(initialState), now],
   });
@@ -468,29 +471,41 @@ export async function applySharedBatch({
       };
     }
 
-    const userKey = user?.userId ? String(user.userId) : "anon";
+    const authedUserId = user?.userId ? String(user.userId) : null;
+    const userKey = authedUserId || "anon";
     const validIds = [];
     for (const a of actions) {
       if (a && typeof a.id === "string" && ACTION_ID_RE.test(a.id)) validIds.push(a.id);
     }
 
-    const preQueries = [
-      { sql: "SELECT last_ts FROM _amadeus_shared_clocks WHERE user_id = ?", params: [userKey] },
-    ];
+    const preQueries = [];
+    if (authedUserId) {
+      preQueries.push({
+        sql: "SELECT last_ts FROM _amadeus_shared_clocks WHERE user_id = ?",
+        params: [authedUserId],
+      });
+    }
     if (validIds.length) {
       const ph = validIds.map(() => "?").join(",");
-      preQueries.push({ sql: `SELECT action_id FROM _amadeus_shared_acks WHERE action_id IN (${ph})`, params: validIds });
+      preQueries.push({
+        sql: `SELECT action_id FROM _amadeus_shared_acks WHERE action_id IN (${ph})`,
+        params: validIds,
+      });
     }
-    const preRes = await pageDbExecute(pagesDbRoot, {
-      owner: page.owner,
-      pageId: page.id,
-      mode: "ddl",
-      action: "batch",
-      statements: preQueries,
-    });
-    let lastUserTs = Number(preRes.results?.[0]?.rows?.[0]?.last_ts || 0);
+    const preRes = preQueries.length
+      ? await pageDbExecute(pagesDbRoot, {
+          owner: page.owner,
+          pageId: page.id,
+          mode: "ddl",
+          action: "batch",
+          allowSharedTables: true,
+          statements: preQueries,
+        })
+      : { results: [] };
+    let lastUserTs = authedUserId ? Number(preRes.results?.[0]?.rows?.[0]?.last_ts || 0) : 0;
+    const ackRowsIdx = authedUserId ? 1 : 0;
     const seenAckIds = new Set(
-      (preRes.results?.[1]?.rows || []).map((r) => String(r.action_id))
+      (validIds.length ? preRes.results?.[ackRowsIdx]?.rows || [] : []).map((r) => String(r.action_id))
     );
 
     const preAcks = new Map();
@@ -526,12 +541,18 @@ export async function applySharedBatch({
         preAcks.set(i, { id, ok: false, status: 400, error: "время клиента расходится с сервером более чем на 10с" });
         continue;
       }
-      if (clientNow < lastUserTs) {
-        preAcks.set(i, { id, ok: false, status: 400, error: "нарушена монотонность времени клиента" });
-        continue;
+      let actionNow;
+      if (authedUserId) {
+        if (clientNow < lastUserTs) {
+          preAcks.set(i, { id, ok: false, status: 400, error: "нарушена монотонность времени клиента" });
+          continue;
+        }
+        lastUserTs = Math.floor(clientNow);
+        actionNow = lastUserTs;
+      } else {
+        actionNow = Math.floor(now);
       }
-      lastUserTs = Math.floor(clientNow);
-      toRun.push({ idx: i, id, fn, args: raw.args ?? {}, now: lastUserTs });
+      toRun.push({ idx: i, id, fn, args: raw.args ?? {}, now: actionNow });
     }
 
     let nextState = current.state;
@@ -589,11 +610,11 @@ export async function applySharedBatch({
           params: [aid, userKey, now],
         })),
       ];
-      if (maxAppliedTs > 0) {
+      if (authedUserId && maxAppliedTs > 0) {
         commitStatements.push({
           sql: `INSERT INTO _amadeus_shared_clocks (user_id, last_ts) VALUES (?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET last_ts = MAX(last_ts, excluded.last_ts)`,
-          params: [userKey, maxAppliedTs],
+          params: [authedUserId, maxAppliedTs],
         });
       }
       commitStatements.push({
@@ -606,6 +627,7 @@ export async function applySharedBatch({
         pageId: page.id,
         mode: "ddl",
         action: "batch",
+        allowSharedTables: true,
         statements: commitStatements,
       });
     }

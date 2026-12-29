@@ -8,6 +8,8 @@ env_image=''
 env_name=''
 env_volume=''
 env_apparmor=''
+env_host_gateway=''
+env_core_url=''
 
 load_env() {
   local file="$1" line key val
@@ -23,6 +25,8 @@ load_env() {
       AMADEUS_NODE_NAME) [[ -n "$env_name" ]] || env_name="$val" ;;
       AMADEUS_NODE_VOLUME) [[ -n "$env_volume" ]] || env_volume="$val" ;;
       AMADEUS_APPARMOR) [[ -n "$env_apparmor" ]] || env_apparmor="$val" ;;
+      AMADEUS_ALLOW_HOST_GATEWAY) [[ -n "$env_host_gateway" ]] || env_host_gateway="$val" ;;
+      AMADEUS_CORE_URL) [[ -n "$env_core_url" ]] || env_core_url="$val" ;;
     esac
   done < "$file"
 }
@@ -52,6 +56,8 @@ fi
 image=${AMADEUS_IMAGE:-${env_image:-ghcr.io/master-ferrari/amadeus-node:latest}}
 name=${AMADEUS_NODE_NAME:-${env_name:-amadeus-node}}
 volume=${AMADEUS_NODE_VOLUME:-${env_volume:-${name}_data}}
+allow_host_gateway=${AMADEUS_ALLOW_HOST_GATEWAY:-${env_host_gateway:-0}}
+core_url_hint=${AMADEUS_CORE_URL:-${env_core_url:-}}
 if [[ -n "${AMADEUS_APPARMOR:-}" ]]; then
   apparmor="$AMADEUS_APPARMOR"
 elif [[ -n "$env_apparmor" ]]; then
@@ -111,6 +117,83 @@ container_image_matches() {
   [[ -n "$cur_img" && -n "$want_img" && "$cur_img" == "$want_img" ]]
 }
 
+url_needs_host_gateway() {
+  local raw="${1-}" rest host a b c d first hex LC_ALL=C
+  raw=${raw#"${raw%%[![:space:]]*}"}
+  raw=${raw%"${raw##*[![:space:]]}"}
+  [[ -n "$raw" ]] || return 1
+  if [[ "$raw" =~ ^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#[:space:]]+) ]]; then
+    rest=${BASH_REMATCH[1]}
+  else
+    rest=${raw%%[/?#]*}
+  fi
+  rest=${rest#*@}
+  if [[ "$rest" == '['* ]]; then
+    host=${rest#\[}
+    host=${host%%\]*}
+  else
+    host=${rest%%:*}
+  fi
+  host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+  [[ -n "$host" ]] || return 1
+  case "$host" in
+    host.docker.internal|host.containers.internal|localhost|*.local|*.lan|*.home.arpa|*.internal|*.localhost)
+      return 0 ;;
+  esac
+  if [[ "$host" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+    a=$((10#${BASH_REMATCH[1]})) b=$((10#${BASH_REMATCH[2]})) c=$((10#${BASH_REMATCH[3]})) d=$((10#${BASH_REMATCH[4]}))
+    (( a <= 255 && b <= 255 && c <= 255 && d <= 255 )) || return 1
+    if (( a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) || (a == 100 && b >= 64 && b <= 127) )); then
+      return 0
+    fi
+    return 1
+  fi
+  if [[ "$host" == *:* ]]; then
+    [[ "$host" == "::1" || "$host" == "0:0:0:0:0:0:0:1" ]] && return 0
+    first=${host%%:*}
+    if [[ "$first" =~ ^[0-9a-f]{1,4}$ ]]; then
+      hex=$((16#$first))
+      (( (hex >= 0xfc00 && hex <= 0xfdff) || (hex >= 0xfe80 && hex <= 0xfebf) )) && return 0
+    fi
+    return 1
+  fi
+  if [[ "$host" != *.* && "$host" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ && ! "$host" =~ ^[0-9]+$ && ! "$host" =~ ^0x[0-9a-f]+$ ]]; then
+    return 0
+  fi
+  return 1
+}
+
+persist_host_gateway_env() {
+  allow_host_gateway=1
+  [[ -f "$PWD/.env" ]] || return 0
+  local tmp_env="$PWD/.env.tmp.$$" line found=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%$'\r'}
+    if [[ "$line" == AMADEUS_ALLOW_HOST_GATEWAY=* ]]; then
+      printf 'AMADEUS_ALLOW_HOST_GATEWAY=1\n'
+      found=1
+    else
+      printf '%s\n' "$line"
+    fi
+  done < "$PWD/.env" > "$tmp_env"
+  if [[ "$found" == 0 ]]; then
+    printf 'AMADEUS_ALLOW_HOST_GATEWAY=1\n' >> "$tmp_env"
+  fi
+  mv "$tmp_env" "$PWD/.env"
+}
+
+needs_host_gateway() {
+  [[ "${allow_host_gateway:-0}" == 1 || "${AMADEUS_ALLOW_HOST_GATEWAY:-0}" == 1 ]] && return 0
+  if [[ -n "${AMADEUS_CORE_URL:-$core_url_hint}" ]] && url_needs_host_gateway "${AMADEUS_CORE_URL:-$core_url_hint}"; then
+    return 0
+  fi
+  return 1
+}
+
+container_has_host_gateway() {
+  "$engine" inspect --format '{{json .HostConfig.ExtraHosts}}' "$name" 2>/dev/null | grep -Fq 'host.docker.internal'
+}
+
 run_container() {
   local -a args=() EXTRA_RUN_ARGS=()
   local overrides_file=${AMADEUS_NODE_OVERRIDES:-"$PWD/overrides.env"}
@@ -140,7 +223,6 @@ run_container() {
 
   args+=(
     --read-only
-    --add-host host.docker.internal:host-gateway
     --cap-drop ALL
     --cap-add SETUID
     --cap-add SETGID
@@ -148,6 +230,10 @@ run_container() {
     --security-opt no-new-privileges:true
     --security-opt "seccomp=$PWD/seccomp.json"
   )
+
+  if needs_host_gateway; then
+    args+=(--add-host host.docker.internal:host-gateway)
+  fi
 
   if [[ "$engine" == podman ]]; then
     args+=(--security-opt unmask=ALL)
@@ -213,7 +299,18 @@ ensure_started() {
       engine_bg start "$name" >/dev/null || return 1
     fi
   fi
-  wait_ready
+  wait_ready || return 1
+  if ! container_has_host_gateway; then
+    local saved_origin=''
+    saved_origin=$("$engine" exec -u link "$name" node -e 'try{process.stdout.write(JSON.parse(require("node:fs").readFileSync("/identity/node.json","utf8")).origin||"")}catch{}' </dev/null 2>/dev/null || true)
+    if [[ -n "$saved_origin" ]] && url_needs_host_gateway "$saved_origin"; then
+      persist_host_gateway_env
+      "$engine" stop "$name" >/dev/null 2>&1 || true
+      "$engine" rm "$name" >/dev/null 2>&1 || true
+      run_container || return 1
+      wait_ready || return 1
+    fi
+  fi
 }
 
 clean_input() {
@@ -308,6 +405,12 @@ pair() {
   read -rsp 'вставьте ссылку из админки и нажмите enter ' invitation
   echo
   invitation=$(clean_input "$invitation")
+  if url_needs_host_gateway "$invitation" && ! container_has_host_gateway; then
+    persist_host_gateway_env
+    "$engine" stop "$name" >/dev/null 2>&1 || true
+    "$engine" rm "$name" >/dev/null 2>&1 || true
+    run_container && wait_ready || return
+  fi
   printf '%s\n' "$invitation" | "$engine" exec -i -u link "$name" node /opt/amadeus/amadeus-node/docker/link.mjs pair || return
   local i
   for i in {1..15}; do

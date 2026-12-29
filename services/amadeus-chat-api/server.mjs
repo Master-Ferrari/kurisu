@@ -498,6 +498,7 @@ export function createChatApiServer({
     getBotUsername,
     resolveOwnerUsername,
     fetchImpl,
+    clock,
     ...(transcribeAudio ? { transcribeAudio } : {}),
     ...pollerOpts,
   });
@@ -706,7 +707,7 @@ export function createChatApiServer({
         return;
       }
 
-      if (req.method === "GET" && staticFiles[pathname]) {
+      if ((req.method === "GET" || req.method === "HEAD") && staticFiles[pathname]) {
         const asset = staticFiles[pathname];
         const full = path.join(PUBLIC_DIR, asset.file);
         try {
@@ -726,7 +727,7 @@ export function createChatApiServer({
             "X-Content-Type-Options": "nosniff",
             ...frameHeaders,
           });
-          res.end(content);
+          res.end(req.method === "HEAD" ? undefined : content);
         } catch {
           sendJson(res, 404, { error: "Asset not found" });
         }

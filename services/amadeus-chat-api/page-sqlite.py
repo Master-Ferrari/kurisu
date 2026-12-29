@@ -47,8 +47,13 @@ DENIED_FUNCTIONS = {
     "edit",
 }
 
+SHARED_TABLE_PREFIX = "_amadeus_shared_"
+VM_STEP_INTERVAL = 10_000
+VM_MAX_CHUNKS_CLIENT = 250
+VM_MAX_CHUNKS_DDL = 500
 
-def make_authorizer(mode):
+
+def make_authorizer(mode, allow_shared=False):
     allowed = DDL_ALLOWED if mode == "ddl" else DML_ALLOWED if mode == "dml" else RO_ALLOWED
 
     def authorize(action, name, arg, schema, source):
@@ -58,6 +63,10 @@ def make_authorizer(mode):
             if (arg or "").lower() in DENIED_FUNCTIONS:
                 return sql.SQLITE_DENY
             return sql.SQLITE_OK
+        if not allow_shared:
+            for ident in (name, arg, source):
+                if ident and ident.lower().startswith(SHARED_TABLE_PREFIX):
+                    return sql.SQLITE_DENY
         return sql.SQLITE_OK if action in allowed else sql.SQLITE_DENY
 
     return authorize
@@ -92,11 +101,12 @@ def run_statement(db, statement, budget):
     return {"rows": [], "changes": changes, "lastInsertRowid": cursor.lastrowid}
 
 
-def execute(db, request, mode, max_bytes):
+def execute(db, request, mode, max_bytes, allow_shared=False):
     db.setlimit(sql.SQLITE_LIMIT_ATTACHED, 0)
     db.setlimit(sql.SQLITE_LIMIT_LENGTH, 8 * MIB)
     db.setlimit(sql.SQLITE_LIMIT_COLUMN, 256)
-    db.setconfig(sql.SQLITE_DBCONFIG_DEFENSIVE, True)
+    if hasattr(db, "setconfig"):
+        db.setconfig(sql.SQLITE_DBCONFIG_DEFENSIVE, True)
     db.execute("PRAGMA trusted_schema=ON")
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA temp_store=MEMORY")
@@ -112,16 +122,28 @@ def execute(db, request, mode, max_bytes):
         db.execute(f"PRAGMA max_page_count={pages}")
         db.execute("BEGIN IMMEDIATE")
 
-    db.set_authorizer(make_authorizer(mode))
+    max_chunks = VM_MAX_CHUNKS_CLIENT if (mode in ("ro", "dml") or not allow_shared) else VM_MAX_CHUNKS_DDL
+    vm_ticks = 0
+
+    def progress_guard():
+        nonlocal vm_ticks
+        vm_ticks += 1
+        return 1 if vm_ticks > max_chunks else 0
+
+    db.set_progress_handler(progress_guard, VM_STEP_INTERVAL)
+    db.set_authorizer(make_authorizer(mode, allow_shared=allow_shared))
     budget = {"size": 0, "rows": 0}
     statements = request.get("statements")
-    if isinstance(statements, list):
-        results = [run_statement(db, st, budget) for st in statements]
-        payload = {"results": results}
-    else:
-        payload = run_statement(db, request, budget)
+    try:
+        if isinstance(statements, list):
+            results = [run_statement(db, st, budget) for st in statements]
+            payload = {"results": results}
+        else:
+            payload = run_statement(db, request, budget)
+    finally:
+        db.set_authorizer(None)
+        db.set_progress_handler(None, 0)
 
-    db.set_authorizer(None)
     if mode != "ro":
         db.commit()
     return json.dumps(payload, allow_nan=False, ensure_ascii=False)
@@ -131,6 +153,7 @@ def main():
     db_path = sys.argv[1]
     max_bytes = max(8192, int(sys.argv[2]))
     mode = sys.argv[3] if len(sys.argv) > 3 else "ro"
+    allow_shared = (sys.argv[4] == "1") if len(sys.argv) > 4 else False
     if mode not in ("ro", "dml", "ddl"):
         print(json.dumps({"error": "неверный режим доступа к базе"}))
         return
@@ -149,7 +172,7 @@ def main():
 
     connection.row_factory = sql.Row
     try:
-        print(execute(connection, request, mode, max_bytes))
+        print(execute(connection, request, mode, max_bytes, allow_shared=allow_shared))
     finally:
         connection.close()
 
@@ -159,8 +182,12 @@ if __name__ == "__main__":
         main()
     except sql.Error as exc:
         msg = str(exc)
-        if "not authorized" in msg.lower():
+        low = msg.lower()
+        code = getattr(exc, "sqlite_errorcode", 0)
+        if code == sql.SQLITE_AUTH or "not authorized" in low or "is prohibited" in low:
             msg = "недостаточно прав для этой SQL-операции"
-        print(json.dumps({"error": msg, "full": getattr(exc, "sqlite_errorcode", 0) == sql.SQLITE_FULL}, ensure_ascii=False))
+        elif code == sql.SQLITE_INTERRUPT or "interrupted" in low:
+            msg = "превышен лимит сложности SQL-запроса"
+        print(json.dumps({"error": msg, "full": code == sql.SQLITE_FULL}, ensure_ascii=False))
     except (TypeError, ValueError, OverflowError) as exc:
         print(json.dumps({"error": str(exc) or "проверьте типы значений и размер ответа — до 10000 строк и 4 МиБ"}, ensure_ascii=False))

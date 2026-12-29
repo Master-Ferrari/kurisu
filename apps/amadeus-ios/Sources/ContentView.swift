@@ -6,11 +6,29 @@ import WebKit
 
 private let DEFAULT_CORE_ORIGIN = "https://amadeus.master-ferrari.com"
 private let DOMAIN_HOST_PATTERN = #"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})$"#
+private let WEB_TLD_PATTERN = #"^([a-z]{2,63}|xn--[a-z0-9-]{2,59})$"#
 private let SINGLE_LABEL_HOST_PATTERN = #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"#
 private let HEX_ONLY_PATTERN = #"^0x[0-9a-f]+$"#
 private let LOCAL_SUFFIX_PATTERN = #"(\.local|\.lan|\.home\.arpa|\.internal|\.localhost)$"#
 private let SCHEME_PREFIX_PATTERN = #"^[a-zA-Z][a-zA-Z0-9+.-]*://"#
 private let INVITE_TOKEN_PATTERN = #"^inv_[A-Za-z0-9_-]{20,80}$"#
+
+enum WebHostKind {
+    case blocked
+    case publicHost
+    case privateHost
+}
+
+private func isBlockedIPv4Octets(_ a: Int, _ b: Int) -> Bool {
+    a == 0 || (a == 169 && b == 254) || a >= 224
+}
+
+private func isAwsIMDSv6(_ b: [UInt8]) -> Bool {
+    b.count == 16 &&
+        b[0] == 0xfd && b[1] == 0x00 && b[2] == 0x0e && b[3] == 0xc2 &&
+        b[4..<14].allSatisfy({ $0 == 0 }) &&
+        b[14] == 0x02 && b[15] == 0x54
+}
 
 private func stripBrackets(_ host: String) -> String {
     if host.hasPrefix("["), host.hasSuffix("]"), host.count > 2 {
@@ -41,11 +59,11 @@ private func parseIPv4Octets(_ host: String) -> [Int]? {
 private func isPrivateIPv4Octets(_ a: Int, _ b: Int, _ c: Int, _ d: Int) -> Bool {
     guard (0...255).contains(a), (0...255).contains(b),
           (0...255).contains(c), (0...255).contains(d) else { return false }
+    if isBlockedIPv4Octets(a, b) { return false }
     if a == 127 { return true } // 127.0.0.0/8 loopback
     if a == 10 { return true } // 10.0.0.0/8 RFC1918
     if a == 172 && (16...31).contains(b) { return true } // 172.16.0.0/12 RFC1918
     if a == 192 && b == 168 { return true } // 192.168.0.0/16 RFC1918
-    if a == 169 && b == 254 { return true } // 169.254.0.0/16 link-local
     if a == 100 && (64...127).contains(b) { return true } // 100.64.0.0/10 CGNAT / Tailscale
     return false
 }
@@ -106,8 +124,8 @@ func isPrivateOrLocalHost(_ rawHost: String) -> Bool {
             return isPrivateIPv4Octets(Int(b[12]), Int(b[13]), Int(b[14]), Int(b[15]))
         }
         if b[0..<15].allSatisfy({ $0 == 0 }) && b[15] == 1 { return true } // ::1 loopback
+        if isAwsIMDSv6(b) { return false } // fd00:ec2::254 AWS IMDS
         if (b[0] & 0xfe) == 0xfc { return true } // fc00::/7 ULA
-        if b[0] == 0xfe && (b[1] & 0xc0) == 0x80 { return true } // fe80::/10 link-local
         return false
     }
 
@@ -127,6 +145,109 @@ func isPrivateOrLocalHost(_ rawHost: String) -> Bool {
     return false
 }
 
+func classifyWebHost(_ rawHost: String) -> WebHostKind {
+    guard !rawHost.isEmpty else { return .blocked }
+    for scalar in rawHost.unicodeScalars {
+        let v = scalar.value
+        if v <= 0x20 || v >= 0x7f || v == 0x2f || v == 0x3f || v == 0x23 || v == 0x40 || v == 0x5c || v == 0x25 {
+            return .blocked
+        }
+    }
+    var h = rawHost.lowercased()
+    if h.hasPrefix("[") {
+        guard h.hasSuffix("]"), h.count > 2 else { return .blocked }
+        h = String(h.dropFirst().dropLast())
+        guard h.contains(":") else { return .blocked }
+    }
+    guard !h.isEmpty, !h.contains("["), !h.contains("]") else { return .blocked }
+
+    if h.contains(":") {
+        guard let b = parseIPv6Bytes(h), b.count == 16 else { return .blocked }
+        if b.allSatisfy({ $0 == 0 }) { return .blocked } // ::
+        if b[0..<15].allSatisfy({ $0 == 0 }) && b[15] == 1 { return .privateHost } // ::1
+
+        func classifyV4Tail() -> WebHostKind {
+            let a = Int(b[12]), o1 = Int(b[13]), o2 = Int(b[14]), o3 = Int(b[15])
+            if isBlockedIPv4Octets(a, o1) { return .blocked }
+            return isPrivateIPv4Octets(a, o1, o2, o3) ? .privateHost : .publicHost
+        }
+
+        if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xff && b[11] == 0xff {
+            return classifyV4Tail()
+        }
+        if b[0..<12].allSatisfy({ $0 == 0 }) {
+            return .blocked
+        }
+        if b[0..<8].allSatisfy({ $0 == 0 }) && b[8] == 0xff && b[9] == 0xff && b[10] == 0 && b[11] == 0 {
+            return classifyV4Tail()
+        }
+        if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4..<12].allSatisfy({ $0 == 0 }) {
+            return classifyV4Tail()
+        }
+        if b[0] == 0xfe && (b[1] & 0xc0) == 0x80 { return .blocked } // fe80::/10
+        if isAwsIMDSv6(b) { return .blocked } // fd00:ec2::254
+        if b[0] == 0xff { return .blocked }
+        if (b[0] & 0xfe) == 0xfc { return .privateHost } // fc00::/7
+        return .publicHost
+    }
+
+    guard h.count <= 253 else { return .blocked }
+    if let v4 = parseIPv4Octets(h) {
+        if isBlockedIPv4Octets(v4[0], v4[1]) { return .blocked }
+        return isPrivateIPv4Octets(v4[0], v4[1], v4[2], v4[3]) ? .privateHost : .publicHost
+    }
+
+    if h.hasSuffix(".") {
+        h.removeLast()
+        if h.isEmpty || h.hasSuffix(".") || parseIPv4Octets(h) != nil {
+            return .blocked
+        }
+    }
+
+    let labels = h.split(separator: ".", omittingEmptySubsequences: false)
+    for lbl in labels {
+        if String(lbl).range(of: SINGLE_LABEL_HOST_PATTERN, options: .regularExpression) == nil {
+            return .blocked
+        }
+    }
+    if labels.count == 1 {
+        if isASCIIDigits(h[...]) || h.range(of: HEX_ONLY_PATTERN, options: .regularExpression) != nil {
+            return .blocked
+        }
+        return .privateHost
+    }
+
+    let tld = labels[labels.count - 1]
+    let tldStr = String(tld)
+    if isASCIIDigits(tld) ||
+       tldStr.range(of: HEX_ONLY_PATTERN, options: .regularExpression) != nil ||
+       tldStr.range(of: WEB_TLD_PATTERN, options: .regularExpression) == nil {
+        return .blocked
+    }
+    if h.range(of: LOCAL_SUFFIX_PATTERN, options: .regularExpression) != nil {
+        return .privateHost
+    }
+    return .publicHost
+}
+
+func classifyWebURL(_ url: URL?) -> WebHostKind {
+    guard let url else { return .blocked }
+    let raw = url.absoluteString
+    guard !raw.isEmpty, raw.utf8.count <= 16384, !raw.contains("\\"),
+          raw.unicodeScalars.allSatisfy({ $0.value > 0x1f && $0.value != 0x7f }),
+          let scheme = url.scheme?.lowercased(), (scheme == "https" || scheme == "http"),
+          url.user == nil, url.password == nil,
+          let comp = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          comp.user == nil, comp.password == nil,
+          let compHost = comp.host, !compHost.isEmpty else {
+        return .blocked
+    }
+    if let port = comp.port, !(1...65535).contains(port) {
+        return .blocked
+    }
+    return classifyWebHost(compHost)
+}
+
 private func isValidCoreHost(_ host: String) -> Bool {
     guard !host.isEmpty, host.count <= 253,
           host.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
@@ -134,7 +255,7 @@ private func isValidCoreHost(_ host: String) -> Bool {
         return false
     }
     if let v4 = parseIPv4Octets(host) {
-        return !(v4[0] == 0 && v4[1] == 0 && v4[2] == 0 && v4[3] == 0)
+        return !isBlockedIPv4Octets(v4[0], v4[1])
     }
     if host.contains(":") {
         guard let b = parseIPv6Bytes(host), b.count == 16 else { return false }
@@ -476,7 +597,11 @@ struct AmadeusWebView: UIViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "amadeusIos", let dict = message.body as? [String: Any] else { return }
+            let origin = message.frameInfo.securityOrigin
+            guard message.name == "amadeusIos",
+                  message.frameInfo.isMainFrame,
+                  matchesCoreOrigin(scheme: origin.protocol, host: origin.host, port: origin.port),
+                  let dict = message.body as? [String: Any] else { return }
             let type = dict["type"] as? String ?? ""
 
             if type == "setThemeColors" {
@@ -516,7 +641,7 @@ struct AmadeusWebView: UIViewRepresentable {
                 return
             }
             guard let url = navigationAction.request.url else {
-                decisionHandler(.allow)
+                decisionHandler(.cancel)
                 return
             }
             let scheme = url.scheme?.lowercased() ?? ""
@@ -525,12 +650,18 @@ struct AmadeusWebView: UIViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
-            if scheme == "https" || scheme == "http" || scheme == "mailto" || scheme == "tg" {
+            if navigationAction.targetFrame?.isMainFrame == false,
+               (url.absoluteString == "about:srcdoc" || url.absoluteString == "about:blank") {
+                decisionHandler(.allow)
+                return
+            }
+            if navigationAction.targetFrame?.isMainFrame == true,
+               (scheme == "https" || scheme == "http" || scheme == "mailto" || scheme == "tg") {
                 UIApplication.shared.open(url)
                 decisionHandler(.cancel)
                 return
             }
-            decisionHandler(.allow)
+            decisionHandler(.cancel)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {

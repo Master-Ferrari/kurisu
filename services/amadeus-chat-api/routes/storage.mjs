@@ -73,6 +73,23 @@ export async function handleStorageAndMediaRoutes({
       sendJson(res, 400, { error: "Unknown installer platform" });
       return true;
     }
+    if (urlObj.searchParams.get("meta") === "1") {
+      const hubPath = await hub.artifact(spec.file);
+      const meta = hubPath ? hub.desktopInstallerMeta?.(spec.file) : null;
+      if (meta) {
+        sendJson(res, 200, { ok: true, ...meta });
+        return true;
+      }
+      try {
+        const distStat = await fsp.stat(path.join(distRoot, spec.file));
+        if (distStat.isFile()) {
+          sendJson(res, 200, { ok: true, mode: "dist", artifactName: spec.file });
+          return true;
+        }
+      } catch {}
+      sendJson(res, 404, { error: "Установщик не найден на сервере" });
+      return true;
+    }
     const absPath = await hub.artifact(spec.file) || path.join(distRoot, spec.file);
     let stat;
     try {

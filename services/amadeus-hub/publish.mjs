@@ -47,6 +47,81 @@ function loadSigningKey(keyPath) {
   return key;
 }
 
+function pathEntryExists(targetPath) {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return false;
+    throw err;
+  }
+}
+
+export function assertJailedPath(targetPath, allowedRoot, { expectDir = false, forbiddenRealPaths = [] } = {}) {
+  const rootResolved = path.resolve(allowedRoot);
+  const targetResolved = path.resolve(targetPath);
+  const rel = path.relative(rootResolved, targetResolved);
+  if (rel.startsWith("..") || path.isAbsolute(rel) || (!expectDir && !rel)) {
+    throw Error(`path escapes allowed root: ${targetPath}`);
+  }
+  let stat = fs.lstatSync(rootResolved);
+  if (stat.isSymbolicLink()) {
+    throw Error(`symlink root not allowed: ${rootResolved}`);
+  }
+  let cur = rootResolved;
+  if (rel) {
+    for (const seg of rel.split(path.sep)) {
+      if (!seg || seg === "." || seg === "..") {
+        throw Error(`invalid path segment: ${targetPath}`);
+      }
+      cur = path.join(cur, seg);
+      stat = fs.lstatSync(cur);
+      if (stat.isSymbolicLink()) {
+        throw Error(`symlink not allowed: ${cur}`);
+      }
+    }
+  }
+  if (expectDir) {
+    if (!stat.isDirectory()) throw Error(`expected directory: ${targetPath}`);
+  } else if (!stat.isFile()) {
+    throw Error(`expected regular file: ${targetPath}`);
+  }
+  const rootReal = fs.realpathSync(rootResolved);
+  const targetReal = fs.realpathSync(targetResolved);
+  const realRel = path.relative(rootReal, targetReal);
+  if (realRel.startsWith("..") || path.isAbsolute(realRel) || (!expectDir && !realRel)) {
+    throw Error(`resolved path escapes allowed root: ${targetPath}`);
+  }
+  if (forbiddenRealPaths.includes(targetReal)) {
+    throw Error(`refusing to read protected file: ${targetPath}`);
+  }
+  return targetReal;
+}
+
+export function readJailedFile(targetPath, allowedRoot, { encoding = null, forbiddenRealPaths = [] } = {}) {
+  assertJailedPath(targetPath, allowedRoot, { expectDir: false, forbiddenRealPaths });
+  return encoding ? fs.readFileSync(targetPath, encoding) : fs.readFileSync(targetPath);
+}
+
+function digestSpec(bytes) {
+  return {
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    size: bytes.length,
+  };
+}
+
+function verifyInstallerOnDisk(filePath, spec, label) {
+  if (!spec || !/^[a-f0-9]{64}$/.test(spec.sha256) || !Number.isSafeInteger(spec.size) || spec.size < 1) {
+    throw Error(`invalid installer spec for ${label}`);
+  }
+  if (!fs.existsSync(filePath)) throw Error(`missing installer for ${label}: ${filePath}`);
+  const bytes = fs.readFileSync(filePath);
+  const actual = createHash("sha256").update(bytes).digest("hex");
+  if (bytes.length !== spec.size || actual !== spec.sha256) {
+    throw Error(`checksum mismatch for ${label}: ${spec.sha256}`);
+  }
+}
+
 function readExistingManifest(dir, channel, pubKey) {
   for (const rel of channel === "beta" ? ["beta/index.json", "index.json"] : ["index.json"]) {
     const p = path.join(dir, rel);
@@ -73,15 +148,17 @@ function readChannelSequence(dir, channel) {
   }
 }
 
-function collectTree(srcRoot, prefix, files, skip) {
+function collectTree(srcRoot, prefix, files, skip, allowedRoot = srcRoot, forbiddenRealPaths = []) {
+  assertJailedPath(srcRoot, allowedRoot, { expectDir: true, forbiddenRealPaths });
   for (const rawName of fs.readdirSync(srcRoot, { recursive: true }).sort()) {
     const name = String(rawName).replace(/\\/g, "/");
     if (skip?.(name)) continue;
     const file = path.join(srcRoot, rawName);
     const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink()) throw Error(`symlink not allowed: ${file}`);
     if (stat.isDirectory()) continue;
     if (!stat.isFile() || !/^[\w.-]+(?:\/[\w.-]+)*$/.test(name)) throw Error(name);
-    files[prefix + name] = fs.readFileSync(file, "base64");
+    files[prefix + name] = readJailedFile(file, allowedRoot, { forbiddenRealPaths }).toString("base64");
   }
 }
 
@@ -94,17 +171,27 @@ const skipCoreFile = (name) => {
   return base === "rules.mjs" || base === "pilot-files";
 };
 
-function packNodeBundle(servicesRoot, nodeVersion, commit, key) {
+function packNodeBundle(servicesRoot, nodeVersion, commit, key, forbiddenRealPaths = []) {
   const ignorePath = path.join(servicesRoot, "amadeus-node/docker/Dockerfile.dockerignore");
-  if (!fs.existsSync(ignorePath)) return null;
+  if (!pathEntryExists(ignorePath)) return null;
+  const ignoreText = readJailedFile(ignorePath, servicesRoot, { encoding: "utf8", forbiddenRealPaths });
   const files = {};
-  for (const line of fs.readFileSync(ignorePath, "utf8").split(/\r?\n/)) {
+  for (const line of ignoreText.split(/\r?\n/)) {
     if (!line.startsWith("!") || (!line.endsWith(".js") && !line.endsWith(".mjs"))) continue;
     if (/\/(bootstrap|release)\.mjs$/.test(line)) continue;
     const rel = line.slice(1);
-    const full = path.join(servicesRoot, rel);
-    if (!fs.existsSync(full)) throw Error(`missing node file: ${rel}`);
-    files[rel] = fs.readFileSync(full, "utf8");
+    if (!rel || rel.startsWith("/") || rel.includes("\\") || rel.split("/").some((p) => !p || p === "." || p === "..")) {
+      throw Error(`invalid node file path: ${rel}`);
+    }
+    const full = path.resolve(servicesRoot, rel);
+    let content;
+    try {
+      content = readJailedFile(full, servicesRoot, { encoding: "utf8", forbiddenRealPaths });
+    } catch (err) {
+      if (err?.code === "ENOENT") throw Error(`missing node file: ${rel}`);
+      throw err;
+    }
+    files[rel] = content;
   }
   const safeCommit = /^[a-f0-9]{40}$/.test(String(commit || "")) ? commit : "0".repeat(40);
   const payload = gzipSync(JSON.stringify({
@@ -120,17 +207,27 @@ function packNodeBundle(servicesRoot, nodeVersion, commit, key) {
   }));
 }
 
-function packWorkspaceBundle(servicesRoot, workspaceVersion, commit, key) {
+function packWorkspaceBundle(servicesRoot, workspaceVersion, commit, key, forbiddenRealPaths = []) {
   const ignorePath = path.join(servicesRoot, "amadeus-workspace/Dockerfile.dockerignore");
-  if (!fs.existsSync(ignorePath)) return null;
+  if (!pathEntryExists(ignorePath)) return null;
+  const ignoreText = readJailedFile(ignorePath, servicesRoot, { encoding: "utf8", forbiddenRealPaths });
   const files = {};
-  for (const line of fs.readFileSync(ignorePath, "utf8").split(/\r?\n/)) {
+  for (const line of ignoreText.split(/\r?\n/)) {
     if (!line.startsWith("!") || (!line.endsWith(".js") && !line.endsWith(".mjs"))) continue;
     if (/\/(bootstrap|release)\.mjs$/.test(line)) continue;
     const rel = line.slice(1);
-    const full = path.join(servicesRoot, rel);
-    if (!fs.existsSync(full)) throw Error(`missing workspace file: ${rel}`);
-    files[rel] = fs.readFileSync(full, "utf8");
+    if (!rel || rel.startsWith("/") || rel.includes("\\") || rel.split("/").some((p) => !p || p === "." || p === "..")) {
+      throw Error(`invalid workspace file path: ${rel}`);
+    }
+    const full = path.resolve(servicesRoot, rel);
+    let content;
+    try {
+      content = readJailedFile(full, servicesRoot, { encoding: "utf8", forbiddenRealPaths });
+    } catch (err) {
+      if (err?.code === "ENOENT") throw Error(`missing workspace file: ${rel}`);
+      throw err;
+    }
+    files[rel] = content;
   }
   const safeCommit = /^[a-f0-9]{40}$/.test(String(commit || "")) ? commit : "0".repeat(40);
   const payload = gzipSync(JSON.stringify({
@@ -168,11 +265,17 @@ export function publishRelease({
 }) {
   const ch = normalizeChannel(channel);
   const servicesRoot = path.resolve(api, "..");
+  const repoRoot = path.resolve(servicesRoot, "..");
   const relayDir = relay || path.join(servicesRoot, "kurisu-relay");
   const nodeDir = node || path.join(servicesRoot, "amadeus-node");
   const workspaceDir = workspace || path.join(servicesRoot, "amadeus-workspace");
+  const keyReal = fs.realpathSync(keyPath);
+  const forbiddenRealPaths = [keyReal];
   const key = loadSigningKey(keyPath);
   const pubKey = createPublicKey(key);
+  assertJailedPath(servicesRoot, repoRoot, { expectDir: true, forbiddenRealPaths });
+  assertJailedPath(api, servicesRoot, { expectDir: true, forbiddenRealPaths });
+  assertJailedPath(relayDir, repoRoot, { expectDir: true, forbiddenRealPaths });
   const dir = path.join(root, "v1");
   fs.mkdirSync(dir, { recursive: true });
 
@@ -188,17 +291,21 @@ export function publishRelease({
 
   const webDir = path.join(api, "public");
   const files = {};
-  collectTree(webDir, "", files);
-  const version = Number(/WEB_VERSION = (\d+)/.exec(fs.readFileSync(path.join(webDir, "sdk/version.js"), "utf8"))[1]);
+  collectTree(webDir, "", files, null, repoRoot, forbiddenRealPaths);
+  const version = Number(
+    /WEB_VERSION = (\d+)/.exec(readJailedFile(path.join(webDir, "sdk/version.js"), repoRoot, { encoding: "utf8", forbiddenRealPaths }))[1]
+  );
   const localDesktop = /DESKTOP_LATEST_VERSION = "([\d.]+)"/.exec(
-    fs.readFileSync(path.join(webDir, "modules/desktop-release.js"), "utf8")
+    readJailedFile(path.join(webDir, "modules/desktop-release.js"), repoRoot, { encoding: "utf8", forbiddenRealPaths })
   )[1];
   const web = { version, minCoreProtocol: 1, ...blob(gzipSync(JSON.stringify(files))) };
 
   const coreFiles = {};
-  collectTree(api, "api/", coreFiles, skipCoreFile);
-  collectTree(relayDir, "relay/", coreFiles, skipCoreFile);
-  const coreVersion = Number(/CORE_VERSION = (\d+)/.exec(fs.readFileSync(path.join(api, "core-version.mjs"), "utf8"))[1]);
+  collectTree(api, "api/", coreFiles, skipCoreFile, repoRoot, forbiddenRealPaths);
+  collectTree(relayDir, "relay/", coreFiles, skipCoreFile, repoRoot, forbiddenRealPaths);
+  const coreVersion = Number(
+    /CORE_VERSION = (\d+)/.exec(readJailedFile(path.join(api, "core-version.mjs"), repoRoot, { encoding: "utf8", forbiddenRealPaths }))[1]
+  );
   if (!Number.isSafeInteger(coreVersion) || coreVersion < 1) throw Error("invalid CORE_VERSION");
   const core = { version: coreVersion, minContainerProtocol: 1, ...blob(gzipSync(JSON.stringify(coreFiles))) };
 
@@ -212,11 +319,12 @@ export function publishRelease({
   let nodeSpec = prevManifest?.node || null;
   let nodeVersion = nodeSpec?.version || null;
   const nodeVersionPath = path.join(nodeDir, "node-version.mjs");
-  if (fs.existsSync(nodeVersionPath)) {
-    const m = /NODE_VERSION\s*=\s*(\d+)/.exec(fs.readFileSync(nodeVersionPath, "utf8"));
+  if (pathEntryExists(nodeVersionPath)) {
+    assertJailedPath(nodeDir, repoRoot, { expectDir: true, forbiddenRealPaths });
+    const m = /NODE_VERSION\s*=\s*(\d+)/.exec(readJailedFile(nodeVersionPath, repoRoot, { encoding: "utf8", forbiddenRealPaths }));
     const parsedNodeVer = m ? Number(m[1]) : 0;
     if (!Number.isSafeInteger(parsedNodeVer) || parsedNodeVer < 1) throw Error("invalid NODE_VERSION");
-    const nodeBytes = packNodeBundle(servicesRoot, parsedNodeVer, normalizedCommit, key);
+    const nodeBytes = packNodeBundle(servicesRoot, parsedNodeVer, normalizedCommit, key, forbiddenRealPaths);
     if (nodeBytes) {
       nodeVersion = parsedNodeVer;
       nodeSpec = { version: nodeVersion, format: 1, ...blob(nodeBytes) };
@@ -226,11 +334,12 @@ export function publishRelease({
   let workspaceSpec = prevManifest?.workspace || null;
   let workspaceVersion = workspaceSpec?.version || null;
   const workspaceVersionPath = path.join(workspaceDir, "workspace-version.mjs");
-  if (fs.existsSync(workspaceVersionPath)) {
-    const m = /WORKSPACE_VERSION\s*=\s*(\d+)/.exec(fs.readFileSync(workspaceVersionPath, "utf8"));
+  if (pathEntryExists(workspaceVersionPath)) {
+    assertJailedPath(workspaceDir, repoRoot, { expectDir: true, forbiddenRealPaths });
+    const m = /WORKSPACE_VERSION\s*=\s*(\d+)/.exec(readJailedFile(workspaceVersionPath, repoRoot, { encoding: "utf8", forbiddenRealPaths }));
     const parsedWsVer = m ? Number(m[1]) : 0;
     if (!Number.isSafeInteger(parsedWsVer) || parsedWsVer < 1) throw Error("invalid WORKSPACE_VERSION");
-    const wsBytes = packWorkspaceBundle(servicesRoot, parsedWsVer, normalizedCommit, key);
+    const wsBytes = packWorkspaceBundle(servicesRoot, parsedWsVer, normalizedCommit, key, forbiddenRealPaths);
     if (wsBytes) {
       workspaceVersion = parsedWsVer;
       workspaceSpec = { version: workspaceVersion, format: 1, ...blob(wsBytes) };
@@ -240,6 +349,9 @@ export function publishRelease({
   const prevNative = prevManifest?.native && typeof prevManifest.native === "object" ? prevManifest.native : {};
   const native = { ...prevNative };
   let updatedNativeCount = 0;
+  if (dist && pathEntryExists(dist)) {
+    assertJailedPath(dist, dist, { expectDir: true, forbiddenRealPaths });
+  }
   for (const name of NATIVE_ARTIFACTS) {
     const override = nativeSpecs && Object.hasOwn(nativeSpecs, name) ? nativeSpecs[name] : null;
     if (override) {
@@ -249,8 +361,8 @@ export function publishRelease({
       continue;
     }
     const candidate = dist ? path.join(dist, name) : null;
-    if (candidate && fs.existsSync(candidate)) {
-      native[name] = blob(fs.readFileSync(candidate));
+    if (candidate && pathEntryExists(candidate)) {
+      native[name] = blob(readJailedFile(candidate, dist, { forbiddenRealPaths }));
       updatedNativeCount++;
     } else if (requireAllNative && !native[name]) {
       throw Error(`missing native artifact: ${name}`);
@@ -267,17 +379,62 @@ export function publishRelease({
     : (typeof prevManifest?.clientsDigest === "string" ? prevManifest.clientsDigest : null);
 
   let packages = [];
-  if (catalog && fs.existsSync(catalog)) {
-    for (const { kind, id, version: pkgVer, file } of JSON.parse(fs.readFileSync(catalog, "utf8"))) {
-      if (!["plugin", "client"].includes(kind) || !/^[a-z0-9_-]+$/.test(id) || !pkgVer) {
+  if (catalog && pathEntryExists(catalog)) {
+    const catalogRoot = path.resolve(path.dirname(catalog), "..", "..");
+    // Enforce containment within both the repository root and catalog's 2-level parent root.
+    const catalogText = readJailedFile(catalog, repoRoot, { encoding: "utf8", forbiddenRealPaths });
+    assertJailedPath(catalog, catalogRoot, { expectDir: false, forbiddenRealPaths });
+    for (const { kind, id, version: pkgVer, file } of JSON.parse(catalogText)) {
+      if (!["plugin", "client"].includes(kind) || !/^[a-z0-9_-]+$/.test(id) || !pkgVer || typeof file !== "string" || !file) {
         throw Error("invalid package");
       }
       const pkgPath = path.resolve(path.dirname(catalog), file);
-      packages.push({ kind, id, version: pkgVer, ...blob(fs.readFileSync(pkgPath)) });
+      assertJailedPath(pkgPath, catalogRoot, { expectDir: false, forbiddenRealPaths });
+      packages.push({ kind, id, version: pkgVer, ...blob(readJailedFile(pkgPath, repoRoot, { forbiddenRealPaths })) });
     }
   } else if (Array.isArray(prevManifest?.packages)) {
     packages = prevManifest.packages;
   }
+
+  const coreInstallerBytes = installer && pathEntryExists(installer)
+    ? readJailedFile(installer, repoRoot, { forbiddenRealPaths })
+    : null;
+  const nodeInstallerBytes = nodeInstaller && pathEntryExists(nodeInstaller)
+    ? readJailedFile(nodeInstaller, repoRoot, { forbiddenRealPaths })
+    : null;
+  const workspaceInstallerBytes = workspaceInstaller && pathEntryExists(workspaceInstaller)
+    ? readJailedFile(workspaceInstaller, repoRoot, { forbiddenRealPaths })
+    : null;
+
+  const prevInstallers = prevManifest?.installers && typeof prevManifest.installers === "object"
+    ? prevManifest.installers
+    : {};
+  const installers = {
+    ...(coreInstallerBytes
+      ? { core: digestSpec(coreInstallerBytes) }
+      : (prevInstallers.core && fs.existsSync(path.join(root, installerRelPath(ch))) ? { core: prevInstallers.core } : {})),
+    ...(nodeInstallerBytes
+      ? { node: digestSpec(nodeInstallerBytes) }
+      : (prevInstallers.node && fs.existsSync(path.join(root, nodeInstallerRelPath(ch))) ? { node: prevInstallers.node } : {})),
+    ...(workspaceInstallerBytes
+      ? { workspace: digestSpec(workspaceInstallerBytes) }
+      : (prevInstallers.workspace && fs.existsSync(path.join(root, workspaceInstallerRelPath(ch))) ? { workspace: prevInstallers.workspace } : {})),
+  };
+
+  if (coreInstallerBytes) {
+    atomicWrite(path.join(root, installerRelPath(ch)), coreInstallerBytes, 0o644);
+  }
+  if (nodeInstallerBytes) {
+    atomicWrite(path.join(root, nodeInstallerRelPath(ch)), nodeInstallerBytes, 0o644);
+  }
+  if (workspaceInstallerBytes) {
+    atomicWrite(path.join(root, workspaceInstallerRelPath(ch)), workspaceInstallerBytes, 0o644);
+  }
+
+  const changelogText = readJailedFile(path.join(api, "CLIENT_CHANGELOG.md"), repoRoot, {
+    encoding: "utf8",
+    forbiddenRealPaths,
+  });
 
   const manifest = {
     schema: 1,
@@ -290,24 +447,15 @@ export function publishRelease({
     core,
     ...(nodeSpec ? { node: nodeSpec } : {}),
     ...(workspaceSpec ? { workspace: workspaceSpec } : {}),
+    ...(Object.keys(installers).length ? { installers } : {}),
     desktop,
     native,
     packages,
-    changelog: fs.readFileSync(path.join(api, "CLIENT_CHANGELOG.md"), "utf8").slice(0, 32000),
+    changelog: changelogText.slice(0, 32000),
   };
   const signature = sign(null, Buffer.from(JSON.stringify(manifest)), key).toString("base64");
   put("public.pem", pubKey.export({ type: "spki", format: "pem" }));
   put(indexRelPath(ch), JSON.stringify({ manifest, signature }));
-
-  if (installer && fs.existsSync(installer)) {
-    atomicWrite(path.join(root, installerRelPath(ch)), fs.readFileSync(installer), 0o644);
-  }
-  if (nodeInstaller && fs.existsSync(nodeInstaller)) {
-    atomicWrite(path.join(root, nodeInstallerRelPath(ch)), fs.readFileSync(nodeInstaller), 0o644);
-  }
-  if (workspaceInstaller && fs.existsSync(workspaceInstaller)) {
-    atomicWrite(path.join(root, workspaceInstallerRelPath(ch)), fs.readFileSync(workspaceInstaller), 0o644);
-  }
 
   return {
     channel: ch,
@@ -422,16 +570,11 @@ export function promoteChannel({ keyPath, root, from = "beta", to = "stable" }) 
   for (const pkg of src.packages || []) {
     verifyBlobOnDisk(dir, pkg, `package:${pkg.id}`);
   }
-
-  const prevDstSeq = readChannelSequence(dir, dstChannel);
-  const manifest = {
-    ...src,
-    channel: dstChannel,
-    sequence: Math.max(Date.now(), prevDstSeq + 1, (src.sequence || 0) + 1),
-  };
-  const signature = sign(null, Buffer.from(JSON.stringify(manifest)), key).toString("base64");
-  atomicWrite(path.join(dir, "public.pem"), pubKey.export({ type: "spki", format: "pem" }), 0o644);
-  atomicWrite(path.join(dir, indexRelPath(dstChannel)), JSON.stringify({ manifest, signature }), 0o644);
+  if (src.installers && typeof src.installers === "object") {
+    if (src.installers.core) verifyInstallerOnDisk(path.join(root, installerRelPath(srcChannel)), src.installers.core, "installer:core");
+    if (src.installers.node) verifyInstallerOnDisk(path.join(root, nodeInstallerRelPath(srcChannel)), src.installers.node, "installer:node");
+    if (src.installers.workspace) verifyInstallerOnDisk(path.join(root, workspaceInstallerRelPath(srcChannel)), src.installers.workspace, "installer:workspace");
+  }
 
   const srcInstaller = path.join(root, installerRelPath(srcChannel));
   if (fs.existsSync(srcInstaller)) {
@@ -445,6 +588,16 @@ export function promoteChannel({ keyPath, root, from = "beta", to = "stable" }) 
   if (fs.existsSync(srcWorkspaceInstaller)) {
     atomicWrite(path.join(root, workspaceInstallerRelPath(dstChannel)), fs.readFileSync(srcWorkspaceInstaller), 0o644);
   }
+
+  const prevDstSeq = readChannelSequence(dir, dstChannel);
+  const manifest = {
+    ...src,
+    channel: dstChannel,
+    sequence: Math.max(Date.now(), prevDstSeq + 1, (src.sequence || 0) + 1),
+  };
+  const signature = sign(null, Buffer.from(JSON.stringify(manifest)), key).toString("base64");
+  atomicWrite(path.join(dir, "public.pem"), pubKey.export({ type: "spki", format: "pem" }), 0o644);
+  atomicWrite(path.join(dir, indexRelPath(dstChannel)), JSON.stringify({ manifest, signature }), 0o644);
 
   return {
     promoted: true,

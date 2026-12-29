@@ -62,6 +62,7 @@ else
   download "$base/$sha/services/amadeus-core/amadeus" "$tmp/amadeus"
   actual=$(digest "$tmp/amadeus")
   [[ ${actual%% *} == "$cli" ]] || { echo 'checksum verification failed for cli script' >&2; exit 1; }
+  [[ -s "$tmp/amadeus" ]] && bash -n "$tmp/amadeus" || { echo 'syntax verification failed for cli script' >&2; exit 1; }
   image="ghcr.io/master-ferrari/amadeus-core:$sha"
   if ! "$engine" image inspect "$image" >/dev/null 2>&1 && ! "$engine" pull "$image"; then
     echo 'pulling verified core image from github releases...'

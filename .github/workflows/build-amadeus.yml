@@ -85,9 +85,15 @@ jobs:
         shell: pwsh
         run: |
           $ver = "1.25.261109001"
+          $expectedSha = "3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09"
           $zip = "$env:TEMP/conpty-$ver.zip"
           $url = "https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/$ver/microsoft.windows.console.conpty.$ver.nupkg"
           Invoke-WebRequest -Uri $url -OutFile $zip
+          $actualSha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            Remove-Item $zip -Force -ErrorAction SilentlyContinue
+            throw "ConPTY NuGet SHA-256 mismatch: expected $expectedSha, got $actualSha"
+          }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
           try {

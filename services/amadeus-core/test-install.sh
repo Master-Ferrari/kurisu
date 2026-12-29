@@ -23,7 +23,8 @@ image=$(sed -n '3p' "$AMADEUS_CORE_DIR/config")
 test "$(stat -c %a "$AMADEUS_CORE_DIR/config")" = 600
 "$ENGINE" exec "$NAME" test -s /data/telegram.token
 if "$ENGINE" inspect "$NAME" | grep -F '12345:abcdefghijklmnopqrstuvwxy' >/dev/null; then exit 1; fi
-curl -fsS http://127.0.0.1:24993/app/ -o /dev/null
+! curl -fsS http://127.0.0.1:24993/app/admin/ -o /dev/null 2>/dev/null
+curl -fsS -H 'Host: core.example.org' -H 'X-Forwarded-Proto: https' http://127.0.0.1:24993/app/ -o /dev/null
 key() { "$ENGINE" exec "$NAME" sha256sum /data/chat_api_key; }
 initial=$(key)
 bash "$src/install.sh" status
@@ -36,11 +37,11 @@ grep -Fq '1  start' <<<"$stopped_menu"
 ! grep -Fq '1  stop' <<<"$stopped_menu"
 bash "$cli" start
 bash "$cli" restart --normal
-curl -fsS http://127.0.0.1:24993/app/ -o /dev/null
+curl -fsS -H 'Host: core.example.org' -H 'X-Forwarded-Proto: https' http://127.0.0.1:24993/app/ -o /dev/null
 "$ENGINE" tag "$image" "localhost/$NAME:next"
 bash "$cli" deploy "localhost/$NAME:next" --fast
 test "$(key)" = "$initial"
-curl -fsS http://127.0.0.1:24993/app/admin/ -o /dev/null
+curl -fsS -H 'Host: core.example.org' -H 'X-Forwarded-Proto: https' http://127.0.0.1:24993/app/admin/ -o /dev/null
 printf '0\n' | bash "$src/install.sh"
 bash "$cli" stop --fast
 
@@ -62,7 +63,7 @@ AMADEUS_CORE_DIR="$work/core-lan" bash "$work/core-lan/amadeus" stop
 AMADEUS_CORE_DIR="$work/core-multi" NAME="$NAME-multi" DOMAINS="a.example.org,b.example.org" \
   ADMIN_ID=123456789 CADDY=0 PORT=24995 TEST_ONLY=1 NONINTERACTIVE=1 \
   bash "$src/install.sh" --local
-curl -fsS http://127.0.0.1:24995/app/ -o /dev/null
+curl -fsS -H 'Host: a.example.org' -H 'X-Forwarded-Proto: https' http://127.0.0.1:24995/app/ -o /dev/null
 multi_status=$(AMADEUS_CORE_DIR="$work/core-multi" bash "$src/install.sh" status)
 grep -Fq 'https://a.example.org/app/' <<<"$multi_status"
 grep -Fq 'https://b.example.org/app/' <<<"$multi_status"

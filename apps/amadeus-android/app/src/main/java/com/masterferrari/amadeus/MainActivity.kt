@@ -99,7 +99,7 @@ class MainActivity : AppCompatActivity() {
             if (a == 10) return true // 10.0.0.0/8 RFC1918
             if (a == 172 && b in 16..31) return true // 172.16.0.0/12 RFC1918
             if (a == 192 && b == 168) return true // 192.168.0.0/16 RFC1918
-            if (a == 169 && b == 254) return true // 169.254.0.0/16 link-local
+            if (a == 0 || (a == 169 && b == 254) || a >= 224) return false
             if (a == 100 && b in 64..127) return true // 100.64.0.0/10 CGNAT / Tailscale
             return false
         }
@@ -181,9 +181,10 @@ class MainActivity : AppCompatActivity() {
                 val b0 = b[0].toInt() and 0xff
                 val b1 = b[1].toInt() and 0xff
                 // fc00::/7 ULA
+                if (isAwsIMDSv6(b)) return false
                 if ((b0 and 0xfe) == 0xfc) return true
                 // fe80::/10 link-local
-                if (b0 == 0xfe && (b1 and 0xc0) == 0x80) return true
+                if (b0 == 0xfe && (b1 and 0xc0) == 0x80) return false
                 return false
             }
 
@@ -258,7 +259,7 @@ class MainActivity : AppCompatActivity() {
             }
             val v4 = parseIPv4Octets(host)
             if (v4 != null) {
-                return !(v4[0] == 0 && v4[1] == 0 && v4[2] == 0 && v4[3] == 0)
+                return !isBlockedIPv4Octets(v4[0], v4[1])
             }
             if (host.contains(':')) {
                 val b = parseIPv6Bytes(host) ?: return false
@@ -354,6 +355,123 @@ class MainActivity : AppCompatActivity() {
             val hostPart = if (host.contains(':')) "[$host]" else host
             val portPart = if (port > 0) ":$port" else ""
             return "$scheme://$hostPart$portPart" to null
+        }
+
+        internal enum class WebHostKind { BLOCKED, PUBLIC, PRIVATE }
+
+        private val WEB_TLD_RE = Regex("^([a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
+
+        private fun isBlockedIPv4Octets(a: Int, b: Int): Boolean =
+            a == 0 || (a == 169 && b == 254) || a >= 224
+
+        private fun isAwsIMDSv6(b: ByteArray): Boolean =
+            b.size == 16 &&
+                (b[0].toInt() and 0xff) == 0xfd &&
+                (b[1].toInt() and 0xff) == 0x00 &&
+                (b[2].toInt() and 0xff) == 0x0e &&
+                (b[3].toInt() and 0xff) == 0xc2 &&
+                (4..13).all { b[it].toInt() == 0 } &&
+                (b[14].toInt() and 0xff) == 0x02 &&
+                (b[15].toInt() and 0xff) == 0x54
+
+        internal fun classifyWebHost(rawHost: String?): WebHostKind {
+            val raw = rawHost ?: return WebHostKind.BLOCKED
+            if (raw.isEmpty() || raw.any { it.code <= 0x20 || it.code >= 0x7f || it in "/?#@\\%" }) {
+                return WebHostKind.BLOCKED
+            }
+            var h = raw.lowercase()
+            if (h.startsWith("[")) {
+                if (!h.endsWith("]") || h.length <= 2) return WebHostKind.BLOCKED
+                h = h.substring(1, h.length - 1)
+                if (!h.contains(':')) return WebHostKind.BLOCKED
+            }
+            if (h.isEmpty() || h.contains('[') || h.contains(']')) return WebHostKind.BLOCKED
+
+            if (h.contains(':')) {
+                val b = parseIPv6Bytes(h) ?: return WebHostKind.BLOCKED
+                if (b.all { it.toInt() == 0 }) return WebHostKind.BLOCKED
+                if ((0..14).all { b[it].toInt() == 0 } && (b[15].toInt() and 0xff) == 1) {
+                    return WebHostKind.PRIVATE
+                }
+                fun classifyV4Tail(): WebHostKind {
+                    val a = b[12].toInt() and 0xff
+                    val o1 = b[13].toInt() and 0xff
+                    val o2 = b[14].toInt() and 0xff
+                    val o3 = b[15].toInt() and 0xff
+                    if (isBlockedIPv4Octets(a, o1)) return WebHostKind.BLOCKED
+                    return if (isPrivateIPv4Octets(a, o1, o2, o3)) WebHostKind.PRIVATE else WebHostKind.PUBLIC
+                }
+                val isMapped = (0..9).all { b[it].toInt() == 0 } &&
+                    (b[10].toInt() and 0xff) == 0xff &&
+                    (b[11].toInt() and 0xff) == 0xff
+                if (isMapped) return classifyV4Tail()
+                if ((0..11).all { b[it].toInt() == 0 }) return WebHostKind.BLOCKED
+                val isTranslated = (0..7).all { b[it].toInt() == 0 } &&
+                    (b[8].toInt() and 0xff) == 0xff &&
+                    (b[9].toInt() and 0xff) == 0xff &&
+                    b[10].toInt() == 0 && b[11].toInt() == 0
+                if (isTranslated) return classifyV4Tail()
+                val isNat64 = b[0].toInt() == 0 &&
+                    (b[1].toInt() and 0xff) == 0x64 &&
+                    (b[2].toInt() and 0xff) == 0xff &&
+                    (b[3].toInt() and 0xff) == 0x9b &&
+                    (4..11).all { b[it].toInt() == 0 }
+                if (isNat64) return classifyV4Tail()
+
+                val b0 = b[0].toInt() and 0xff
+                val b1 = b[1].toInt() and 0xff
+                if (b0 == 0xfe && (b1 and 0xc0) == 0x80) return WebHostKind.BLOCKED
+                if (isAwsIMDSv6(b)) return WebHostKind.BLOCKED
+                if (b0 == 0xff) return WebHostKind.BLOCKED
+                if ((b0 and 0xfe) == 0xfc) return WebHostKind.PRIVATE
+                return WebHostKind.PUBLIC
+            }
+
+            if (h.length > 253) return WebHostKind.BLOCKED
+            val v4 = parseIPv4Octets(h)
+            if (v4 != null) {
+                if (isBlockedIPv4Octets(v4[0], v4[1])) return WebHostKind.BLOCKED
+                return if (isPrivateIPv4Octets(v4[0], v4[1], v4[2], v4[3])) WebHostKind.PRIVATE else WebHostKind.PUBLIC
+            }
+
+            if (h.endsWith('.')) {
+                h = h.dropLast(1)
+                if (h.isEmpty() || h.endsWith('.') || parseIPv4Octets(h) != null) {
+                    return WebHostKind.BLOCKED
+                }
+            }
+
+            val labels = h.split('.')
+            if (labels.any { !SINGLE_LABEL_HOST_RE.matches(it) }) return WebHostKind.BLOCKED
+            if (labels.size == 1) {
+                if (DIGITS_ONLY_RE.matches(h) || HEX_ONLY_RE.matches(h)) return WebHostKind.BLOCKED
+                return WebHostKind.PRIVATE
+            }
+            val tld = labels.last()
+            if (DIGITS_ONLY_RE.matches(tld) || HEX_ONLY_RE.matches(tld) || !WEB_TLD_RE.matches(tld)) {
+                return WebHostKind.BLOCKED
+            }
+            if (LOCAL_SUFFIX_RE.containsMatchIn(h)) return WebHostKind.PRIVATE
+            return WebHostKind.PUBLIC
+        }
+
+        internal fun classifyWebUri(uri: Uri?): WebHostKind {
+            if (uri == null || !uri.isHierarchical || uri.isRelative || uri.userInfo != null) {
+                return WebHostKind.BLOCKED
+            }
+            val raw = uri.toString()
+            if (raw.isEmpty() || raw.length > 16384 || raw.any { it.code <= 0x1f || it.code == 0x7f || it == '\\' }) {
+                return WebHostKind.BLOCKED
+            }
+            val scheme = uri.scheme?.lowercase() ?: return WebHostKind.BLOCKED
+            if (scheme != "https" && scheme != "http") return WebHostKind.BLOCKED
+            val authority = uri.encodedAuthority ?: return WebHostKind.BLOCKED
+            if (authority.isEmpty() || authority.contains('@') || authority.contains('\\')) {
+                return WebHostKind.BLOCKED
+            }
+            val (parsedHost, _) = parseAuthority(authority, allowBareIPv6 = false)
+                ?: return WebHostKind.BLOCKED
+            return classifyWebHost(parsedHost)
         }
 
         internal fun normalizeCoreOrigin(raw: String?): String? = parseCoreOriginWithError(raw).first
@@ -783,8 +901,8 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            allowFileAccess = true
-            allowContentAccess = true
+            allowFileAccess = false
+            allowContentAccess = false
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             setSupportZoom(false)
@@ -808,12 +926,15 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val uri = request?.url ?: return false
+                val uri = request?.url ?: return true
                 if (isSameCoreOrigin(uri, APP_ORIGIN)) {
                     return false
                 }
                 return try {
-                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    val scheme = uri.scheme?.lowercase()
+                    if (request.isForMainFrame && (scheme == "https" || scheme == "http" || scheme == "mailto" || scheme == "tg")) {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    }
                     true
                 } catch (_: Exception) {
                     true

@@ -316,6 +316,8 @@ export function createTelegramPoller({
   resolveOwnerUsername,
   fetchImpl = globalThis.fetch,
   transcribeAudio = defaultTranscribeAudio,
+  clock = Date.now,
+  denyCooldownMs = 60_000,
   pollTimeoutSec = 25,
   retryDelayMs = 2000,
 }) {
@@ -325,6 +327,33 @@ export function createTelegramPoller({
   let pollAbort = null;
   let nextOffset = 0;
   const inflightCallbacks = new Set();
+  const MAX_DENY_COOLDOWN_ENTRIES = 2000;
+  const unauthorizedReplyCooldown = new Map();
+
+  function tryConsumeUnauthorizedReply(chatKey) {
+    const key = String(chatKey || "");
+    if (!key) return false;
+    const now = clock();
+    const prevTs = unauthorizedReplyCooldown.get(key);
+    if (prevTs !== undefined && now - prevTs < denyCooldownMs) {
+      return false;
+    }
+    if (unauthorizedReplyCooldown.has(key)) {
+      unauthorizedReplyCooldown.delete(key);
+    } else if (unauthorizedReplyCooldown.size >= MAX_DENY_COOLDOWN_ENTRIES) {
+      for (const [k, ts] of unauthorizedReplyCooldown) {
+        if (now - ts >= denyCooldownMs) unauthorizedReplyCooldown.delete(k);
+        if (unauthorizedReplyCooldown.size < MAX_DENY_COOLDOWN_ENTRIES) break;
+      }
+      while (unauthorizedReplyCooldown.size >= MAX_DENY_COOLDOWN_ENTRIES) {
+        const oldest = unauthorizedReplyCooldown.keys().next().value;
+        if (oldest === undefined) break;
+        unauthorizedReplyCooldown.delete(oldest);
+      }
+    }
+    unauthorizedReplyCooldown.set(key, now);
+    return true;
+  }
 
   function token() {
     return typeof getBotToken === "function" ? String(getBotToken() || "").trim() : String(getBotToken || "").trim();
@@ -1314,18 +1343,19 @@ export function createTelegramPoller({
     const rawText = String(msg.text || msg.caption || "").trim();
 
     if (!isOwnerAllowed(owner)) {
+      const denyKey = `${owner}:${tgId}`;
       const pending = accessRequests?.findPending?.({
         scope: "app",
         telegramId: tgId,
         username: msg.from.username || "",
       });
       if (pending) {
-        if (/^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText)) {
+        if (/^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText) && tryConsumeUnauthorizedReply(denyKey)) {
           await sendText(owner, threadId, "запрос отправлен");
         }
         return;
       }
-      if (/^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText) || rawText) {
+      if ((/^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText) || rawText) && tryConsumeUnauthorizedReply(denyKey)) {
         await sendText(owner, threadId, "нет доступа", { buttons: REQUEST_ACCESS_BUTTONS });
       }
       return;

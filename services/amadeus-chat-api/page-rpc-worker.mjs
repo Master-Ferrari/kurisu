@@ -10,13 +10,17 @@ function writeMsg(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
+function stripProtoReviver(key, val) {
+  return key === "__proto__" ? undefined : val;
+}
+
 function safeCloneJson(value, maxBytes = MAX_RESULT_BYTES) {
   const encoded = JSON.stringify(value === undefined ? null : value);
   if (encoded === undefined) return null;
   if (Buffer.byteLength(encoded, "utf8") > maxBytes) {
     throw Object.assign(new Error(`размер данных превышает ${Math.round(maxBytes / 1024)} кб`), { status: 413 });
   }
-  return JSON.parse(encoded);
+  return JSON.parse(encoded, stripProtoReviver);
 }
 
 // Deterministic 32-bit FNV-1a + Mulberry32 PRNG (identical bit-for-bit in browser & worker)
@@ -65,7 +69,7 @@ process.stdin.on("data", (chunk) => {
     if (!raw) continue;
     let msg;
     try {
-      msg = JSON.parse(raw);
+      msg = JSON.parse(raw, stripProtoReviver);
     } catch {
       continue;
     }

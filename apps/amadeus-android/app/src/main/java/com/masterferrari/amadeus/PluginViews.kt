@@ -21,7 +21,12 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 internal class PluginViews(private val activity: Activity, private val root: FrameLayout, private val origin: String) {
-    private data class Page(val view: WebView, val dialog: Dialog?)
+    private class Page(
+        val view: WebView,
+        val dialog: Dialog?,
+        @Volatile var allowPrivateTargets: Boolean
+    )
+
     private val pages = mutableMapOf<String, Page>()
     private val prefix = "amadeus-guest-"
 
@@ -45,13 +50,28 @@ internal class PluginViews(private val activity: Activity, private val root: Fra
         }
     }
 
-    private fun allowed(uri: Uri): Boolean {
-        val scheme = uri.scheme?.lowercase() ?: return false
-        val host = uri.host
-        if (host.isNullOrEmpty() || uri.userInfo != null) return false
-        if (scheme == "https") return true
-        if (scheme == "http") return MainActivity.isPrivateOrLocalHost(host)
-        return false
+    private fun classifyInitialAddress(address: String): MainActivity.WebHostKind {
+        if (address.isEmpty() || address.length > 16384 ||
+            address.any { it.code <= 0x1f || it.code == 0x7f || it == '\\' }) {
+            return MainActivity.WebHostKind.BLOCKED
+        }
+        val uri = runCatching { Uri.parse(address) }.getOrNull() ?: return MainActivity.WebHostKind.BLOCKED
+        val scheme = uri.scheme?.lowercase() ?: return MainActivity.WebHostKind.BLOCKED
+        return when (val kind = MainActivity.classifyWebUri(uri)) {
+            MainActivity.WebHostKind.BLOCKED -> MainActivity.WebHostKind.BLOCKED
+            MainActivity.WebHostKind.PRIVATE -> kind
+            MainActivity.WebHostKind.PUBLIC ->
+                if (scheme == "https") kind else MainActivity.WebHostKind.BLOCKED
+        }
+    }
+
+    private fun allowedForPage(uri: Uri?, allowPrivateTargets: Boolean): Boolean {
+        val scheme = uri?.scheme?.lowercase() ?: return false
+        return when (MainActivity.classifyWebUri(uri)) {
+            MainActivity.WebHostKind.BLOCKED -> false
+            MainActivity.WebHostKind.PRIVATE -> allowPrivateTargets
+            MainActivity.WebHostKind.PUBLIC -> scheme == "https"
+        }
     }
 
     private fun close(key: String) {
@@ -76,12 +96,21 @@ internal class PluginViews(private val activity: Activity, private val root: Fra
         val address = request.optString("url")
         if (op == "destroy") return close(key)
         val create = op == "window" || op == "embedded"
-        if (create || op == "navigate") require(address.length <= 16384 && allowed(Uri.parse(address)))
+        var initialKind = MainActivity.WebHostKind.BLOCKED
+        if (create || op == "navigate") {
+            initialKind = classifyInitialAddress(address)
+            require(initialKind != MainActivity.WebHostKind.BLOCKED)
+        }
         if (create) {
             require(pages.size < 12 && key !in pages)
             val dialog = if (op == "window") Dialog(activity) else null
             val view = WebView(activity)
-            pages[key] = Page(view, dialog)
+            val page = Page(
+                view = view,
+                dialog = dialog,
+                allowPrivateTargets = initialKind == MainActivity.WebHostKind.PRIVATE
+            )
+            pages[key] = page
             try {
                 WebViewCompat.setProfile(view, prefix + key)
                 view.settings.apply {
@@ -93,15 +122,15 @@ internal class PluginViews(private val activity: Activity, private val root: Fra
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 }
                 view.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) =
-                        r.isForMainFrame && !allowed(r.url)
+                    override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean =
+                        !allowedForPage(r.url, page.allowPrivateTargets)
 
                     override fun shouldInterceptRequest(
                         v: WebView?,
                         r: WebResourceRequest?
                     ): WebResourceResponse? {
                         val uri = r?.url
-                        if (uri?.scheme.equals("http", ignoreCase = true) && !MainActivity.isPrivateOrLocalHost(uri?.host)) {
+                        if (!allowedForPage(uri, page.allowPrivateTargets)) {
                             return MainActivity.blockedCleartextResponse()
                         }
                         return super.shouldInterceptRequest(v, r)
@@ -133,7 +162,10 @@ internal class PluginViews(private val activity: Activity, private val root: Fra
         val page = pages.getValue(key)
         val view = page.view
         when (op) {
-            "navigate" -> view.loadUrl(address)
+            "navigate" -> {
+                page.allowPrivateTargets = initialKind == MainActivity.WebHostKind.PRIVATE
+                view.loadUrl(address)
+            }
             "back" -> if (view.canGoBack()) view.goBack()
             "forward" -> if (view.canGoForward()) view.goForward()
             "reload" -> view.reload()

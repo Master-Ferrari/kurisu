@@ -1,17 +1,16 @@
 const webLinkOpeners = new Map();
 let webLinkOpenersVersion = 0;
 
-const BLOCKED_EXTERNAL_SCHEMES = new Set([
-  'javascript:',
-  'vbscript:',
-  'data:',
-  'blob:',
-  'file:',
-  'amadeus:',
-  'conversation:',
-  'explorer:',
-  'http:',
-  'https:',
+const ALLOWED_EXTERNAL_SCHEMES = new Set([
+  'mailto:',
+  'tel:',
+  'tg:',
+  'steam:',
+  'vscode:',
+  'vscode-insiders:',
+  'cursor:',
+  'discord:',
+  'spotify:',
 ]);
 
 function parseHttpUrl(url) {
@@ -40,8 +39,7 @@ export function parseExternalAppUrl(url) {
     return null;
   }
   const proto = String(target.protocol || '').toLowerCase();
-  if (!/^[a-z][a-z0-9+.-]*:$/.test(proto)) return null;
-  if (BLOCKED_EXTERNAL_SCHEMES.has(proto)) return null;
+  if (!ALLOWED_EXTERNAL_SCHEMES.has(proto)) return null;
   return target.href;
 }
 
@@ -127,4 +125,3 @@ export function openWebLink(url) {
   }
   openWebLinkExternal(href);
 }
-

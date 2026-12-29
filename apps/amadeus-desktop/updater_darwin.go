@@ -111,14 +111,7 @@ func (a *App) performPlatformSelfUpdate(ctx context.Context, plat string) error 
 	attachCmd := exec.CommandContext(
 		ctx,
 		"/usr/bin/hdiutil",
-		"attach",
-		"-nobrowse",
-		"-readonly",
-		"-noverify",
-		"-noautoopen",
-		"-mountpoint",
-		mountDir,
-		dmgPath,
+		macDmgAttachArgs(mountDir, dmgPath)...,
 	)
 	if out, err := attachCmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))

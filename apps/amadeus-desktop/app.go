@@ -324,7 +324,7 @@ func (a *App) consumeSSEOnce(ctx context.Context) error {
 	return scanner.Err()
 }
 
-const appVersion = "3.14.10"
+const appVersion = "3.14.11"
 
 func (a *App) GetAppVersion() string {
 	return appVersion
@@ -1017,6 +1017,29 @@ func serveLauncher(w http.ResponseWriter, status int) {
 
 // ProxyHandler forwards /app and /app/* from Wails WebView to the selected Core
 // using Go's authenticated CookieJar so there are zero CORS or SameSite cookie issues.
+func isAllowedProxyPath(targetPath string) bool {
+	if targetPath != "/app" && !strings.HasPrefix(targetPath, "/app/") {
+		return false
+	}
+	for _, seg := range strings.Split(targetPath, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func newNoRedirectProxyClient(base *http.Client) *http.Client {
+	var c http.Client
+	if base != nil {
+		c = *base
+	}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &c
+}
+
 func (a *App) ProxyHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		targetPath := r.URL.Path
@@ -1024,7 +1047,7 @@ func (a *App) ProxyHandler() http.Handler {
 			serveLauncher(w, http.StatusOK)
 			return
 		}
-		if !strings.HasPrefix(targetPath, "/app") {
+		if !isAllowedProxyPath(targetPath) {
 			http.NotFound(w, r)
 			return
 		}
@@ -1054,12 +1077,16 @@ func (a *App) ProxyHandler() http.Handler {
 		if acc := r.Header.Get("Accept"); acc != "" {
 			upReq.Header.Set("Accept", acc)
 		}
-		if devID := a.ws.Status().DeviceID; devID != "" {
+		var devID string
+		if a.ws != nil {
+			devID = a.ws.Status().DeviceID
+		}
+		if devID != "" {
 			upReq.Header.Set("X-Amadeus-Client-Device", devID)
 		}
 		upReq.Header.Set("User-Agent", "Amadeus/2.0")
 
-		upRes, err := a.httpClient.Do(upReq)
+		upRes, err := newNoRedirectProxyClient(a.httpClient).Do(upReq)
 		if deadline != nil {
 			deadline.Stop()
 		}

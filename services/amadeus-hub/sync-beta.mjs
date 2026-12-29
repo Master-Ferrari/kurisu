@@ -28,6 +28,40 @@ function sha256File(filePath) {
   return sha256Buffer(fs.readFileSync(filePath));
 }
 
+export function validateTarArchive(archivePath) {
+  const listOut = execFileSync("tar", ["-tzf", archivePath], {
+    stdio: "pipe",
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  const entries = listOut.split(/\r?\n/).filter(Boolean);
+  if (!entries.length) throw Error("empty tar archive");
+  for (const entry of entries) {
+    if (/[\x00-\x1f]/.test(entry) || entry.startsWith("/") || entry.startsWith("\\") || entry.includes("\\") || /^[a-zA-Z]:/.test(entry)) {
+      throw Error(`unsafe tar path: ${entry}`);
+    }
+    const clean = entry.replace(/\/+$/, "");
+    if (!clean) throw Error(`unsafe tar path: ${entry}`);
+    const parts = clean.split("/");
+    if (parts.some((p) => !p || p === "." || p === "..")) {
+      throw Error(`unsafe tar path traversal: ${entry}`);
+    }
+  }
+  const verboseOut = execFileSync("tar", ["-tvzf", archivePath], {
+    stdio: "pipe",
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  const verboseLines = verboseOut.split(/\r?\n/).filter(Boolean);
+  if (!verboseLines.length) throw Error("empty tar listing");
+  for (const line of verboseLines) {
+    const kind = line[0];
+    if (kind !== "-" && kind !== "d") {
+      throw Error(`unsafe tar entry type (${kind}): ${line}`);
+    }
+  }
+}
+
 function parseImageLine(text) {
   const parts = String(text || "").trim().split(/\s+/);
   const [commit, buildRaw, amd64, arm64, cliSha] = parts;
@@ -192,6 +226,23 @@ export async function syncBetaFromCi({
     const coreChanged = !current || current.commit !== release.commit || current.build !== release.build;
     const clientsChanged = Boolean(clients?.digest) && current?.clientsDigest !== clients.digest;
 
+    if (!force && coreChanged && Number.isSafeInteger(current?.build) && release.build <= current.build) {
+      return {
+        skipped: true,
+        reason: "build-rollback",
+        commit: current.commit,
+        build: current.build,
+        staleCommit: release.commit,
+        staleBuild: release.build,
+        clientsDigest: current.clientsDigest,
+        version: current.webVersion,
+        coreVersion: current.coreVersion,
+        nodeVersion: current.nodeVersion,
+        workspaceVersion: current.workspaceVersion,
+        desktop: current.desktop,
+      };
+    }
+
     if (!force && !coreChanged && !clientsChanged) {
       return {
         skipped: true,
@@ -225,9 +276,14 @@ export async function syncBetaFromCi({
     const archiveBytes = await fetchImpl(archiveUrl, 128 * 1024 * 1024);
     const archivePath = path.join(tmpDir, "src.tar.gz");
     fs.writeFileSync(archivePath, archiveBytes);
+    validateTarArchive(archivePath);
     const extractDir = path.join(tmpDir, "src");
     fs.mkdirSync(extractDir, { recursive: true });
-    execFileSync("tar", ["-xzf", archivePath, "-C", extractDir, "--strip-components=1"], { stdio: "pipe" });
+    execFileSync(
+      "tar",
+      ["-xzf", archivePath, "-C", extractDir, "--strip-components=1", "--no-same-owner", "--no-same-permissions"],
+      { stdio: "pipe" }
+    );
 
     const cliPath = path.join(extractDir, "services/amadeus-core/amadeus");
     if (!fs.existsSync(cliPath)) throw Error("services/amadeus-core/amadeus missing in archive");

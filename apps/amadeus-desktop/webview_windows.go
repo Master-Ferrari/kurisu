@@ -72,6 +72,7 @@ type winView struct {
 	hwnd, parent       uintptr
 	invoker            winUIInvoker
 	address            string
+	navGuard           webviewNavigationGuard
 	commands           chan viewRequest
 	ready              chan error
 	readyOnce          sync.Once
@@ -453,6 +454,9 @@ func (v *winView) run(cmd viewCommand, cdpDone chan cdpResult) error {
 	}
 	switch cmd.op {
 	case "navigate":
+		if err := v.navGuard.setInitialURL(cmd.url); err != nil {
+			return err
+		}
 		return v.navigate(cmd.url)
 	case "reload":
 		return v.core.call(31)
@@ -731,6 +735,9 @@ func (v *winView) configure() error {
 	if err := subscribeView[viewStarting](v.core, 7, v); err != nil {
 		return err
 	}
+	if err := subscribeView[viewStarting](v.core, 17, v); err != nil {
+		return err
+	}
 	if err := subscribeView[viewCompleted](v.core, 15, v); err != nil {
 		return err
 	}
@@ -741,6 +748,9 @@ func (v *winView) configure() error {
 		return err
 	}
 	if err := v.resize(); err != nil {
+		return err
+	}
+	if err := v.navGuard.setInitialURL(v.address); err != nil {
 		return err
 	}
 	if err := v.navigate(v.address); err != nil {
@@ -766,7 +776,7 @@ func (v *winView) starting(args *viewCOM) {
 	if uri != nil {
 		defer windows.CoTaskMemFree(unsafe.Pointer(uri))
 	}
-	if err != nil || uri == nil || !validViewURL(windows.UTF16PtrToString(uri)) {
+	if err != nil || uri == nil || !v.navGuard.canNavigate(windows.UTF16PtrToString(uri)) {
 		args.call(8, 1) // Cancel
 	}
 }

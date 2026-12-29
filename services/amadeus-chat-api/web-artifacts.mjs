@@ -28,6 +28,7 @@ import {
   validateSharedCode,
 } from "./page-rpc.mjs";
 import { readJsonBody, sendJson } from "./routes/helpers.mjs";
+import { createRateLimiter, getClientIp } from "./rate-limiter.mjs";
 import { isValidOwner } from "./user-scope.mjs";
 
 import { publicOrigin } from "./public-origin.mjs";
@@ -36,6 +37,7 @@ const MAX_PAGES_PER_OWNER = 50;
 const MAX_HTML_BYTES = 4 * 1024 * 1024;
 const MAX_APPROVED_USERS = 100;
 const ASSET_SIG_TTL_SEC = 1800;
+const DEFAULT_PAGE_API_RATE_LIMIT_PER_MIN = 180;
 const PAGE_ID_RE = /^[a-z0-9]{8,32}$/;
 const PAGE_SLUG_RE = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
 const USER_SLUG_RE = /^[a-z0-9_]{3,32}$/;
@@ -963,9 +965,11 @@ function renderShellHtml({ pageId, title, pagePath }) {
 </html>`;
 }
 
-function renderGateHtml({ pagePath, title, viewAccess, viewer }) {
+function renderGateHtml({ pagePath, viewAccess, viewer }) {
   const safePath = escapeHtml(pagePath);
-  const safeTitle = escapeHtml(title || pagePath);
+  const neutralTitle = escapeHtml(
+    String(pagePath || "").trim().replace(/^\/+/, "@").toLowerCase() || "amadeus pages"
+  );
   const viewerLabel = viewer?.loggedIn
     ? escapeHtml(viewer.username ? "@" + String(viewer.username).toLowerCase() : `id:${viewer.userId}`)
     : "";
@@ -980,7 +984,7 @@ function renderGateHtml({ pagePath, title, viewAccess, viewer }) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${safeTitle} · вход · Amadeus</title>
+<title>${neutralTitle} · вход · Amadeus</title>
 <style>
   html,body{margin:0;height:100%;background:#130e20;color:#eee2ee;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;display:flex;align-items:center;justify-content:center}
   .card{width:min(400px,92vw);background:#1b132e;border:1px solid #594473;border-radius:8px;padding:20px;box-sizing:border-box}
@@ -1243,6 +1247,7 @@ export function createWebArtifacts(
     pagesAssetsRoot = null,
     assetSignSecret = null,
     maxPageAssetsBytes = MAX_PAGE_ASSETS_BYTES,
+    pageApiRateLimitPerMin = DEFAULT_PAGE_API_RATE_LIMIT_PER_MIN,
     origin = DEFAULT_ORIGIN,
     resolveOwnerUsername = async (owner) => String(owner || ""),
     lookupUsernameOwner = () => null,
@@ -1252,6 +1257,7 @@ export function createWebArtifacts(
   } = {}
 ) {
   const signKey = assetSignSecret ? Buffer.from(assetSignSecret) : randomBytes(32);
+  const pageApiLimiter = createRateLimiter({ maxEntries: 10_000, clock });
 
   function signAssetToken(pageId, assetPath, expSec) {
     return createHmac("sha256", signKey)
@@ -1659,11 +1665,19 @@ export function createWebArtifacts(
       const nextViewAccess =
         body.viewAccess !== undefined ? validateViewAccess(body.viewAccess) : row.view_access;
       const nextSqlEnabled =
-        body.sqlEnabled !== undefined ? (body.sqlEnabled ? 1 : 0) : row.sql_enabled;
+        body.sqlEnabled !== undefined
+          ? (body.sqlEnabled ? 1 : 0)
+          : parsedHtml?.hasShared
+            ? 1
+            : row.sql_enabled;
       const nextSqlWrite =
         body.sqlWriteAccess !== undefined
           ? validateSqlWriteAccess(body.sqlWriteAccess)
-          : row.sql_write_access;
+          : parsedHtml &&
+              (parsedHtml.hasServer || parsedHtml.hasShared) &&
+              (row.sql_write_access || "owner") === "owner"
+            ? "rpc"
+            : row.sql_write_access;
       const nextApprovedJson =
         body.approvedUsers !== undefined
           ? JSON.stringify(await resolveApprovedList(body.approvedUsers))
@@ -2251,6 +2265,25 @@ export function createWebArtifacts(
     const apiMatch = /^\/_page-api\/([a-z0-9]{8,32})\/(me|sql|batch|usage|rpc|sync|assets)$/.exec(pathname);
     if (apiMatch) {
       const [, pageId, endpoint] = apiMatch;
+      if (
+        pageApiRateLimitPerMin > 0 &&
+        (endpoint === "sql" || endpoint === "batch" || endpoint === "rpc" || endpoint === "sync")
+      ) {
+        const clientIp = getClientIp(req);
+        const rl = pageApiLimiter.consume(`${clientIp}:${pageId}`, {
+          limit: pageApiRateLimitPerMin,
+          windowMs: 60_000,
+        });
+        if (!rl.allowed) {
+          res.writeHead(429, {
+            ...baseHeaders,
+            "Content-Type": "application/json; charset=utf-8",
+            "Retry-After": String(rl.retryAfterSec),
+          });
+          res.end(JSON.stringify({ error: "слишком много запросов к странице, повторите позже" }));
+          return true;
+        }
+      }
       const selectCols = endpoint === "rpc" || endpoint === "sync" ? `${BASE_FIELDS}, html` : BASE_FIELDS;
       const row = db
         .prepare(`SELECT ${selectCols} FROM web_pages WHERE id = ? AND published = 1`)
@@ -2263,6 +2296,18 @@ export function createWebArtifacts(
       const access = await evaluateAccess(row, viewerId);
 
       if (endpoint === "me" && method === "GET") {
+        if (!access.canView) {
+          sendJson(res, 200, {
+            loggedIn: access.loggedIn,
+            userId: access.userId,
+            username: access.username,
+            isOwner: false,
+            isApproved: false,
+            canView: false,
+            viewAccess: access.viewAccess,
+          });
+          return true;
+        }
         sendJson(res, 200, access);
         return true;
       }
@@ -2521,7 +2566,6 @@ export function createWebArtifacts(
     if (!viewer.canView) {
       const gateHtml = renderGateHtml({
         pagePath,
-        title: row.title || row.slug,
         viewAccess: row.view_access,
         viewer,
       });

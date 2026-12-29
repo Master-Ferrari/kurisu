@@ -549,3 +549,386 @@ test("hub desktop() and artifact() stay authoritative even when local desktop-re
   assert.equal(hub.desktop(), "3.11.8");
   assert.deepEqual(fs.readFileSync(await hub.artifact("KurisuConnect.exe")), exeBytes);
 });
+
+test("publishRelease enforces path jail, rejects symlinks and release.pem exfiltration, and records manifest.installers", async t => {
+  const { publishRelease, promoteChannel, republishNativeOnly } = await import("../amadeus-hub/publish.mjs");
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-jail-test-"));
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const keysDir = path.join(baseDir, "keys");
+  fs.mkdirSync(keysDir, { recursive: true });
+  const keyPath = path.join(keysDir, "release.pem");
+  fs.writeFileSync(keyPath, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+
+  const releasesRoot = path.join(baseDir, "releases");
+  const repoRoot = path.join(baseDir, "repo");
+  const servicesRoot = path.join(repoRoot, "services");
+  const apiDir = path.join(servicesRoot, "amadeus-chat-api");
+  const relayDir = path.join(servicesRoot, "kurisu-relay");
+  const nodeDir = path.join(servicesRoot, "amadeus-node");
+  const workspaceDir = path.join(servicesRoot, "amadeus-workspace");
+  const hubServiceDir = path.join(servicesRoot, "amadeus-hub");
+  const coreServiceDir = path.join(servicesRoot, "amadeus-core");
+  const pluginsDir = path.join(repoRoot, "plugins/web-snippets");
+
+  fs.mkdirSync(path.join(apiDir, "public/sdk"), { recursive: true });
+  fs.mkdirSync(path.join(apiDir, "public/modules"), { recursive: true });
+  fs.mkdirSync(relayDir, { recursive: true });
+  fs.mkdirSync(path.join(nodeDir, "docker"), { recursive: true });
+  fs.mkdirSync(workspaceDir, { recursive: true });
+  fs.mkdirSync(hubServiceDir, { recursive: true });
+  fs.mkdirSync(coreServiceDir, { recursive: true });
+  fs.mkdirSync(pluginsDir, { recursive: true });
+
+  fs.writeFileSync(path.join(apiDir, "server.mjs"), "console.log('api');\n");
+  fs.writeFileSync(path.join(apiDir, "core-version.mjs"), "export const CORE_VERSION = 15;\n");
+  fs.writeFileSync(path.join(apiDir, "CLIENT_CHANGELOG.md"), "# changelog\n");
+  fs.writeFileSync(path.join(apiDir, "public/index.html"), "<html></html>");
+  fs.writeFileSync(path.join(apiDir, "public/app.js"), "console.log('web');");
+  fs.writeFileSync(path.join(apiDir, "public/sdk/version.js"), "export const WEB_VERSION = 620;\n");
+  fs.writeFileSync(path.join(apiDir, "public/modules/desktop-release.js"), 'export const DESKTOP_LATEST_VERSION = "3.13.0";\n');
+  fs.writeFileSync(path.join(relayDir, "relay.mjs"), "console.log('relay');\n");
+  fs.writeFileSync(path.join(nodeDir, "node-version.mjs"), "export const NODE_VERSION = 108;\n");
+  fs.writeFileSync(path.join(nodeDir, "worker.mjs"), "export const w = 1;\n");
+  fs.writeFileSync(path.join(nodeDir, "docker/Dockerfile.dockerignore"), "**\n!amadeus-node/worker.mjs\n!amadeus-node/node-version.mjs\n");
+  fs.writeFileSync(path.join(workspaceDir, "workspace-version.mjs"), "export const WORKSPACE_VERSION = 6;\n");
+  fs.writeFileSync(path.join(workspaceDir, "worker.mjs"), "export const ww = 1;\n");
+  fs.writeFileSync(path.join(workspaceDir, "Dockerfile.dockerignore"), "**\n!amadeus-workspace/workspace-version.mjs\n!amadeus-workspace/worker.mjs\n");
+  fs.writeFileSync(path.join(pluginsDir, "plugin.js"), "export default () => {};\n");
+
+  const catalogPath = path.join(hubServiceDir, "catalog.json");
+  const coreInstPath = path.join(coreServiceDir, "install.sh");
+  const nodeInstPath = path.join(nodeDir, "docker/install.sh");
+  const wsInstPath = path.join(workspaceDir, "install.sh");
+  const coreInstBytes = Buffer.from("#!/usr/bin/env bash\necho core-installer\n");
+  const nodeInstBytes = Buffer.from("#!/usr/bin/env bash\necho node-installer\n");
+  const wsInstBytes = Buffer.from("#!/usr/bin/env bash\necho ws-installer\n");
+  fs.writeFileSync(coreInstPath, coreInstBytes);
+  fs.writeFileSync(nodeInstPath, nodeInstBytes);
+  fs.writeFileSync(wsInstPath, wsInstBytes);
+  fs.writeFileSync(catalogPath, JSON.stringify([
+    { kind: "plugin", id: "web-snippets", version: "1.0.0", file: "../../plugins/web-snippets/plugin.js" },
+  ]));
+
+  // 1. Valid publish records manifest.installers and preserves them across nativeOnly + promote
+  publishRelease({
+    keyPath, root: releasesRoot, api: apiDir, relay: relayDir, node: nodeDir, workspace: workspaceDir,
+    catalog: catalogPath, installer: coreInstPath, nodeInstaller: nodeInstPath, workspaceInstaller: wsInstPath,
+    channel: "beta", commit: "3".repeat(40), build: 80,
+  });
+  const betaIdx = JSON.parse(fs.readFileSync(path.join(releasesRoot, "v1/beta/index.json"), "utf8"));
+  assert.deepEqual(betaIdx.manifest.installers, {
+    core: { sha256: createHash("sha256").update(coreInstBytes).digest("hex"), size: coreInstBytes.length },
+    node: { sha256: createHash("sha256").update(nodeInstBytes).digest("hex"), size: nodeInstBytes.length },
+    workspace: { sha256: createHash("sha256").update(wsInstBytes).digest("hex"), size: wsInstBytes.length },
+  });
+  republishNativeOnly({ keyPath, root: releasesRoot, channel: "beta", nativeSpecs: {}, desktopVersion: "3.13.1" });
+  promoteChannel({ keyPath, root: releasesRoot, from: "beta", to: "stable" });
+  const stableIdx = JSON.parse(fs.readFileSync(path.join(releasesRoot, "v1/index.json"), "utf8"));
+  assert.deepEqual(stableIdx.manifest.installers, betaIdx.manifest.installers);
+
+  // 2. catalog.json traversal outside repoRoot to release.pem must fail
+  fs.writeFileSync(catalogPath, JSON.stringify([
+    { kind: "plugin", id: "leak", version: "1.0.0", file: "../../../keys/release.pem" },
+  ]));
+  assert.throws(
+    () => publishRelease({ keyPath, root: releasesRoot, api: apiDir, relay: relayDir, catalog: catalogPath }),
+    /escapes allowed root/
+  );
+
+  // 3. Symlink inside repo pointing to release.pem via catalog.json must fail
+  const symPlugin = path.join(pluginsDir, "sym.js");
+  fs.symlinkSync(keyPath, symPlugin);
+  fs.writeFileSync(catalogPath, JSON.stringify([
+    { kind: "plugin", id: "symleak", version: "1.0.0", file: "../../plugins/web-snippets/sym.js" },
+  ]));
+  assert.throws(
+    () => publishRelease({ keyPath, root: releasesRoot, api: apiDir, relay: relayDir, catalog: catalogPath }),
+    /symlink not allowed/
+  );
+  fs.rmSync(symPlugin, { force: true });
+  fs.writeFileSync(catalogPath, JSON.stringify([
+    { kind: "plugin", id: "web-snippets", version: "1.0.0", file: "../../plugins/web-snippets/plugin.js" },
+  ]));
+
+  // 4. Dockerfile.dockerignore path traversal & symlink inside amadeus-node must fail
+  fs.writeFileSync(
+    path.join(nodeDir, "docker/Dockerfile.dockerignore"),
+    "**\n!amadeus-node/worker.mjs\n!../../keys/evil.mjs\n"
+  );
+  assert.throws(
+    () => publishRelease({ keyPath, root: releasesRoot, api: apiDir, relay: relayDir, node: nodeDir }),
+    /invalid node file path|escapes allowed root/
+  );
+  const symNodeFile = path.join(nodeDir, "leak.mjs");
+  fs.symlinkSync(keyPath, symNodeFile);
+  fs.writeFileSync(
+    path.join(nodeDir, "docker/Dockerfile.dockerignore"),
+    "**\n!amadeus-node/worker.mjs\n!amadeus-node/leak.mjs\n"
+  );
+  assert.throws(
+    () => publishRelease({ keyPath, root: releasesRoot, api: apiDir, relay: relayDir, node: nodeDir }),
+    /symlink not allowed/
+  );
+  fs.rmSync(symNodeFile, { force: true });
+  fs.writeFileSync(path.join(nodeDir, "docker/Dockerfile.dockerignore"), "**\n!amadeus-node/worker.mjs\n");
+
+  // 5. Installer outside repoRoot or symlinked installer must fail
+  assert.throws(
+    () => publishRelease({ keyPath, root: releasesRoot, api: apiDir, relay: relayDir, installer: keyPath }),
+    /escapes allowed root|protected file/
+  );
+  const symInst = path.join(coreServiceDir, "sym-install.sh");
+  fs.symlinkSync(keyPath, symInst);
+  assert.throws(
+    () => publishRelease({ keyPath, root: releasesRoot, api: apiDir, relay: relayDir, installer: symInst }),
+    /symlink not allowed/
+  );
+});
+
+test("hub enforces strict channel match, node/workspace rollback protection, and desktopInstallerMeta + route meta=1", async t => {
+  const { verify } = await import("node:crypto");
+  const http = await import("node:http");
+  const { handleStorageAndMediaRoutes } = await import("./routes/storage.mjs");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const key = publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-meta-rollback-"));
+  const oldKey = process.env.AMADEUS_HUB_KEY;
+  process.env.AMADEUS_HUB_KEY = key;
+  t.after(() => {
+    if (oldKey) process.env.AMADEUS_HUB_KEY = oldKey;
+    else delete process.env.AMADEUS_HUB_KEY;
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  const spec = data => ({ size: data.length, sha256: createHash("sha256").update(data).digest("hex") });
+  const webBytes = gzipSync(JSON.stringify({
+    "app.js": "eA==", "index.html": "eA==",
+    "sdk/version.js": Buffer.from("export const WEB_VERSION = 710;").toString("base64"),
+  }));
+  const nodeBytes = Buffer.from("node-bundle");
+  const wsBytes = Buffer.from("ws-bundle");
+  const exeBytes = Buffer.from("MZ-signed-desktop-installer");
+
+  // Missing channel field must fail when expectedChannel is provided
+  const noChannelManifest = {
+    schema: 1, sequence: 1, native: {}, packages: [],
+    web: { version: 710, minCoreProtocol: 1, ...spec(webBytes) },
+  };
+  const signedNoChannel = {
+    manifest: noChannelManifest,
+    signature: sign(null, Buffer.from(JSON.stringify(noChannelManifest)), privateKey).toString("base64"),
+  };
+  assert.throws(() => checkIndex(signedNoChannel, key, 0, "beta"), /channel mismatch/);
+
+  let currentManifest = {
+    schema: 1,
+    channel: "beta",
+    sequence: 10,
+    desktop: "3.14.0",
+    native: { "KurisuConnect.exe": spec(exeBytes) },
+    packages: [],
+    web: { version: 710, minCoreProtocol: 1, ...spec(webBytes) },
+    node: { version: 110, format: 1, ...spec(nodeBytes) },
+    workspace: { version: 8, format: 1, ...spec(wsBytes) },
+  };
+  const signCurrent = () => ({
+    manifest: currentManifest,
+    signature: sign(null, Buffer.from(JSON.stringify(currentManifest)), privateKey).toString("base64"),
+  });
+
+  const customHub = createHub(path.join(baseDir, "hub"), async url => {
+    if (url.endsWith("beta/index.json")) return new Response(JSON.stringify(signCurrent()));
+    if (url.endsWith(currentManifest.web.sha256)) return new Response(webBytes);
+    if (url.endsWith(currentManifest.node.sha256)) return new Response(nodeBytes);
+    if (url.endsWith(currentManifest.workspace.sha256)) return new Response(wsBytes);
+    if (url.endsWith(exeBytes && spec(exeBytes).sha256)) return new Response(exeBytes);
+    return new Response("not found", { status: 404 });
+  }, { currentCoreVersion: 99, localWebVersion: 700 });
+  t.after(() => customHub.stop());
+
+  customHub.configure({ url: "https://test.example", autoUpdate: "beta", updateMode: "normal" });
+  while (!customHub.status().sequence && !customHub.status().error) await new Promise(r => setTimeout(r, 5));
+  assert.equal(customHub.status().error, "");
+  assert.equal(customHub.status().sequence, 10);
+
+  // Verify desktopInstallerMeta returns Ed25519-verifiable manifestRaw + signature
+  const meta = customHub.desktopInstallerMeta("KurisuConnect.exe");
+  assert.ok(meta);
+  assert.equal(meta.mode, "hub");
+  assert.equal(meta.officialKeyUsed, false);
+  assert.equal(meta.desktopVersion, "3.14.0");
+  assert.equal(meta.artifactName, "KurisuConnect.exe");
+  assert.deepEqual(meta.artifact, spec(exeBytes));
+  assert.equal(
+    verify(null, Buffer.from(meta.manifestRaw), publicKey, Buffer.from(meta.signature, "base64")),
+    true
+  );
+  assert.equal(customHub.desktopInstallerMeta("Unknown.exe"), null);
+
+  // Node version rollback must be rejected
+  currentManifest = {
+    ...currentManifest,
+    sequence: 11,
+    node: { version: 109, format: 1, ...spec(nodeBytes) },
+  };
+  await customHub.refresh();
+  assert.match(customHub.status().error, /node rollback/);
+  assert.equal(customHub.status().sequence, 10);
+
+  // Workspace version rollback must be rejected
+  currentManifest = {
+    ...currentManifest,
+    sequence: 12,
+    node: { version: 110, format: 1, ...spec(nodeBytes) },
+    workspace: { version: 7, format: 1, ...spec(wsBytes) },
+  };
+  await customHub.refresh();
+  assert.match(customHub.status().error, /workspace rollback/);
+  assert.equal(customHub.status().sequence, 10);
+
+  // Verify /app/api/desktop-installer?meta=1 dist fallback and 404 when global hub is off
+  const distDir = path.join(baseDir, "dist");
+  fs.mkdirSync(distDir, { recursive: true });
+  const callRoute = async (query) => {
+    let statusCode = 0;
+    const chunks = [];
+    const res = {
+      headersSent: false,
+      writeHead(code) { statusCode = code; this.headersSent = true; return this; },
+      end(chunk) { if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); },
+      write(chunk) { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); return true; },
+      on() { return this; },
+      once() { return this; },
+      emit() { return false; },
+      destroy() {},
+    };
+    const urlObj = new URL(`http://127.0.0.1/app/api/desktop-installer${query}`);
+    await handleStorageAndMediaRoutes({
+      req: { method: "GET", headers: {} },
+      res,
+      pathname: "/app/api/desktop-installer",
+      urlObj,
+      distRoot: distDir,
+    });
+    return { statusCode, body: Buffer.concat(chunks).toString("utf8") };
+  };
+
+  const r404 = await callRoute("?platform=windows&meta=1");
+  assert.equal(r404.statusCode, 404);
+
+  fs.writeFileSync(path.join(distDir, "KurisuConnect.exe"), "MZ-local-dist");
+  const rDist = await callRoute("?platform=windows&meta=1");
+  assert.equal(rDist.statusCode, 200);
+  assert.deepEqual(JSON.parse(rDist.body), {
+    ok: true,
+    mode: "dist",
+    artifactName: "KurisuConnect.exe",
+  });
+  void http;
+});
+
+test("syncBetaFromCi blocks build downgrades, rejects unsafe tar entries, and Hub server closes file handles cleanly", async t => {
+  const { execFileSync } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const { syncBetaFromCi, validateTarArchive } = await import("../amadeus-hub/sync-beta.mjs");
+  const { createHubServer } = await import("../amadeus-hub/server.mjs");
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-downgrade-tar-"));
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const keyPath = path.join(baseDir, "release.pem");
+  fs.writeFileSync(keyPath, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  const releasesRoot = path.join(baseDir, "releases");
+  const repoTree = path.join(baseDir, "kurisu-src");
+  fs.mkdirSync(path.join(repoTree, "services/amadeus-chat-api/public/sdk"), { recursive: true });
+  fs.mkdirSync(path.join(repoTree, "services/amadeus-chat-api/public/modules"), { recursive: true });
+  fs.mkdirSync(path.join(repoTree, "services/kurisu-relay"), { recursive: true });
+  fs.mkdirSync(path.join(repoTree, "services/amadeus-core"), { recursive: true });
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/server.mjs"), "console.log('api');\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/core-version.mjs"), "export const CORE_VERSION = 20;\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/CLIENT_CHANGELOG.md"), "# changelog\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/public/index.html"), "<html></html>");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/public/app.js"), "console.log('web');");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/public/sdk/version.js"), "export const WEB_VERSION = 630;\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-chat-api/public/modules/desktop-release.js"), 'export const DESKTOP_LATEST_VERSION = "3.14.0";\n');
+  fs.writeFileSync(path.join(repoTree, "services/kurisu-relay/relay.mjs"), "console.log('relay');\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-core/amadeus"), "#!/usr/bin/env bash\necho ok\n");
+  fs.writeFileSync(path.join(repoTree, "services/amadeus-core/install.sh"), "#!/usr/bin/env bash\necho inst\n");
+
+  const cliSha = createHash("sha256").update(fs.readFileSync(path.join(repoTree, "services/amadeus-core/amadeus"))).digest("hex");
+  const cleanTar = path.join(baseDir, "clean.tar.gz");
+  execFileSync("tar", ["-czf", cleanTar, "-C", baseDir, "kurisu-src"]);
+  const cleanTarBytes = fs.readFileSync(cleanTar);
+
+  const commitNew = "d".repeat(40);
+  const commitOld = "c".repeat(40);
+  const img90 = `${commitNew} 90 ${"b".repeat(64)} ${"c".repeat(64)} ${cliSha}\n`;
+  const img89 = `${commitOld} 89 ${"b".repeat(64)} ${"c".repeat(64)} ${cliSha}\n`;
+  const img90DiffCommit = `${commitOld} 90 ${"b".repeat(64)} ${"c".repeat(64)} ${cliSha}\n`;
+
+  const first = await syncBetaFromCi({
+    keyPath, root: releasesRoot,
+    fetchImpl: async (url) => url.endsWith("clients.json") ? null : Buffer.from(url.endsWith("image.txt") ? img90 : cleanTarBytes),
+  });
+  assert.equal(first.published, true);
+  assert.equal(first.build, 90);
+  const seqBefore = JSON.parse(fs.readFileSync(path.join(releasesRoot, "v1/beta/index.json"), "utf8")).manifest.sequence;
+
+  // Stale CDN image.txt with lower build (89 < 90) must be skipped without touching sequence
+  let archiveFetched = false;
+  const downgrade = await syncBetaFromCi({
+    keyPath, root: releasesRoot,
+    fetchImpl: async (url) => {
+      if (url.endsWith("clients.json")) return null;
+      if (!url.endsWith("image.txt")) archiveFetched = true;
+      return Buffer.from(img89);
+    },
+  });
+  assert.equal(downgrade.skipped, true);
+  assert.equal(downgrade.reason, "build-rollback");
+  assert.equal(downgrade.build, 90);
+  assert.equal(archiveFetched, false);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(releasesRoot, "v1/beta/index.json"), "utf8")).manifest.sequence,
+    seqBefore
+  );
+
+  // Same build number (90 == 90) with a different commit must also be blocked without force
+  const sameBuildConflict = await syncBetaFromCi({
+    keyPath, root: releasesRoot,
+    fetchImpl: async (url) => url.endsWith("clients.json") ? null : Buffer.from(img90DiffCommit),
+  });
+  assert.equal(sameBuildConflict.skipped, true);
+  assert.equal(sameBuildConflict.reason, "build-rollback");
+
+  // Malicious tarball containing a symlink must be rejected by validateTarArchive before extraction
+  if (process.platform !== "win32") {
+    const evilDir = path.join(baseDir, "evil-src");
+    fs.mkdirSync(evilDir, { recursive: true });
+    fs.symlinkSync("/etc/passwd", path.join(evilDir, "leak"));
+    const evilTar = path.join(baseDir, "evil.tar.gz");
+    execFileSync("tar", ["-czf", evilTar, "-C", baseDir, "evil-src"]);
+    assert.throws(() => validateTarArchive(evilTar), /unsafe tar entry type/);
+  }
+
+  // Hub HTTP server serves HEAD/GET and handles early client abort cleanly
+  const srv = createHubServer({ root: releasesRoot, headersTimeout: 5_000, requestTimeout: 10_000, socketTimeout: 10_000 });
+  srv.listen(0, "127.0.0.1");
+  await once(srv, "listening");
+  t.after(() => srv.close());
+  const port = srv.address().port;
+
+  const headRes = await fetch(`http://127.0.0.1:${port}/v1/beta/index.json`, { method: "HEAD" });
+  assert.equal(headRes.status, 200);
+  assert.ok(Number(headRes.headers.get("content-length")) > 0);
+
+  const getRes = await fetch(`http://127.0.0.1:${port}/core/beta/install.sh`);
+  assert.equal(getRes.status, 200);
+  assert.match(await getRes.text(), /echo inst/);
+
+  const badRes = await fetch(`http://127.0.0.1:${port}/../release.pem`);
+  assert.equal(badRes.status, 404);
+});
+

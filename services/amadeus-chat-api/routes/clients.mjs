@@ -119,8 +119,13 @@ export async function handleClientRoutes({
         sendJson(res, 404, { error: "файл черновика клиента не найден" });
         return true;
       }
-      const ver = file.relPath === "index.html" ? await readLiveClientVersions() : null;
-      const body = file.relPath === "index.html"
+      const isIndexHtml = file.relPath === "index.html";
+      const isHtml =
+        isIndexHtml ||
+        /^text\/html\b/i.test(String(file.contentType || "")) ||
+        /\.html?$/i.test(String(file.relPath || ""));
+      const ver = isIndexHtml ? await readLiveClientVersions() : null;
+      const body = isIndexHtml
         ? injectClientHost(
             file.content,
             {
@@ -138,7 +143,7 @@ export async function handleClientRoutes({
         "Content-Type": file.contentType,
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
-        ...(file.relPath === "index.html"
+        ...(isHtml
           ? {
               "X-Frame-Options": "DENY",
               "Content-Security-Policy": "frame-ancestors 'none'",
@@ -164,8 +169,13 @@ export async function handleClientRoutes({
         sendJson(res, 404, { error: "файл клиента не найден" });
         return true;
       }
-      const ver = file.relPath === "index.html" ? await readLiveClientVersions() : null;
-      const body = file.relPath === "index.html"
+      const isIndexHtml = file.relPath === "index.html";
+      const isHtml =
+        isIndexHtml ||
+        /^text\/html\b/i.test(String(file.contentType || "")) ||
+        /\.html?$/i.test(String(file.relPath || ""));
+      const ver = isIndexHtml ? await readLiveClientVersions() : null;
+      const body = isIndexHtml
         ? injectClientHost(
             file.content,
             {
@@ -183,7 +193,7 @@ export async function handleClientRoutes({
         "Content-Type": file.contentType,
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
-        ...(file.relPath === "index.html"
+        ...(isHtml
           ? {
               "X-Frame-Options": "DENY",
               "Content-Security-Policy": "frame-ancestors 'none'",
