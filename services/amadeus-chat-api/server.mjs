@@ -1010,6 +1010,7 @@ export function createChatApiServer({
   server.once("listening", () => {
     chatOrchestrator.queuedTurns.resume();
     chatOrchestrator.chatWaits.resume();
+    chatOrchestrator.chatEvents.resume();
   });
   let didShutdown = false;
   const shutdown = () => {
@@ -1025,6 +1026,7 @@ export function createChatApiServer({
     safeRestart.dispose();
     telegramPoller.stop?.();
     nodeLimitHistory.stopScheduler?.();
+    chatOrchestrator.chatEvents.stop();
     chatOrchestrator.chatWaits.stop();
     chatOrchestrator.queuedTurns.stop();
     nodes.close();

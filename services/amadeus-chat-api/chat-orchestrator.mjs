@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { createQueuedTurns } from "./queued-turns.mjs";
 import { createChatWaits } from "./chat-waits.mjs";
+import { createChatEvents } from "./chat-events.mjs";
 import { resolveProjectIntroWords } from "./projects.mjs";
 import { countSpecialToolCalls } from "./user-limits.mjs";
 import { mergeDiffEntries } from "./diff-utils.mjs";
@@ -317,10 +318,12 @@ export function createChatOrchestrator(opts) {
     if (draining) {
       queuedTurns.pause();
       chatWaits.pause();
+      chatEvents.pause();
       queuedTurns.notifyAll();
     } else {
       queuedTurns.unpause();
       chatWaits.unpause();
+      chatEvents.unpause();
       queuedTurns.notifyAll();
     }
     return draining;
@@ -713,9 +716,9 @@ export function createChatOrchestrator(opts) {
   }
 
   function describeQueued(request) {
-    if (request.origin?.source === "wait") {
+    if (request.origin?.source === "wait" || request.origin?.source === "event") {
       return {
-        text: String(request.origin?.label || "событие ожидания…"),
+        text: String(request.origin?.label || (request.origin?.source === "event" ? "событие…" : "событие ожидания…")),
         files: [],
         attachments: [],
         isWaitWakeup: true,
@@ -821,6 +824,16 @@ export function createChatOrchestrator(opts) {
         sessionKey: String(sk),
         activeWaitsCount: items.length,
       });
+    },
+    ...(opts.clock ? { clock: opts.clock } : {}),
+  });
+
+  const chatEvents = createChatEvents({
+    db,
+    hasActiveRun: (sk) => activeRuns.has(String(sk)),
+    startWakeupTurn: (req) => startTurn(req),
+    notify: (own, sk, items) => {
+      eventBus.broadcast(String(own), "events", { sessionKey: String(sk), items });
     },
     ...(opts.clock ? { clock: opts.clock } : {}),
   });
@@ -956,7 +969,7 @@ export function createChatOrchestrator(opts) {
     const recentMessagesPrior =
       session.engine === "agy" ? db.listMessages(session.key, { limit: 24 }) : [];
 
-    const omitUserMsg = Boolean(compactFromMenu || skipUserMessage || origin?.source === "wait");
+    const omitUserMsg = Boolean(compactFromMenu || skipUserMessage || origin?.source === "wait" || origin?.source === "event");
     const userMsg = omitUserMsg ? null : db.appendMessage({
       sessionKey: session.key,
       owner: ownerStr,
@@ -1078,10 +1091,16 @@ export function createChatOrchestrator(opts) {
 
     // 2. Execute turn asynchronously in background
     const completionPromise = (async () => {
-      const activeWaitsHint =
-        !compact && origin?.source !== "wait"
-          ? chatWaits.formatActiveHint(session.key, ownerStr)
-          : "";
+      const activeHints = [];
+      if (!compact && origin?.source !== "wait") {
+        const waitsHint = chatWaits.formatActiveHint(session.key, ownerStr);
+        if (waitsHint) activeHints.push(waitsHint);
+      }
+      if (!compact && origin?.source !== "event") {
+        const eventsHint = chatEvents.formatActiveHint(session.key, ownerStr);
+        if (eventsHint) activeHints.push(eventsHint);
+      }
+      const activeWaitsHint = activeHints.join("\n");
       const basePromptText =
         origin?.source === "agent"
           ? `[Сообщение от @kurisu из соседнего диалога${origin.sessionTitle ? ` «${origin.sessionTitle}»` : ""}${origin.chatRef ? ` (${origin.chatRef})` : ""}]\n\n${cleanUserText}`
@@ -1554,7 +1573,7 @@ export function createChatOrchestrator(opts) {
 
         if (!emptyWaitOnly) {
           db.patchSession(session.key, ownerStr, {
-            ...(result.status === "complete" || origin?.source === "telegram" || origin?.source === "agent" || origin?.source === "wait"
+            ...(result.status === "complete" || origin?.source === "telegram" || origin?.source === "agent" || origin?.source === "wait" || origin?.source === "event"
               ? { unread: true }
               : {}),
           });
@@ -1675,6 +1694,9 @@ export function createChatOrchestrator(opts) {
             status: finishedStatus,
             result: finishedResult,
           });
+        } catch {}
+        try {
+          chatEvents.onTurnFinished(session.key, ownerStr);
         } catch {}
       }
     })();
@@ -2523,6 +2545,7 @@ export function createChatOrchestrator(opts) {
     activeRuns,
     queuedTurns,
     chatWaits,
+    chatEvents,
     getActiveRun,
     hasActiveSessionContext,
     pauseWatchdog,

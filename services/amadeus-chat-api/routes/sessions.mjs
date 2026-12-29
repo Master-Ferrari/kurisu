@@ -72,6 +72,9 @@ export async function handleSessionRoutes({
 }) {
   const isAdmin = adminService.isAdmin(owner);
   const allowVm = Boolean(adminService?.getRights?.(owner)?.exec);
+  const reqTz = String(req.headers["x-amadeus-timezone"] || "").trim();
+  if (reqTz) chatOrchestrator.chatEvents?.rememberOwnerTimezone(owner, reqTz);
+
   const sanitizeWs = (ws) => filterAllowedWorkspace(ws, { isAdmin, allowVm });
   const sanitizeProject = (p) =>
     p && p.defaults ? { ...p, defaults: { ...p.defaults, workspace: sanitizeWs(p.defaults.workspace) } } : p;
@@ -565,6 +568,8 @@ export async function handleSessionRoutes({
         : {}),
       queued: chatOrchestrator.queuedTurns.list(sess.key, owner).filter((q) => !q.isWaitWakeup),
       waits: chatOrchestrator.chatWaits.list(sess.key, owner),
+      events: chatOrchestrator.chatEvents.list(sess.key, owner),
+      defaultTimezone: chatOrchestrator.chatEvents.getOwnerTimezone(owner),
       ...(() => {
         const d = db.getDraftState(owner, sess.key);
         return { draftText: d.text, draftAttachments: draftAttachmentsHelper.hydrateList(d.attachments) };
@@ -785,6 +790,51 @@ export async function handleSessionRoutes({
     return true;
   }
 
+  // POST /app/api/sessions/events/update
+  if (req.method === "POST" && pathname === "/app/api/sessions/events/update") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "").trim();
+    const eventId = String(body.eventId || "").trim();
+    if (!key || !eventId) {
+      sendJson(res, 400, { error: "не указан диалог или событие" });
+      return true;
+    }
+    const result = chatOrchestrator.chatEvents.updateEvent(key, owner, eventId, {
+      schedule: body.schedule,
+      at: body.at,
+      timezone: body.timezone,
+      recurring: body.recurring,
+      prompt: body.prompt,
+      label: body.label,
+      enabled: body.enabled,
+    });
+    const status = result.ok ? 200 : result.error === "Событие не найдено." ? 404 : 400;
+    sendJson(res, status, {
+      ...result,
+      events: chatOrchestrator.chatEvents.list(key, owner),
+    });
+    return true;
+  }
+
+  // POST /app/api/sessions/events/delete
+  if (req.method === "POST" && pathname === "/app/api/sessions/events/delete") {
+    const body = await readJsonBody(req);
+    const key = String(body.sessionKey || "").trim();
+    if (!key) {
+      sendJson(res, 400, { error: "не указан диалог" });
+      return true;
+    }
+    const result = chatOrchestrator.chatEvents.deleteEvent(key, owner, {
+      eventId: body.eventId,
+      all: Boolean(body.all),
+    });
+    sendJson(res, result.ok ? 200 : 404, {
+      ...result,
+      events: chatOrchestrator.chatEvents.list(key, owner),
+    });
+    return true;
+  }
+
   // POST /app/api/sessions/abort
   if (req.method === "POST" && pathname === "/app/api/sessions/abort") {
     const body = await readJsonBody(req);
@@ -927,6 +977,7 @@ export async function handleSessionRoutes({
     }
     chatOrchestrator.queuedTurns.discard(key, owner);
     chatOrchestrator.chatWaits.onSessionDeleted(key, owner);
+    chatOrchestrator.chatEvents.onSessionDeleted(key, owner);
     await chatOrchestrator.abortTurn(key, owner).catch(() => {});
     const deleted = db.deleteSession(key, owner);
     if (!deleted) {

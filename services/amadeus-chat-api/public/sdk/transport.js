@@ -46,13 +46,26 @@ export function createApiClient({
     const maxAttempts = canRetry ? retryDelays.length + 1 : 1;
     const targetUrl = resolveUrl(url);
 
+    const clientTz = (() => {
+      try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      } catch {
+        return "";
+      }
+    })();
+    const defaultHeaders = {
+      "Content-Type": "application/json",
+      ...(clientTz ? { "X-Amadeus-Timezone": clientTz } : {}),
+    };
+    const { headers: customHeaders, ...restFetchOpts } = fetchOpts;
+
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       let res;
       try {
         res = await fetchImpl(targetUrl, {
           credentials,
-          headers: { "Content-Type": "application/json", ...(fetchOpts.headers || {}) },
-          ...fetchOpts,
+          ...restFetchOpts,
+          headers: { ...defaultHeaders, ...(customHeaders || {}) },
         });
       } catch (error) {
         if (error?.name === "AbortError" || attempt >= maxAttempts - 1 || fetchOpts.signal?.aborted) {
@@ -93,6 +106,8 @@ export const SSE_EVENT_TYPES = Object.freeze([
   "clients",
   "nodes",
   "subagents",
+  "waits",
+  "events",
   "limits",
   "snapshots",
   "artifacts",

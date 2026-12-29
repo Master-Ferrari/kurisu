@@ -23,6 +23,7 @@ import {
 } from './markdown.js?v=3.0.12';
 import { buildChatSettingsCardItems } from './modals.js?v=3.0.51';
 import { describeDeferredQueue, describeServerQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.2';
+import { formatEventScheduleRu } from './event-schedule.js?v=1.0.0';
 
 const messageLayoutCache = new WeakMap();
 const wholeMessageCache = new WeakMap();
@@ -286,6 +287,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     restoreQueuedItemToComposer,
     removeQueuedItem,
     cancelWait,
+    openEventConfigModal,
     openEditSelfChatModal,
     editSelfChatMessage,
     deleteSelfChatMessage,
@@ -379,10 +381,11 @@ export function buildMessageItems(ctx, innerW, viewH) {
 
   const deferredMessages = getQueueForSession(state.activeKey);
   const pendingWaits = Array.isArray(state.pendingWaits) ? state.pendingWaits : [];
+  const pendingEvents = Array.isArray(state.pendingEvents) ? state.pendingEvents : [];
   const hasPendingQuestion = Boolean(state.pendingQuestion?.questions?.length);
   const pendingMcp = state.pendingMcpRequest && state.pendingMcpRequest.name ? state.pendingMcpRequest : null;
   const hasUserPromptWait = hasPendingQuestion || Boolean(pendingMcp);
-  if (!state.messages.length && !state.streamingRunId && !state.queuedTurns.length && !deferredMessages.length && !pendingWaits.length && !hasUserPromptWait) {
+  if (!state.messages.length && !state.streamingRunId && !state.queuedTurns.length && !deferredMessages.length && !pendingWaits.length && !pendingEvents.length && !hasUserPromptWait) {
     if (isSelfChatActive()) {
       const msg = 'записная книжка';
       const boxW = Math.max(24, Math.min(innerW - 4, textWidth(msg) + 10));
@@ -505,6 +508,14 @@ export function buildMessageItems(ctx, innerW, viewH) {
   for (const entry of describeServerQueue(state.queuedTurns)) addQueuedMessage(entry.item, false, entry);
   const deferredReason = String(state.streamingStatus || '').trim() === 'сжатие контекста…' ? 'compacting' : 'chat_busy';
   for (const entry of describeDeferredQueue(deferredMessages, { reason: deferredReason })) addQueuedMessage(entry.item, true, entry);
+  for (const ev of pendingEvents) {
+    list.push({
+      role: 'system',
+      kind: 'event',
+      event: ev,
+      timestamp: ev.createdAt || 0,
+    });
+  }
   for (const w of pendingWaits) {
     list.push({
       role: 'system',
@@ -727,8 +738,9 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const isQueued = Boolean(m.queued);
     const isCompaction = (m.kind === 'compaction' || m.kind === 'transfer') && m.role === 'system';
     const isWait = m.kind === 'wait' && m.role === 'system' && Boolean(m.wait);
+    const isEvent = m.kind === 'event' && m.role === 'system' && Boolean(m.event);
     const msgNum =
-      !isCompaction && !isWait && !isQueued && !m.streaming
+      !isCompaction && !isWait && !isEvent && !isQueued && !m.streaming
         ? Number.isSafeInteger(m.num) && m.num > 0
           ? m.num
           : lastMsgNum + 1
@@ -755,7 +767,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
     const highlightQuote = isHighlighted && hl?.quote ? String(hl.quote) : '';
     const expanded = highlightQuote ? true : (state.messageBodyExpansion?.get(foldKey) ?? (idx === latestReply));
     const copiedThis = state.copiedCodeKey && state.copiedCodeKey.startsWith(`m${idx}-`) ? state.copiedCodeKey : '';
-    const canCacheWhole =
+    const canCacheWhole = !isEvent &&
       !isCompaction && !isWait &&
       !isQueued &&
       !m.streaming &&
@@ -799,7 +811,7 @@ export function buildMessageItems(ctx, innerW, viewH) {
         continue;
       }
     }
-    if (perfCounters && !isCompaction && !isWait) perfCounters.messageCacheMisses += 1;
+    if (perfCounters && !isCompaction && !isWait && !isEvent) perfCounters.messageCacheMisses += 1;
 
     const msgStartY = y;
     const msgStartItem = items.length;
@@ -812,6 +824,105 @@ export function buildMessageItems(ctx, innerW, viewH) {
       rowMapEntry.height = endY - msgStartY;
     };
     rowMap.push(rowMapEntry);
+    if (isEvent) {
+      const ev = m.event;
+      const railColor = PALETTE.dim;
+      const bodyW = leftBubbleBodyW;
+      const maxBoxW = Math.max(24, Math.min(contentW, bodyW + 3));
+      const schedText = String(ev.scheduleText || formatEventScheduleRu(ev.schedule) || 'событие').trim().toLowerCase();
+      const isPaused = ev.enabled === false;
+      const rem = !isPaused && ev.nextFireAt ? formatCountdownCompact(ev.nextFireAt) : '';
+      const headKind = ev.recurring ? 'событие · повтор' : 'событие';
+      const headTitle = isPaused
+        ? `${headKind} · пауза`
+        : rem
+          ? `${headKind} · ${rem}`
+          : headKind;
+
+      const headerLeft = fitText(`╭─ ${headTitle} `, Math.max(4, maxBoxW - 2), true);
+      const topW = Math.min(maxBoxW, Math.max(SHORT_BUBBLE_FRAME_W, textWidth(headerLeft) + 1));
+      const topFill = Math.max(1, topW - textWidth(headerLeft));
+      const botW = Math.max(2, Math.min(maxBoxW, SHORT_BUBBLE_FRAME_W));
+
+      items.push({
+        id: `ev-${idx}-top`,
+        type: 'text',
+        x: 1,
+        y: y++,
+        width: topW,
+        text: headerLeft + '─'.repeat(topFill),
+        color: railColor,
+      });
+
+      const schedLines = wrapWords(schedText, Math.max(10, bodyW - 2)).slice(0, 2);
+      const iconChar = isPaused ? '◦' : ev.recurring ? '↻' : '◇';
+      const iconColor = isPaused ? PALETTE.dim : PALETTE.amber;
+      schedLines.forEach((line, li) => {
+        items.push({ id: `ev-${idx}-sr-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+        if (li === 0) {
+          items.push({ id: `ev-${idx}-ic`, type: 'text', x: 3, y, width: 2, text: `${iconChar} `, color: iconColor });
+        }
+        items.push({
+          id: `ev-${idx}-sc-${li}`,
+          type: 'text',
+          x: 5,
+          y,
+          width: Math.max(10, bodyW - 2),
+          text: line,
+          color: isPaused ? PALETTE.dim : PALETTE.foreground,
+        });
+        y++;
+      });
+
+      const noteText = String(ev.label || ev.prompt || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (noteText) {
+        const noteLines = wrapWords(noteText, Math.max(10, bodyW - 2)).slice(0, 3);
+        noteLines.forEach((line, li) => {
+          items.push({ id: `ev-${idx}-nr-${li}`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor });
+          items.push({
+            id: `ev-${idx}-nt-${li}`,
+            type: 'text',
+            x: 5,
+            y,
+            width: Math.max(10, bodyW - 2),
+            text: line,
+            color: isPaused ? PALETTE.dim : PALETTE.muted,
+          });
+          y++;
+        });
+      }
+
+      if (!state.snapshotMode && openEventConfigModal) {
+        items.push(
+          { id: `ev-${idx}-br`, type: 'text', x: 1, y, width: 2, text: '│ ', color: railColor },
+          {
+            id: `ev-${idx}-cfg`,
+            type: 'button',
+            x: 5,
+            y,
+            text: '[настроить]',
+            color: PALETTE.muted,
+            label: 'настроить событие',
+            onActivate: () => openEventConfigModal(state.activeKey, ev),
+          }
+        );
+        y++;
+      }
+
+      items.push({
+        id: `ev-${idx}-bot`,
+        type: 'text',
+        x: 1,
+        y,
+        width: botW,
+        text: '╰' + '─'.repeat(Math.max(1, botW - 1)),
+        color: railColor,
+      });
+      applyMessageTextBg(items, msgStartItem, PALETTE.background);
+      y += 2;
+      finalizeRowMapEntry();
+      continue;
+    }
     if (isWait) {
       const w = m.wait;
       const railColor = PALETTE.dim;

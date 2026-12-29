@@ -33,6 +33,7 @@ import "./test-plugin-mcp.mjs";
 import "./test-mcp-access.mjs";
 import "./test-mcp-token-isolation.mjs";
 import "./test-wait-for-chat.mjs";
+import "./test-chat-events.mjs";
 import "./test-safe-restart.mjs";
 import "./test-prompt-templates.mjs";
 import "./test-draw-performance.mjs";
@@ -2694,6 +2695,10 @@ test("6. Legacy v2 read-only dialogs, MCP read_legacy_chat tool, and per-chat se
       "wait_for_chat",
       "set_timer",
       "cancel_wait",
+      "create_event",
+      "update_event",
+      "delete_event",
+      "list_events",
       "create_chat",
       "list_models",
       "get_chat_info",

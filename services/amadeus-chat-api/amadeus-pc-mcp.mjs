@@ -1719,6 +1719,155 @@ const CANCEL_WAIT_TOOL = {
   },
 };
 
+const EVENT_SCHEDULE_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    kind: {
+      type: "string",
+      enum: ["once", "daily", "weekly", "monthly", "interval"],
+      description: "Schedule type: 'once' (one-shot), 'daily' (every day at HH:MM), 'weekly' (selected weekdays at HH:MM), 'monthly' (dayOfMonth at HH:MM), or 'interval' (every N minutes/hours/days).",
+    },
+    at: {
+      type: "string",
+      description: "For kind='once': ISO-8601 timestamp (alternative to date+time).",
+    },
+    date: {
+      type: "string",
+      description: "For kind='once': local date YYYY-MM-DD in the chosen timezone.",
+    },
+    time: {
+      type: "string",
+      description: "Local wall-clock time HH:MM (24h, e.g. '09:00') for once/daily/weekly/monthly.",
+    },
+    days: {
+      type: "array",
+      items: { type: "integer", minimum: 1, maximum: 7 },
+      description: "For kind='weekly': ISO weekdays 1..7 (1=Mon .. 7=Sun).",
+    },
+    dayOfMonth: {
+      type: "integer",
+      minimum: 1,
+      maximum: 31,
+      description: "For kind='monthly': day of month 1..31 (clamps to month length).",
+    },
+    every: {
+      type: "integer",
+      minimum: 1,
+      description: "For kind='interval': repeat every N units.",
+    },
+    unit: {
+      type: "string",
+      enum: ["minutes", "hours", "days"],
+      description: "For kind='interval': unit ('minutes', 'hours', or 'days').",
+    },
+    timezone: {
+      type: "string",
+      description: "Optional IANA timezone (e.g. 'Europe/Moscow', 'UTC'). Defaults to the user's timezone.",
+    },
+  },
+};
+
+const CREATE_EVENT_TOOL = {
+  name: "create_event",
+  description:
+    "Create a persistent scheduled event for this dialog (separate from short-term set_timer). Supports recurring events (max 1 recurring event per dialog: daily, weekly, monthly, or interval — e.g. 'every morning at 09:00') and unlimited one-shot events (kind='once', any future date/time). Shown in chat UI as a configurable technical card where the user can edit, pause, or delete it.",
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["prompt"],
+    properties: {
+      prompt: {
+        type: "string",
+        minLength: 1,
+        maxLength: 2000,
+        description: "Task or reminder instruction delivered when the event triggers.",
+      },
+      label: {
+        type: "string",
+        maxLength: 80,
+        description: "Optional short title shown in the UI card (defaults to truncated prompt).",
+      },
+      recurring: {
+        type: "boolean",
+        description: "Optional sanity check: true for recurring (daily/weekly/monthly/interval), false for one-shot (once).",
+      },
+      schedule: EVENT_SCHEDULE_SCHEMA,
+      at: {
+        type: "string",
+        description: "Shorthand for one-shot event: ISO-8601 future timestamp (equivalent to schedule={kind:'once', at}).",
+      },
+      timezone: {
+        type: "string",
+        description: "Optional IANA timezone (defaults to user's timezone).",
+      },
+      enabled: {
+        type: "boolean",
+        description: "Whether the event starts enabled (default true).",
+      },
+    },
+  },
+};
+
+const UPDATE_EVENT_TOOL = {
+  name: "update_event",
+  description:
+    "Update an existing scheduled event in this dialog by eventId (schedule, prompt, label, timezone, or enabled/paused state).",
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["eventId"],
+    properties: {
+      eventId: {
+        type: "string",
+        description: "ID of the event to update (from create_event, list_events, or get_chat_info).",
+      },
+      prompt: { type: "string", minLength: 1, maxLength: 2000 },
+      label: { type: "string", maxLength: 80 },
+      recurring: { type: "boolean" },
+      schedule: EVENT_SCHEDULE_SCHEMA,
+      at: { type: "string" },
+      timezone: { type: "string" },
+      enabled: { type: "boolean" },
+    },
+  },
+};
+
+const DELETE_EVENT_TOOL = {
+  name: "delete_event",
+  description:
+    "Delete a scheduled event in this dialog by eventId, or pass all=true to delete all events in this dialog.",
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      eventId: {
+        type: "string",
+        description: "ID of the event to delete.",
+      },
+      all: {
+        type: "boolean",
+        description: "If true, delete all scheduled events in this dialog.",
+      },
+    },
+  },
+};
+
+const LIST_EVENTS_TOOL = {
+  name: "list_events",
+  description:
+    "List all scheduled events in this dialog (recurring and one-shot) along with the user's default IANA timezone.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {},
+  },
+};
+
 const PC_TRANSFER_TOOL = {
   name: "transfer",
   description:
@@ -1804,6 +1953,10 @@ const INTER_CHAT_TOOLS = [
   WAIT_FOR_CHAT_TOOL,
   SET_TIMER_TOOL,
   CANCEL_WAIT_TOOL,
+  CREATE_EVENT_TOOL,
+  UPDATE_EVENT_TOOL,
+  DELETE_EVENT_TOOL,
+  LIST_EVENTS_TOOL,
   {
     name: "create_chat",
     description: "Preferred way to launch subagents: create a separate Amadeus dialog with empty history for each task. Returns chat.ref. Use wait_for_chat with refs (event-driven: returns immediately, finish your turn to be woken up automatically) to await multiple dialogs together. Project, engine and model default to the caller's. Include all necessary context in the optional first message.",
@@ -3059,6 +3212,10 @@ rl.on("line", (line) => {
           name === "get_chat_info" ||
           name === "set_timer" ||
           name === "cancel_wait" ||
+          name === "create_event" ||
+          name === "update_event" ||
+          name === "delete_event" ||
+          name === "list_events" ||
           name === "list_models" ||
           name === "list_plugins" ||
           name === "apply_plugin" ||

@@ -131,7 +131,8 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { SHORT_BUBBLE_BTN_TAIL, SHORT_BUBBLE_FRAME_W, parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.12';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.33';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.34';
+import { createEventConfigModalState } from './modules/events-modal.js?v=1.0.0';
 import { buildChatScrollButtonItem, createScrollJumpController } from './modules/scroll-jump.js';
 import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.2';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
@@ -149,7 +150,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.112';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.113';
 import {
   OFFICIAL_CLIENT_VERSION,
   WEB_VERSION,
@@ -490,6 +491,7 @@ function createPane(id) {
     activeTools: [],
     queuedTurns: [],
     pendingWaits: [],
+    pendingEvents: [],
     sendingInFlight: 0,
   };
   const pane = new Proxy(local, {
@@ -4001,6 +4003,9 @@ function getUiCtx(pane = state) {
     restoreQueuedItemToComposer,
     removeQueuedItem,
     cancelWait,
+    openEventConfigModal,
+    updateChatEvent,
+    deleteChatEvent,
     openEditSelfChatModal,
     editSelfChatMessage,
     deleteSelfChatMessage,
@@ -6599,7 +6604,7 @@ async function logoutApp() {
   state.draftDirtyBySession = {};
   state.lastSavedDraftBySession = {};
   state.lastSavedDraftSigBySession = {};
-  for (const pane of panes.values()) { pane.queuedTurns = []; pane.pendingWaits = []; }
+  for (const pane of panes.values()) { pane.queuedTurns = []; pane.pendingWaits = []; pane.pendingEvents = []; }
   syncWaitCountdownTimer();
   state.pendingPairing = null;
   state.streamingRunId = null;
@@ -8183,6 +8188,8 @@ async function refreshActiveHistory(forceClearIfIdle = false, pane = state) {
     pane.messages = hist.messages || [];
     pane.queuedTurns = hist.queued || [];
     pane.pendingWaits = Array.isArray(hist.waits) ? hist.waits : [];
+    pane.pendingEvents = Array.isArray(hist.events) ? hist.events : [];
+    if (hist.defaultTimezone) state.defaultTimezone = String(hist.defaultTimezone);
     const _ws = activeSession(pane);
     if (_ws) _ws.activeWaitsCount = pane.pendingWaits.length;
     syncWaitCountdownTimer();
@@ -8290,6 +8297,7 @@ async function selectSession(key, opts = {}) {
   pane.chatSearch = { open: false, query: '', activeIndex: 0, matchRows: [] };
   pane.queuedTurns = [];
   pane.pendingWaits = [];
+  pane.pendingEvents = [];
   syncWaitCountdownTimer();
   if (pane.restoredAttachments[key]) {
     pane.pendingAttachments.push(...pane.restoredAttachments[key]);
@@ -8355,6 +8363,8 @@ async function selectSession(key, opts = {}) {
     pane.messages = hist.messages || [];
     pane.queuedTurns = hist.queued || [];
     pane.pendingWaits = Array.isArray(hist.waits) ? hist.waits : [];
+    pane.pendingEvents = Array.isArray(hist.events) ? hist.events : [];
+    if (hist.defaultTimezone) state.defaultTimezone = String(hist.defaultTimezone);
     const _ws = activeSession(pane);
     if (_ws) _ws.activeWaitsCount = pane.pendingWaits.length;
     syncWaitCountdownTimer();
@@ -11269,7 +11279,11 @@ let waitCountdownTimer = null;
 function syncWaitCountdownTimer() {
   let hasTimerWait = false;
   for (const pane of panes.values()) {
-    if (pane.rightView === 'chat' && Array.isArray(pane.pendingWaits) && pane.pendingWaits.some((w) => w?.kind === 'timer')) {
+    if (
+      pane.rightView === 'chat' &&
+      ((Array.isArray(pane.pendingWaits) && pane.pendingWaits.some((w) => w?.kind === 'timer')) ||
+        (Array.isArray(pane.pendingEvents) && pane.pendingEvents.some((ev) => ev && ev.enabled !== false && Number(ev.nextFireAt || 0) > 0)))
+    ) {
       hasTimerWait = true;
       break;
     }
@@ -11283,6 +11297,61 @@ function syncWaitCountdownTimer() {
     waitCountdownTimer = null;
   }
   syncBlinkTimer();
+}
+
+function openEventConfigModal(sessionKey, event) {
+  if (!sessionKey || !event?.id) return;
+  let currentEvents = [];
+  for (const pane of panes.values()) {
+    if (pane.activeKey === sessionKey && Array.isArray(pane.pendingEvents)) {
+      currentEvents = pane.pendingEvents;
+      break;
+    }
+  }
+  const hasOtherRecurring = currentEvents.some((ev) => ev && ev.recurring && ev.id !== event.id);
+  state.modal = createEventConfigModalState(event, sessionKey, {
+    hasOtherRecurring,
+    defaultTimezone: state.defaultTimezone || '',
+  });
+  draw();
+}
+
+async function updateChatEvent(sessionKey, eventId, patch) {
+  if (!sessionKey || !eventId) return { ok: false, error: 'не указано событие' };
+  try {
+    const res = await api('/app/api/sessions/events/update', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey, eventId, ...(patch || {}) }),
+    });
+    const nextEvents = Array.isArray(res?.events) ? res.events : [];
+    for (const pane of panes.values()) {
+      if (pane.activeKey === sessionKey) pane.pendingEvents = nextEvents;
+    }
+    syncWaitCountdownTimer();
+    draw();
+    return { ok: true, event: res?.event, events: nextEvents };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'ошибка сохранения' };
+  }
+}
+
+async function deleteChatEvent(sessionKey, eventId) {
+  if (!sessionKey || !eventId) return { ok: false, error: 'не указано событие' };
+  try {
+    const res = await api('/app/api/sessions/events/delete', {
+      method: 'POST',
+      body: JSON.stringify({ sessionKey, eventId }),
+    });
+    const nextEvents = Array.isArray(res?.events) ? res.events : [];
+    for (const pane of panes.values()) {
+      if (pane.activeKey === sessionKey) pane.pendingEvents = nextEvents;
+    }
+    syncWaitCountdownTimer();
+    draw();
+    return { ok: true, events: nextEvents };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'ошибка удаления' };
+  }
 }
 
 async function cancelWait(sessionKey, waitId) {
@@ -11941,6 +12010,26 @@ async function handleStreamEvent(eventName, rawData) {
       return;
     }
 
+    if (eventName === 'events') {
+      const nextEvents = Array.isArray(p.items) ? p.items : [];
+      for (const pane of matching) {
+        const stickBottom = pane.screen === 'main' && paneView(pane)?.isNearBottom('scroll-messages');
+        pane.pendingEvents = nextEvents;
+        if (stickBottom) setTimeout(() => paneView(pane)?.scrollToBottom('scroll-messages'), 0);
+      }
+      if (state.modal?.kind === 'event-config' && state.modal.sessionKey === p.sessionKey) {
+        const stillExists = nextEvents.some((ev) => ev?.id === state.modal.eventId);
+        if (!stillExists && !state.modal.busy) {
+          state.modal = null;
+        } else if (stillExists) {
+          state.modal.hasOtherRecurring = nextEvents.some((ev) => ev?.recurring && ev.id !== state.modal.eventId);
+        }
+      }
+      syncWaitCountdownTimer();
+      draw();
+      return;
+    }
+
     if (eventName === 'waits') {
       const nextWaits = Array.isArray(p.items) ? p.items : [];
       for (const pane of matching) {
@@ -12091,6 +12180,7 @@ function connectSSE() {
   es.addEventListener('steps', (ev) => handleStreamEvent('steps', ev.data));
   es.addEventListener('subagents', (ev) => handleStreamEvent('subagents', ev.data));
   es.addEventListener('waits', (ev) => handleStreamEvent('waits', ev.data));
+  es.addEventListener('events', (ev) => handleStreamEvent('events', ev.data));
   es.addEventListener('question', (ev) => handleStreamEvent('question', ev.data));
   es.addEventListener('mcp_request', (ev) => handleStreamEvent('mcp_request', ev.data));
   es.addEventListener('selfchat', (ev) => handleStreamEvent('selfchat', ev.data));

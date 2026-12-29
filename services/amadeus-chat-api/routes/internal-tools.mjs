@@ -2166,7 +2166,10 @@ export async function handleInternalToolsRoutes({
     }
 
     let created = null;
-    if (["create_chat", "list_models", "set_timer", "cancel_wait"].includes(action) && !callerSession) {
+    if (
+      ["create_chat", "list_models", "set_timer", "cancel_wait", "create_event", "update_event", "delete_event", "list_events"].includes(action) &&
+      !callerSession
+    ) {
       sendJson(res, 403, { ok: false, error: "Вызывающий диалог не найден" });
       return true;
     }
@@ -2196,7 +2199,77 @@ export async function handleInternalToolsRoutes({
           mirrorTelegram: targetSess.tgMirrorEnabled,
           contextUsed: targetSess.contextUsed, contextLimit: targetSess.contextLimit,
           waits: chatOrchestrator.chatWaits.list(targetSess.key, scope.owner),
+          events: chatOrchestrator.chatEvents.list(targetSess.key, scope.owner),
+          defaultTimezone: chatOrchestrator.chatEvents.getOwnerTimezone(scope.owner),
         },
+      });
+      return true;
+    }
+    if (action === "list_events") {
+      sendJson(res, 200, {
+        ok: true,
+        defaultTimezone: chatOrchestrator.chatEvents.getOwnerTimezone(scope.owner),
+        events: chatOrchestrator.chatEvents.list(callerSession.key, scope.owner),
+      });
+      return true;
+    }
+    if (action === "create_event") {
+      const callerRun = chatOrchestrator.getActiveRun(callerSession.key);
+      const reg = chatOrchestrator.chatEvents.createEvent({
+        owner: scope.owner,
+        callerKey: callerSession.key,
+        schedule: body.schedule,
+        at: body.at,
+        timezone: body.timezone,
+        recurring: body.recurring,
+        prompt: body.prompt,
+        label: body.label,
+        enabled: body.enabled,
+        clientId: callerRun?.owner === scope.owner ? callerRun.clientId : "",
+        mcpApprovalClient: callerRun?.owner === scope.owner ? callerRun.mcpApprovalClient : "",
+      });
+      if (!reg.ok) {
+        sendJson(res, 200, { ok: false, error: reg.error });
+        return true;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        eventId: reg.event.id,
+        event: reg.event,
+        events: chatOrchestrator.chatEvents.list(callerSession.key, scope.owner),
+      });
+      return true;
+    }
+    if (action === "update_event") {
+      const upd = chatOrchestrator.chatEvents.updateEvent(callerSession.key, scope.owner, body.eventId, {
+        schedule: body.schedule,
+        at: body.at,
+        timezone: body.timezone,
+        recurring: body.recurring,
+        prompt: body.prompt,
+        label: body.label,
+        enabled: body.enabled,
+      });
+      if (!upd.ok) {
+        sendJson(res, 200, { ok: false, error: upd.error });
+        return true;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        eventId: upd.event.id,
+        event: upd.event,
+        events: chatOrchestrator.chatEvents.list(callerSession.key, scope.owner),
+      });
+      return true;
+    }
+    if (action === "delete_event") {
+      const del = chatOrchestrator.chatEvents.deleteEvent(callerSession.key, scope.owner, {
+        eventId: body.eventId,
+        all: Boolean(body.all),
+      });
+      sendJson(res, 200, {
+        ...del,
+        events: chatOrchestrator.chatEvents.list(callerSession.key, scope.owner),
       });
       return true;
     }
