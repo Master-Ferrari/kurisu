@@ -56,7 +56,7 @@ import { buildPromptTemplatesModal } from './prompt-modal.js?v=1.0.10';
 import { splitHelpItems } from './help.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 import { buildClientsModal } from './clients-modal.js?v=1.0.9';
-import { buildSettingsModal } from './settings-modal.js?v=1.0.6';
+import { buildSettingsModal } from './settings-modal.js?v=1.0.7';
 import { buildViewerModalOverlay, createViewerZoomState } from './media-viewer.js';
 import { buildAuthModal } from './auth-ui.js';
 
@@ -2432,17 +2432,32 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
     const footRows = formatWorkspaceDetails(m.draftWs, devicesList, 'пк', wsList);
     const footTitle = isChanged ? 'новая среда' : 'текущая среда';
-    const w = Math.min(state.cols - 4, 84);
-    const splitX = Math.max(24, Math.min(34, Math.floor(w * 0.4)));
-    const leftInnerW = Math.max(18, splitX - 3);
-    const rightX = splitX + 2;
-    const rightW = Math.max(18, w - rightX - 2);
-    const h = Math.max(13, Math.min(state.rows - 2, 24));
-    const maxFootH = Math.max(2, Math.min(6, h - 10));
+    const w = Math.min(Math.max(24, state.cols - 4), Math.max(20, state.cols - 2), 84);
+    const stacked = w < 58;
+    const h = Math.max(13, Math.min(state.rows - 2, stacked ? 28 : 24));
+    const maxFootH = Math.max(2, Math.min(stacked ? 4 : 6, h - (stacked ? 11 : 10)));
     const footH = Math.max(2, Math.min(footRows.length, maxFootH));
     const footDivY = h - footH - 2;
-    const bodyTop = 2;
-    const bodyH = Math.max(4, footDivY - bodyTop);
+    const tabsTop = stacked && h <= 18 ? 1 : 2;
+    const splitX = stacked ? w - 1 : Math.max(24, Math.min(34, Math.floor(w * 0.4)));
+    const leftInnerW = stacked ? Math.max(12, w - 4) : Math.max(18, splitX - 3);
+    const tabsScrollW = stacked ? Math.max(12, w - 3) : splitX - 2;
+    let midDivY = -1;
+    let tabsH = Math.max(4, footDivY - tabsTop);
+    let bodyTop = 2;
+    if (stacked) {
+      const availStacked = Math.max(4, footDivY - tabsTop);
+      const minDetailH = Math.min(9, Math.max(4, Math.floor((availStacked - 1) * 0.6)));
+      const maxTabsH = Math.max(2, Math.min(6, availStacked - 1 - minDetailH));
+      tabsH = Math.max(1, Math.min(tabDefs.length || 1, maxTabsH));
+      const roomAfterTabs = footDivY - (tabsTop + tabsH) - 1;
+      const topPadBottom = roomAfterTabs > minDetailH + 1 && h > 18 ? 1 : 0;
+      midDivY = tabsTop + tabsH + topPadBottom;
+      bodyTop = midDivY + 1;
+    }
+    const detailH = Math.max(3, footDivY - bodyTop);
+    const rightX = stacked ? 2 : splitX + 2;
+    const rightW = stacked ? Math.max(12, w - 4) : Math.max(18, w - rightX - 2);
     const x = Math.floor((state.cols - w) / 2);
     const y = Math.max(1, Math.floor((state.rows - h) / 2));
 
@@ -2468,8 +2483,8 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     const applyTxt = '[применить]';
     const borderCol = PALETTE.muted;
 
-    const leftNeedsScroll = tabDefs.length > bodyH;
-    const leftBtnW = leftNeedsScroll ? Math.max(14, leftInnerW - 1) : leftInnerW;
+    const leftNeedsScroll = tabDefs.length > tabsH;
+    const leftBtnW = leftNeedsScroll ? Math.max(12, leftInnerW - 1) : leftInnerW;
     const leftTabItems = [];
     tabDefs.forEach((td, ti) => {
       const active = tab === td.id;
@@ -2517,6 +2532,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
     wsRefBtn.bg = PALETTE.background;
     wsRefBtn.label = 'обновить список устройств';
 
+    const footTitleMaxW = stacked ? Math.max(4, w - 6) : Math.max(4, splitX - 4);
+    const footTitleText = ` ${fitText(footTitle, footTitleMaxW, true)} `;
+
     const items = [
       {
         id: 'ws-box',
@@ -2527,32 +2545,36 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         height: h,
         title: fitText('среда работы и исполнения', Math.max(10, wsRefBtn.x - 5), true),
         color: borderCol,
-        dividers: [footDivY],
+        dividers: stacked ? [midDivY, footDivY] : [footDivY],
       },
-      {
-        id: 'ws-col-div',
-        type: 'vline',
-        x: splitX,
-        y: 1,
-        height: Math.max(1, footDivY - 1),
-        color: borderCol,
-      },
-      {
-        id: 'ws-col-join',
-        type: 'text',
-        x: splitX,
-        y: footDivY,
-        width: 1,
-        text: '┴',
-        color: borderCol,
-      },
+      ...(!stacked
+        ? [
+            {
+              id: 'ws-col-div',
+              type: 'vline',
+              x: splitX,
+              y: 1,
+              height: Math.max(1, footDivY - 1),
+              color: borderCol,
+            },
+            {
+              id: 'ws-col-join',
+              type: 'text',
+              x: splitX,
+              y: footDivY,
+              width: 1,
+              text: '┴',
+              color: borderCol,
+            },
+          ]
+        : []),
       {
         id: 'ws-foot-title',
         type: 'text',
         x: 2,
         y: footDivY,
-        width: textWidth(` ${fitText(footTitle, Math.max(4, splitX - 4), true)} `),
-        text: ` ${fitText(footTitle, Math.max(4, splitX - 4), true)} `,
+        width: textWidth(footTitleText),
+        text: footTitleText,
         color: borderCol,
         bg: PALETTE.background,
       },
@@ -2563,11 +2585,11 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
         id: 'ws-tabs-scroll',
         type: 'scroll',
         x: 2,
-        y: bodyTop,
-        width: splitX - 2,
-        height: bodyH,
+        y: tabsTop,
+        width: tabsScrollW,
+        height: tabsH,
         label: 'список сред',
-        contentRows: Math.max(bodyH, tabDefs.length),
+        contentRows: Math.max(tabsH, tabDefs.length),
         items: leftTabItems,
       },
     ];
@@ -2584,6 +2606,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       const statusCol = online ? PALETTE.green : PALETTE.dim;
       const pcDraft = m.draftsByTab[tab] || findWorkspaceItem(m.draftWs, pcRefForDevice(dev), devicesList);
       const folderStr = (pcDraft?.localPath || pcDraft?.name) || dev?.folderName || 'не выбрана';
+      const folderY = stacked && m.folderPathInput === undefined ? bodyTop + 1 : bodyTop + 2;
 
       items.push(
         {
@@ -2601,7 +2624,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           id: 'wsp-dev-folder',
           type: 'text',
           x: rightX,
-          y: bodyTop + 2,
+          y: folderY,
           width: rightW,
           text: `папка: ${folderStr}`,
           color: PALETTE.muted,
@@ -2643,7 +2666,15 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           (state.me?.pairedDevices || []).some((p) => p.id === dev.bindingId)
       );
       const hasUnpair = Boolean(isPaired && typeof unpairDevice === 'function');
-      const unpairY = Math.min(footDivY - 1, Math.max(bodyTop + 6, footDivY - 1));
+      const confirmingUnpair = Boolean(hasUnpair && m.confirmUnpairId === dev.bindingId);
+      const confirmUnpairTxt = '[точно отвязать]';
+      const cancelUnpairTxt = '[отмена]';
+      const inlineUnpairCancel = rightW >= textWidth(confirmUnpairTxt) + 1 + textWidth(cancelUnpairTxt);
+      const unpairRows = hasUnpair ? (confirmingUnpair && !inlineUnpairCancel ? 2 : 1) : 0;
+      const unpairY = Math.min(footDivY - unpairRows, Math.max(bodyTop + 2, footDivY - unpairRows));
+      const pickY = stacked
+        ? (m.folderPathInput !== undefined ? bodyTop + 3 : (detailH >= 9 ? bodyTop + 3 : bodyTop + 2))
+        : bodyTop + 4;
 
       if (isThisMachine && native) {
         const selectFolder = async (path) => {
@@ -2684,7 +2715,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           id: 'wsp-pick',
           type: 'button',
           x: rightX,
-          y: bodyTop + 4,
+          y: pickY,
           text: '[выбрать папку]',
           onActivate: () => selectFolder(),
         });
@@ -2697,18 +2728,20 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
             { id: 'wsp-path-input', type: 'input', x: rightX, y: bodyTop + 1, width: rightW,
               value: m.folderPathInput, placeholder: 'полный путь к папке', label: 'полный путь к папке',
               onInput: value => { m.folderPathInput = value; }, onSubmit: connect },
-            { id: 'wsp-connect-path', type: 'button', x: rightX, y: bodyTop + 5,
+            { id: 'wsp-connect-path', type: 'button', x: rightX, y: pickY + 1,
               text: '[подключить путь]', onActivate: connect }
           );
         }
       } else if (mountedShares.length === 0) {
+        const hintY = stacked ? (detailH >= 7 ? bodyTop + 3 : bodyTop + 2) : bodyTop + 4;
+        const hintH = Math.max(1, Math.min(3, (hasUnpair ? unpairY : footDivY) - hintY));
         items.push({
           id: 'wsp-webhint',
           type: 'text',
           x: rightX,
-          y: bodyTop + 4,
+          y: hintY,
           width: rightW,
-          height: 3,
+          height: hintH,
           wrap: true,
           text: 'сменить локальную папку можно в десктоп-версии Amadeus на этом устройстве.',
           color: PALETTE.dim,
@@ -2716,8 +2749,10 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
       }
 
       if (mountedShares.length > 0 && m.folderPathInput === undefined) {
-        const listTop = isThisMachine && native ? bodyTop + 6 : bodyTop + 4;
-        const listBottom = hasUnpair ? unpairY - 1 : footDivY;
+        const listTop = isThisMachine && native
+          ? (stacked ? pickY + (detailH >= 10 ? 2 : 1) : bodyTop + 6)
+          : (stacked ? (detailH >= 9 ? bodyTop + 3 : bodyTop + 2) : bodyTop + 4);
+        const listBottom = hasUnpair ? (stacked && detailH < 9 ? unpairY : unpairY - 1) : footDivY;
         const listH = Math.max(0, listBottom - listTop - 1);
         if (listH >= 1) {
           items.push({
@@ -2768,7 +2803,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
             type: 'scroll',
             x: rightX,
             y: listTop + 1,
-            width: rightW,
+            width: Math.max(10, w - rightX - 1),
             height: listH,
             label: 'открытые папки на пк',
             contentRows: Math.max(listH, shareItems.length),
@@ -2876,9 +2911,9 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
             id: 'wsw-off',
             type: 'text',
             x: rightX,
-            y: bodyTop + 2,
+            y: stacked && detailH < 5 ? bodyTop + 1 : bodyTop + 2,
             width: rightW,
-            height: 2,
+            height: Math.max(1, Math.min(3, footDivY - (stacked && detailH < 5 ? bodyTop + 1 : bodyTop + 2))),
             wrap: true,
             text: 'среда не в сети — подключи спутник, чтобы выбирать папки проектов.',
             color: PALETTE.dim,
@@ -2942,7 +2977,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
 
         const mkY = footDivY - 1;
         const listY = bodyTop + 2;
-        const listH = Math.max(2, mkY - listY - 1);
+        const listH = Math.max(1, mkY - listY - (mkY - listY >= 3 ? 1 : 0));
         const dirItems = [];
         if (wb.loading && !wb.dirs.length) {
           dirItems.push({ id: 'wsw-load', type: 'text', x: 0, y: 0, width: rightW, text: 'загрузка…', color: PALETTE.muted });
@@ -2992,7 +3027,7 @@ export function buildModalOverlay(ctx, m = ctx.state.modal) {
           type: 'scroll',
           x: rightX,
           y: listY,
-          width: w - rightX,
+          width: Math.max(10, w - rightX - 1),
           height: listH,
           label: 'папки проектов среды',
           contentRows: Math.max(listH, dirItems.length),

@@ -1086,12 +1086,32 @@ export function buildSettingsModal(ctx, m) {
       });
     }
   } else {
-    const scrollTabsBy = (deltaCols) => {
-      const overlayView = frame?.getNode?.('modal-overlay')?.view;
-      const node = overlayView?.getNode?.('fm-tabs-scroll');
-      if (!node?.el) return;
-      const cw = overlayView.cellWidth || 8;
-      node.el.scrollLeft = Math.max(0, node.el.scrollLeft + deltaCols * cw);
+    const scrollTabIntoView = (tab) => {
+      const run = () => {
+        const overlayView = frame?.getNode?.('modal-overlay')?.view;
+        const node = overlayView?.getNode?.('fm-tabs-scroll');
+        if (!node?.el) return;
+        const cw = overlayView.cellWidth || 8;
+        const viewW = node.el.clientWidth;
+        if (!viewW) return;
+        const tabLeft = tab.relX * cw;
+        const tabRight = (tab.relX + tab.width) * cw;
+        const margin = cw;
+        let next = node.el.scrollLeft;
+        if (tabLeft - margin < next) next = Math.max(0, tabLeft - margin);
+        else if (tabRight + margin > next + viewW) next = tabRight + margin - viewW;
+        const maxScroll = Math.max(0, node.el.scrollWidth - viewW);
+        const snapped = Math.max(0, Math.min(maxScroll, Math.round(next / cw) * cw));
+        if (snapped !== node.el.scrollLeft) {
+          if (typeof node.el.scrollTo === 'function') {
+            node.el.scrollTo({ left: snapped, behavior: 'smooth' });
+          } else {
+            node.el.scrollLeft = snapped;
+          }
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+      else setTimeout(run, 0);
     };
     const tabScrollItems = [];
     for (const t of tabSpecs) {
@@ -1131,7 +1151,10 @@ export function buildSettingsModal(ctx, m) {
           bold: t.active,
           bg: PALETTE.background,
           label: `вкладка ${t.title}`,
-          onActivate: () => selectTab(t.id),
+          onActivate: () => {
+            selectTab(t.id);
+            scrollTabIntoView(t);
+          },
         },
         {
           id: `fm-tab-r-${key}`,
@@ -1143,46 +1166,36 @@ export function buildSettingsModal(ctx, m) {
           color: PALETTE.muted,
           bg: PALETTE.background,
           marquee: false,
+        },
+        {
+          id: `fm-tab-join-${key}`,
+          type: 'text',
+          x: t.relX,
+          y: boxTopY,
+          width: t.width,
+          text: t.active
+            ? '╯' + ' '.repeat(t.width - 2) + '╰'
+            : '┴' + '─'.repeat(t.width - 2) + '┴',
+          color: PALETTE.muted,
+          bg: PALETTE.background,
+          marquee: false,
         }
       );
     }
-    modalItems.push(
-      {
-        id: 'fm-tabs-left',
-        type: 'button',
-        x: 1,
-        y: 1,
-        text: '[←]',
-        label: 'прокрутить вкладки влево',
-        color: PALETTE.muted,
-        bg: PALETTE.background,
-        onActivate: () => scrollTabsBy(-12),
-      },
-      {
-        id: 'fm-tabs-right',
-        type: 'button',
-        x: w - 4,
-        y: 1,
-        text: '[→]',
-        label: 'прокрутить вкладки вправо',
-        color: PALETTE.muted,
-        bg: PALETTE.background,
-        onActivate: () => scrollTabsBy(12),
-      },
-      {
-        id: 'fm-tabs-scroll',
-        type: 'scroll',
-        axis: 'x',
-        x: 5,
-        y: 0,
-        width: Math.max(6, w - 10),
-        height: 3,
-        contentCols: curRelX,
-        background: 'transparent',
-        label: 'вкладки настроек',
-        items: tabScrollItems,
-      }
-    );
+    modalItems.push({
+      id: 'fm-tabs-scroll',
+      type: 'scroll',
+      axis: 'x',
+      railPosition: 'none',
+      x: 2,
+      y: 0,
+      width: Math.max(6, w - 8),
+      height: 3,
+      contentCols: curRelX,
+      background: 'transparent',
+      label: 'вкладки настроек',
+      items: tabScrollItems,
+    });
   }
 
   modalItems.push({

@@ -150,7 +150,7 @@ import {
   workspaceItems,
   workspaceSidebarTag,
 } from './modules/workspace.js';
-import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.113';
+import { buildModalOverlay as buildModalOverlayMod, getUnreadProjectSessions } from './modules/modals.js?v=3.0.114';
 import { extractInviteFromInput } from './modules/auth-ui.js';
 import {
   OFFICIAL_CLIENT_VERSION,

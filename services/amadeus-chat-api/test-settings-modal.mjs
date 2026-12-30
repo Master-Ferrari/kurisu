@@ -125,9 +125,17 @@ test('settings modal uses horizontal tab scroll without overlapping close button
   const rightBtn = overlay.items.find((i) => i.id === 'fm-tabs-right');
 
   assert.ok(tabScroll && tabScroll.axis === 'x');
+  assert.equal(tabScroll.railPosition, 'none', 'tab strip must hide scrollbar rail so top frame border joins cleanly');
   assert.equal(tabScroll.height, 3);
-  assert.ok(leftBtn && rightBtn);
+  assert.equal(leftBtn, undefined, 'tab strip must not render left arrow button');
+  assert.equal(rightBtn, undefined, 'tab strip must not render right arrow button');
   assert.ok(tabScroll.x + tabScroll.width <= closeBtn.x, 'tab scroll rail must not overlap (×) button');
+
+  const activeJoin = tabScroll.items.find((i) => i.id === 'fm-tab-join-appearance');
+  const otherJoin = tabScroll.items.find((i) => i.id === 'fm-tab-join-other');
+  assert.ok(activeJoin && activeJoin.y === 2 && activeJoin.text.startsWith('╯') && activeJoin.text.endsWith('╰'));
+  assert.ok(otherJoin && otherJoin.y === 2 && otherJoin.text.startsWith('┴') && otherJoin.text.endsWith('┴'));
+  assert.ok(activeJoin.bg && otherJoin.bg, 'tab join cells must have opaque background over box top border');
 });
 
 test('settings modal switches to FrameMono wiki sidebar layout when horizontal space is wide', async (t) => {
