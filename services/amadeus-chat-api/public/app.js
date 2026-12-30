@@ -12525,6 +12525,9 @@ window.addEventListener('storage', (ev) => {
   let pinchPendingIdx = -1;
   let pinchRaf = 0;
 
+  // Touch targets stay fixed for the gesture, even when fingers move outside the viewer.
+  const viewerPinch = (touches) =>
+    Array.from(touches).some(touch => touch.target?.closest?.('.fm-media-viewport'));
   const touchDist = (t0, t1) => Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
   const currentFontIdx = () => {
     const exact = FONT_SIZES.indexOf(state.fontSize);
@@ -12549,6 +12552,7 @@ window.addEventListener('storage', (ev) => {
     'touchstart',
     (e) => {
       if (e.touches && e.touches.length === 2) {
+        if (viewerPinch(e.touches)) return;
         const d = touchDist(e.touches[0], e.touches[1]);
         if (d > 8) {
           e.preventDefault();
@@ -12566,6 +12570,7 @@ window.addEventListener('storage', (ev) => {
     'touchmove',
     (e) => {
       if (!e.touches || e.touches.length !== 2) return;
+      if (viewerPinch(e.touches)) return;
       const d = touchDist(e.touches[0], e.touches[1]);
       if (d <= 8) return;
       e.preventDefault();
