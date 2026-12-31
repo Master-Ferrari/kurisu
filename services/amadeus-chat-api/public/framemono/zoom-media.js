@@ -3,6 +3,7 @@ const VALID_PRESETS = new Set(['actual', 'contain', 'cover']);
 export function createViewerZoomState(initial = null) {
   if (initial && typeof initial === 'object') {
     return {
+      loop: Boolean(initial.loop),
       fit: initial.fit !== false,
       scale: Number.isFinite(Number(initial.scale)) && Number(initial.scale) > 0 ? Number(initial.scale) : 1,
       panX: Number.isFinite(Number(initial.panX)) ? Number(initial.panX) : 0,
@@ -16,6 +17,7 @@ export function createViewerZoomState(initial = null) {
     };
   }
   return {
+    loop: false,
     fit: true,
     scale: 1,
     panX: 0,
@@ -468,6 +470,7 @@ export function updateZoomMediaEntry(entry, item, { cellWidth, cellHeight, backg
       entry.srcLoaded = true;
     }
   } else {
+    mediaEl.loop = Boolean(item.loop);
     mediaEl.controls = Boolean(item.controls);
     mediaEl.muted = item.muted !== false;
     mediaEl.preload = item.preload || 'auto';

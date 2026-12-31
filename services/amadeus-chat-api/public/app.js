@@ -7637,7 +7637,7 @@ window.addEventListener('keydown', (e) => {
           }
           return;
         }
-        if (vf.url) {
+        if (vf.url && vf.kind !== 'audio') {
           e.preventDefault();
           const nodeId = isVideoMedia(vf) ? 'vp-video' : 'vp-img';
           copyMediaFile(vf, { nodeId, copyKey: `media:${vf.url}`, pane: state });
@@ -7653,7 +7653,7 @@ window.addEventListener('keydown', (e) => {
           }
           return;
         }
-        if (m.file.url) {
+        if (m.file.url && m.file.kind !== 'audio') {
           e.preventDefault();
           const nodeId = isVideoMedia(m.file) ? 'mp-video' : 'mp-img';
           copyMediaFile(m.file, { nodeId, copyKey: `media:${m.file.url}` });
@@ -10685,7 +10685,9 @@ function openViewerFullscreen(targetPane = state) {
   if (!f || (!isTextViewerFile(f) && !f.url)) return false;
   const isText = isTextViewerFile(f);
   if (!isText) {
-    try { paneView(targetPane)?.getNode('vp-video')?.mediaEl?.pause?.(); } catch {}
+    const view = paneView(targetPane);
+    view?.getNode('vp-video')?.mediaEl?.pause();
+    view?.getNode('vp-audio')?.el?.pause();
   }
   state.modal = {
     kind: 'media-preview',
@@ -11119,7 +11121,8 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
       doc.localPath = cleanP;
       const image = /\.(png|gif|jpe?g|webp|bmp|avif)$/i.test(baseName);
       const video = /\.(mp4|mov|webm|m4v)$/i.test(baseName);
-      if (image || video) {
+      const audio = inferAttachmentKind(baseName) === 'audio';
+      if (image || video || audio) {
         const blob = await ownerFiles.read(doc);
         if (!isViewerHoldingDoc(doc)) return;
         const url = URL.createObjectURL(blob);
@@ -11131,7 +11134,7 @@ async function openMarkdownArtifactByPath(absPath, label = '', ownerDevice = '')
           url,
           downloadUrl: url,
           size: blob.size,
-          kind: image ? 'image' : 'video',
+          kind: image ? 'image' : audio ? 'audio' : 'video',
           deviceId: ownerDevice,
         };
         if (!replaceViewerDocWithFile(doc, art, { artifact: art, ownedBlobUrl: url })) {

@@ -2663,7 +2663,7 @@ export class FrameMono {
 
     const isTextarea = item.type === 'textarea';
     const isRichTextarea = isTextarea && Boolean(item.richTokens) && typeof item.richComposerFactory === 'function';
-    const tag = isRichTextarea ? 'div' : { button: 'button', menu: 'button', input: 'input', textarea: 'textarea', link: 'a', image: 'img', video: 'video', console: 'iframe', iframe: 'iframe' }[
+    const tag = isRichTextarea ? 'div' : { button: 'button', menu: 'button', input: 'input', textarea: 'textarea', link: 'a', image: 'img', video: 'video', audio: 'audio', console: 'iframe', iframe: 'iframe' }[
       item.type
     ] || 'span';
     let entry = this.nodes.get(item.id);
@@ -2913,11 +2913,12 @@ export class FrameMono {
       el.style.pointerEvents = item.onActivate ? 'auto' : 'none';
       el.style.cursor = item.onActivate ? 'pointer' : 'default';
       el.style.zIndex = item.onActivate ? '4' : '';
-    } else if (tag === 'video') {
+    } else if (tag === 'video' || tag === 'audio') {
       if (el.getAttribute('src') !== item.src) el.src = item.src;
       el.controls = Boolean(item.controls);
       el.muted = item.muted !== false;
-      el.playsInline = true;
+      el.loop = Boolean(item.loop);
+      if (tag === 'video') el.playsInline = true;
       el.preload = item.preload || 'metadata';
       el.style.opacity = '1';
       el.style.objectFit = item.fit || 'contain';
@@ -4566,7 +4567,7 @@ export class FrameMono {
         }
         continue;
       }
-      if (item.type === 'image' || item.type === 'video' || item.type === 'iframe' || item.type === 'console') continue;
+      if (item.type === 'image' || item.type === 'video' || item.type === 'audio' || item.type === 'iframe' || item.type === 'console') continue;
       if (item.type === 'rich') {
         const maxW = item.width ?? this.columns - item.x;
         let col = item.x;

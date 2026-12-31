@@ -3,6 +3,7 @@ import { createViewerZoomState, cycleViewerZoomPreset } from '../framemono/zoom-
 import { PALETTE } from './constants.js';
 import { formatBytes } from './formatters.js';
 import { parseMessageBlocks, renderMarkdownBlocksToItems } from './markdown.js?v=3.0.12';
+import { inferAttachmentKind } from './composer-attachments.js';
 import { isVideoMedia } from './media-clipboard.js?v=1.0.0';
 
 export { createViewerZoomState, cycleViewerZoomPreset };
@@ -71,18 +72,15 @@ export function resolveArtifactMediaFile(art) {
   if (!art || typeof art !== 'object') return null;
   const previewUrl = resolveArtifactPreviewUrl(art);
   if (!previewUrl) return null;
-  const isMedia =
-    art.kind === 'image' ||
-    art.kind === 'video' ||
-    /^image\/|^video\//i.test(String(art.mime || '')) ||
-    isVideoMedia({ ...art, url: previewUrl }) ||
-    /\.(?:png|gif|jpe?g|webp|bmp|avif|svg)(?:$|[?#])/i.test(String(art.name || ''));
-  if (!isMedia) return null;
+  const isAudio = art.kind === 'audio' ||
+    inferAttachmentKind((art.name || previewUrl).split(/[?#]/)[0], art.mime) === 'audio';
+  const isVideo = !isAudio && isVideoMedia({ ...art, url: previewUrl });
+  if (!isAudio && !isVideo && art.kind !== 'image' && !/^image\//i.test(art.mime || '') &&
+      !/\.(?:png|gif|jpe?g|webp|bmp|avif|svg)(?:$|[?#])/i.test(art.name || '')) return null;
   const dlUrl = resolveArtifactDownloadUrl(art, previewUrl);
-  const isVideo = isVideoMedia({ ...art, url: previewUrl });
   return {
-    name: art.name || (isVideo ? 'видео' : 'изображение'),
-    kind: isVideo ? 'video' : 'image',
+    name: art.name || (isAudio ? 'аудио' : isVideo ? 'видео' : 'изображение'),
+    kind: isAudio ? 'audio' : isVideo ? 'video' : 'image',
     mime: art.mime || '',
     size: art.size || 0,
     url: previewUrl,
@@ -382,7 +380,34 @@ function buildTextDocumentScrollItems(ctx, doc, { idPrefix, scrollW, scrollH }) 
   return { items: scrollItems, contentRows };
 }
 
-function resolveModalTopControls(w, fullscreen, showDock) {
+function loopButton(prefix, viewer, draw, right, minX) {
+  const full = '[↻ повтор]';
+  const text = right - minX >= textWidth(full) ? full : '[↻]';
+  return {
+    id: `${prefix}-loop`,
+    type: 'button',
+    x: right - textWidth(text),
+    y: prefix === 'mp' ? 0 : 1,
+    text,
+    color: viewer.loop ? PALETTE.positive : PALETTE.muted,
+    bg: PALETTE.background,
+    label: viewer.loop ? 'выключить повтор' : 'включить повтор',
+    onActivate: () => {
+      viewer.loop = !viewer.loop;
+      draw();
+    },
+  };
+}
+
+function audioPlayer(id, file, viewer, x, y, width, height) {
+  const rows = Math.min(3, height);
+  return {
+    id, type: 'audio', x, y: y + Math.floor((height - rows) / 2), width, height: rows,
+    src: file.url, label: file.name || 'аудио', controls: true, muted: false, loop: viewer.loop,
+  };
+}
+
+function resolveModalTopControls(w, fullscreen, showDock, playable) {
   const closeX = Math.max(2, w - 5);
   const fsFull = fullscreen ? '[❐ свернуть]' : '[⛶ фулскрин]';
   const fsShort = fullscreen ? '[❐]' : '[⛶]';
@@ -407,7 +432,7 @@ function resolveModalTopControls(w, fullscreen, showDock) {
     const dockW = cand.dock ? textWidth(cand.dock) : 0;
     const dockX = cand.dock ? fsX - 1 - dockW : fsX;
     const leftEdge = cand.dock ? dockX : fsX;
-    if (leftEdge >= 10) {
+    if (leftEdge >= (playable ? 12 : 10)) {
       return { closeX, fsText: cand.fs, fsX, dockText: cand.dock, dockX, titleMaxW: Math.max(4, leftEdge - 4) };
     }
   }
@@ -453,11 +478,12 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
 
   const isText = isTextViewerFile(f);
   const isMd = isText && isMarkdownFile(f);
-  const isVideo = !isText && isVideoMedia(f);
+  const isAudio = f.kind === 'audio';
+  const isVideo = !isText && !isAudio && isVideoMedia(f);
   if (!isText && !m.viewer) m.viewer = createViewerZoomState();
 
   const mediaNodeId = isVideo ? 'mp-video' : 'mp-img';
-  const fallbackLabel = isText ? (isMd ? 'документ' : 'файл') : isVideo ? 'видео' : 'изображение';
+  const fallbackLabel = isText ? (isMd ? 'документ' : 'файл') : isAudio ? 'аудио' : isVideo ? 'видео' : 'изображение';
   const fullscreen = Boolean(m.fullscreen);
   const w = fullscreen
     ? Math.max(36, state.cols)
@@ -481,7 +507,9 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
     }
   };
 
-  const ctrl = resolveModalTopControls(w, fullscreen, m.fromPaneId == null);
+  const playable = isVideo || isAudio;
+  const ctrl = resolveModalTopControls(w, fullscreen, m.fromPaneId == null, playable);
+  const loop = playable ? loopButton('mp', m.viewer, draw, ctrl.dockX - 1, 8) : null;
   const items = [
     {
       id: 'mp-box',
@@ -490,9 +518,10 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
       y: 0,
       width: w,
       height: h,
-      title: fitText(f.title || f.name || fallbackLabel, ctrl.titleMaxW, true),
+      title: fitText(f.title || f.name || fallbackLabel, loop ? loop.x - 4 : ctrl.titleMaxW, true),
       color: PALETTE.muted,
     },
+    ...(loop ? [loop] : []),
     modalCloseBtn('mp-close', w, dismiss),
     {
       id: 'mp-fullscreen',
@@ -547,6 +576,8 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
       contentRows: built.contentRows,
       items: built.items,
     });
+  } else if (isAudio) {
+    items.push(audioPlayer('mp-audio', f, m.viewer, 2, 1, w - 4, h - 2));
   } else {
     const mediaPadX = fullscreen ? 1 : 2;
     const mediaPadY = fullscreen ? 1 : 2;
@@ -555,6 +586,7 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
       type: isVideo ? 'video' : 'image',
       zoomable: true,
       viewerState: m.viewer,
+      loop: isVideo && m.viewer.loop,
       x: mediaPadX,
       y: mediaPadY,
       width: Math.max(1, w - mediaPadX * 2),
@@ -599,7 +631,7 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
       const cpW = textWidth(copyBtn.text);
       footerItems = [{ ...copyBtn, type: 'button', x: Math.max(2, w - cpW - 2), y: h - 1, bg: PALETTE.background }];
     }
-  } else if (copyMediaFile && f.url && dlBtn) {
+  } else if (!isAudio && copyMediaFile && f.url && dlBtn) {
     const copyKey = `media:${f.url}`;
     const { text: copyText, disabled: isCopying } = buildCopyLabel(state, f, isVideo, copyKey);
     const copyBtn = {
@@ -674,7 +706,7 @@ export function buildViewerModalOverlay(ctx, m, { modalCloseBtn, modalFooterPair
       leftBtnX,
       zoomState: m.viewer,
       sizeBytes: f.size,
-      showZoom: !isText,
+      showZoom: !isText && !isAudio,
       onCycle: () => {
         cycleViewerZoomPreset(m.viewer);
         draw();
@@ -715,6 +747,11 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
   ];
 
   const hasFile = Boolean(f && (isTextViewerFile(f) || f.url));
+  const isText = isTextViewerFile(f);
+  const isAudio = f?.kind === 'audio';
+  const isVideo = !isText && !isAudio && isVideoMedia(f);
+  const playable = isVideo || isAudio;
+  if (hasFile && !isText && !viewer.zoom) viewer.zoom = createViewerZoomState();
   const titleX = 2 + headerInset;
   let headerEnd = Math.max(titleX + 1, width - 2 - headerReserve);
   const extraOpts = hasFile ? buildArtifactExtraOptions(ctx, viewer.artifact, f) : [];
@@ -723,7 +760,7 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
     const fsShort = '[⛶]';
     const moreW = extraOpts.length ? textWidth('[···]') : 0;
     const moreNeed = moreW ? moreW + 1 : 0;
-    const avail = headerEnd - titleX;
+    const avail = headerEnd - titleX - (playable ? 4 : 0);
     let fsText = '';
     if (avail >= textWidth(fsFull) + 1 + moreNeed + 6) {
       fsText = fsFull;
@@ -763,6 +800,11 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
       headerEnd = fsX - 1;
     }
   }
+  if (hasFile && playable && headerEnd - titleX >= 5) {
+    const loop = loopButton('vp', viewer.zoom, draw, headerEnd, titleX + 4);
+    items.push(loop);
+    headerEnd = loop.x - 1;
+  }
   if (hasFile && extraOpts.length && headerEnd - titleX >= 10) {
     const moreText = '[···]';
     const moreW = textWidth(moreText);
@@ -797,7 +839,7 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
   const bodyH = Math.max(1, height - 4);
 
   if (!hasFile) {
-    const hintLines = wrapWords('выбери файл, фото или видео в чате, галерее или обзоре сред', Math.max(10, bodyW - 4));
+    const hintLines = wrapWords('выбери файл, фото, аудио или видео в чате, галерее или обзоре сред', Math.max(10, bodyW - 4));
     const startY = 3 + Math.max(0, Math.floor((bodyH - hintLines.length) / 2));
     hintLines.forEach((line, idx) => {
       const lw = textWidth(line);
@@ -814,11 +856,9 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
     return items;
   }
 
-  const isText = isTextViewerFile(f);
   const isMd = isText && isMarkdownFile(f);
-  const isVideo = !isText && isVideoMedia(f);
   const mediaNodeId = isVideo ? 'vp-video' : 'vp-img';
-  const fallbackLabel = isText ? (isMd ? 'документ' : 'файл') : isVideo ? 'видео' : 'изображение';
+  const fallbackLabel = isText ? (isMd ? 'документ' : 'файл') : isAudio ? 'аудио' : isVideo ? 'видео' : 'изображение';
 
   if (isText) {
     const scrollW = Math.max(10, width - 1);
@@ -834,13 +874,15 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
       contentRows: built.contentRows,
       items: built.items,
     });
+  } else if (isAudio) {
+    items.push(audioPlayer('vp-audio', f, viewer.zoom, 1, 3, bodyW, bodyH));
   } else {
-    if (!viewer.zoom) viewer.zoom = createViewerZoomState();
     items.push({
       id: mediaNodeId,
       type: isVideo ? 'video' : 'image',
       zoomable: true,
       viewerState: viewer.zoom,
+      loop: isVideo && viewer.zoom.loop,
       x: 1,
       y: 3,
       width: bodyW,
@@ -905,7 +947,7 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
       }
       leftBtnX = chosen.x;
     }
-  } else if (copyMediaFile && f.url) {
+  } else if (!isAudio && copyMediaFile && f.url) {
     const copyKey = `media:${f.url}`;
     const { text: copyText, disabled: isCopying } = buildCopyLabel(state, f, isVideo, copyKey);
     const cpW = textWidth(copyText);
@@ -959,7 +1001,7 @@ export function buildViewerPaneItems(ctx, pane, width, height, headerReserve = 0
       leftBtnX,
       zoomState: viewer.zoom,
       sizeBytes: f.size,
-      showZoom: !isText,
+      showZoom: !isText && !isAudio,
       onCycle: () => {
         cycleViewerZoomPreset(viewer.zoom);
         draw();

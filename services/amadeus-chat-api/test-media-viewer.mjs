@@ -287,6 +287,63 @@ test('viewer pane renders empty state, zoomable image/video, status percentage, 
   }
 });
 
+test('audio attachments resolve by kind, MIME or extension and keep their download URL', () => {
+  for (const props of [{ kind: 'audio' }, { mime: 'audio/webm', name: 'voice.webm' }, { name: 'track.MP3' }]) {
+    const file = resolveArtifactMediaFile({ ...props, url: '/stream', downloadUrl: '/download' });
+    assert.equal(file.kind, 'audio');
+    assert.equal(file.downloadUrl, '/download');
+  }
+  assert.equal(resolveArtifactMediaFile({ url: '/track.flac?key=1' }).kind, 'audio');
+});
+
+test('repeat follows audio and video between pane and fullscreen without leaking to other files', async (t) => {
+  const hook = registerHooks({
+    resolve(spec, ctx, next) {
+      return next(spec.startsWith('/app/') ? new URL('./public/' + spec.slice(5), import.meta.url).href : spec, ctx);
+    },
+  });
+  t.after(() => hook.deregister());
+  const { buildModalOverlay } = await import('./public/modules/modals.js');
+  for (const kind of ['audio', 'video']) {
+    for (const width of [20, 24, 34, 48, 86]) {
+      const file = { kind, name: 'a long filename for the viewer', url: '/stream' };
+      const pane = { paneId: 1, viewer: { ...createViewerState(), file } };
+      const state = { cols: Math.max(36, width), rows: 32, sessions: [] };
+      const ctx = { state, draw() {}, copyMediaFile() {}, downloadMediaFile() {} };
+      const render = () => buildViewerPaneItems(ctx, pane, width, 24, 3);
+      const items = render();
+      const button = items.find(i => i.id === 'vp-loop');
+      const title = items.find(i => i.id === 'vp-title');
+      const fs = items.find(i => i.id === 'vp-fullscreen');
+      assert.ok(title.x + title.width < button.x);
+      assert.ok(button.x + textWidth(button.text) < fs.x);
+      const player = items.find(i => i.type === kind);
+      assert.equal(player.loop, false);
+      assert.equal(player.controls, true);
+      assert.equal(player.muted, false);
+      if (kind === 'audio') assert.ok(!items.some(i => ['vp-cp', 'vp-zoom'].includes(i.id)));
+      button.onActivate();
+      assert.equal(render().find(i => i.type === kind).loop, true);
+      assert.notEqual(render().find(i => i.id === 'vp-loop').color, button.color);
+      fs.onActivate();
+      const overlay = () => buildModalOverlay(ctx).items;
+      assert.equal(overlay().find(i => i.type === kind).loop, true);
+      overlay().find(i => i.id === 'mp-loop').onActivate();
+      assert.equal(overlay().find(i => i.type === kind).loop, false);
+      state.modal = { kind: 'media-preview', file };
+      const modal = overlay();
+      const toggle = modal.find(i => i.id === 'mp-loop');
+      assert.ok(toggle.x + textWidth(toggle.text) < modal.find(i => i.id === 'mp-dock').x);
+      if (kind === 'audio') assert.ok(!modal.some(i => ['mp-cp', 'mp-zoom'].includes(i.id)));
+      toggle.onActivate();
+      modal.find(i => i.id === 'mp-fullscreen').onActivate();
+      assert.equal(overlay().find(i => i.type === kind).loop, true);
+      pane.viewer = { ...createViewerState(), file: { kind: 'image', url: '/image' } };
+      assert.ok(!render().some(i => i.id === 'vp-loop'));
+    }
+  }
+});
+
 test('selectViewerPaneId reuses last used viewer pane and falls back cleanly', () => {
   const panes = new Map([
     [1, { paneId: 1, rightView: 'chat' }],
