@@ -131,10 +131,10 @@ import {
   removeConsoleFavorite,
 } from './modules/console-favorites.js';
 import { SHORT_BUBBLE_BTN_TAIL, SHORT_BUBBLE_FRAME_W, parseChatRefUri, setMarkdownUiHandlers, setMermaidFontMetrics } from './modules/markdown.js?v=3.0.12';
-import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.34';
+import { buildMessageItems as buildMessageItemsMod } from './modules/messages.js?v=3.0.35';
 import { createEventConfigModalState } from './modules/events-modal.js?v=1.0.0';
 import { buildChatScrollButtonItem, createScrollJumpController } from './modules/scroll-jump.js';
-import { removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.2';
+import { canResumeDeferredQueue, removeDeferredItem, takeNextDeferredWave, toggleDeferredItemMode } from './modules/deferred-queue.js?v=1.0.3';
 import { copyMediaToClipboard, isVideoMedia } from './modules/media-clipboard.js?v=1.0.0';
 import { createSpeechPlayer } from './modules/speech.js';
 import { createAudioHistogram, createDatamoshRadio } from './modules/radio.js?v=1.0.4';
@@ -7113,6 +7113,7 @@ async function refreshSessions() {
     Object.keys(state.draftAttachmentsBySession).map((k) => [k, draftStateSignature('', state.draftAttachmentsBySession[k])])
   );
   const pendingDrafts = new Set(Object.keys(state.draftDirtyBySession));
+  const queueHeads = new Map(Object.keys(state.queuedBySession).map(key => [key, deferredHead(key)]));
   const data = await api('/app/api/sessions');
   if (epoch !== state.authEpoch || request < appliedSessionsRequest) return;
   appliedSessionsRequest = request;
@@ -7128,6 +7129,7 @@ async function refreshSessions() {
   for (const s of state.sessions) {
     if (s.subagents) applySessionSubagents(s.key, s.subagents);
     syncSessionHeaderContext(s);
+    if (queueHeads.has(s.key)) resumeDeferredQueue(s.key, queueHeads.get(s.key), s);
     if (
       Array.isArray(state.nodes) &&
       !s.legacy &&
@@ -8256,6 +8258,7 @@ async function refreshActiveHistory(forceClearIfIdle = false, pane = state) {
   if (!key) return;
   if (!forceClearIfIdle && (pane.historyPolling || pane.sendingInFlight > 0)) return;
   const reqEpoch = ++pane.historyEpoch;
+  const queueHead = deferredHead(key);
   if (!forceClearIfIdle) pane.historyPolling = true;
   try {
     const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=600`);
@@ -8313,6 +8316,7 @@ async function refreshActiveHistory(forceClearIfIdle = false, pane = state) {
         paneView(pane)?.scrollToBottom('scroll-messages');
       }
     }
+    resumeDeferredQueue(key, queueHead, hist);
     return hist;
   } catch (err) {
     if (pane.activeKey === key && reqEpoch === pane.historyEpoch && pane.loadingHistory) {
@@ -8435,6 +8439,7 @@ async function selectSession(key, opts = {}) {
   syncDesktopFolderForSession(s);
 
   try {
+    const queueHead = deferredHead(key);
     const ensureParam = opts?.jumpTo?.num ? `&ensureNum=${encodeURIComponent(opts.jumpTo.num)}` : '';
     const hist = await api(`/app/api/sessions/history?key=${encodeURIComponent(key)}&limit=600${ensureParam}`);
     if (pane.activeKey !== key || reqEpoch !== pane.historyEpoch) return;
@@ -8531,6 +8536,7 @@ async function selectSession(key, opts = {}) {
     } finally {
       pane._suppressScrollRemember = false;
     }
+    if (!ensureParam) resumeDeferredQueue(key, queueHead, hist);
   } catch (err) {
     if (pane.activeKey === key && reqEpoch === pane.historyEpoch) {
       pane.loadingHistory = false;
@@ -11460,6 +11466,24 @@ async function cancelWait(sessionKey, waitId) {
 }
 
 const flushingQueues = new Set();
+
+// Capture the head before each request. Two panes or a delayed sync must not
+// use the same idle response to release the next, separate wave.
+function deferredHead(key) {
+  if (flushingQueues.has(key) || stoppingSessions.has(key)) return null;
+  return getQueueForSession(key)[0];
+}
+
+function resumeDeferredQueue(key, head, snapshot) {
+  if (!head || head.error || head !== deferredHead(key)) return;
+  if (snapshot && !canResumeDeferredQueue(snapshot)) return;
+  if (isSessionNodeUnavailable(state.sessions.find(s => s.key === key))) return;
+  for (const pane of panes.values()) {
+    if (pane.activeKey === key && (pane.streamingRunId || pane.sendingInFlight || pane.queuedTurns.some(q => !q.error))) return;
+  }
+  return flushQueueForSession(key);
+}
+
 async function flushQueueForSession(sessionKey) {
   if (!sessionKey || flushingQueues.has(sessionKey)) return false;
   const list = getQueueForSession(sessionKey);
@@ -11471,9 +11495,10 @@ async function flushQueueForSession(sessionKey) {
   const combinedText = batch.map((x) => x.text).filter(Boolean).join('\n\n');
   const combinedAtts = batch.flatMap((x) => x.attachments || []);
   const combinedFiles = batch.flatMap((x) => x.files || []);
+  const clientMessageId = makeClientMessageId();
   try {
-    if (state.activeKey === sessionKey) {
-      await sendMessage(combinedText, { attachments: combinedAtts, files: combinedFiles, defer: activeSession()?.engine === 'agy' });
+    if (state.activeKey === sessionKey && state.rightView === 'chat') {
+      await sendMessage(combinedText, { attachments: combinedAtts, files: combinedFiles, queueMessageId: clientMessageId });
     } else {
       const targetSess = state.sessions.find((s) => s.key === sessionKey);
       const deliver = Boolean(
@@ -11484,8 +11509,9 @@ async function flushQueueForSession(sessionKey) {
       );
       await api('/app/api/sessions/send', {
         method: 'POST',
+        retryOnTransient: true,
         body: JSON.stringify({
-          sessionKey,
+          sessionKey, clientMessageId, approvalClient, clientId: state.clientId,
           sessionTitle: targetSess?.title || '',
           message: combinedText,
           attachments: combinedAtts.map(attachmentRef),
@@ -11499,7 +11525,8 @@ async function flushQueueForSession(sessionKey) {
     }
     return true;
   } catch (err) {
-    // Put batch back at the front if sending failed
+    // Keep the entire wave for manual retry. Never loop on a failed POST.
+    batch[0].error = 'ошибка отправки очереди';
     state.queuedBySession[sessionKey] = [...batch, ...getQueueForSession(sessionKey)];
     showNotice('ошибка отправки очереди: ' + err.message);
     draw();
@@ -11511,7 +11538,10 @@ async function flushQueueForSession(sessionKey) {
 
 async function sendMessage(overrideText = null, opts = null) {
   const pane = opts?.pane || state;
-  if (pane.rightView !== 'chat' || !pane.activeKey || (pane.streamingRunId && !opts?.defer && !opts?.sendNow) || isLegacyActive() || (!isSelfChatActive(pane) && isActiveNodeUnavailable(pane))) return;
+  if (pane.rightView !== 'chat' || !pane.activeKey || (pane.streamingRunId && !opts?.sendNow) || isLegacyActive() || (!isSelfChatActive(pane) && isActiveNodeUnavailable(pane))) {
+    if (opts?.queueMessageId) throw new Error('диалог недоступен');
+    return;
+  }
   const isOverride = typeof overrideText === 'string';
   const text = (isOverride ? overrideText : pane.composerText).trim();
   if (!isOverride && /^\/artifact\b/i.test(text)) {
@@ -11631,7 +11661,7 @@ async function sendMessage(overrideText = null, opts = null) {
   }
   const sendKey = pane.activeKey;
   manualUnreadByKey.delete(sendKey);
-  const clientMessageId = makeClientMessageId();
+  const clientMessageId = opts?.queueMessageId || makeClientMessageId();
   const postMessage = () => api('/app/api/sessions/send', {
     method: 'POST',
     retryOnTransient: true,
@@ -11650,6 +11680,7 @@ async function sendMessage(overrideText = null, opts = null) {
     try {
       await postMessage();
     } catch (err) {
+      if (opts?.queueMessageId) throw err;
       returnToComposer(sendKey, { text, attachments: readyAtts }, pane);
       showNotice('ошибка отправки: ' + err.message);
     } finally {
@@ -11715,10 +11746,11 @@ async function sendMessage(overrideText = null, opts = null) {
       stopStreamWatchdog(pane);
       pane.streamingRunId = null;
       pane.streamingStartedAt = 0;
-      showNotice('ошибка отправки: ' + err.message);
+      if (!opts?.queueMessageId) showNotice('ошибка отправки: ' + err.message);
       draw();
       paneView(pane)?.scrollToBottom('scroll-messages');
     }
+    if (opts?.queueMessageId) throw err;
   } finally {
     pane.sendingInFlight = Math.max(0, pane.sendingInFlight - 1);
   }
@@ -12211,7 +12243,7 @@ async function handleStreamEvent(eventName, rawData) {
         playSfx('error');
         if (p.errorMessage) showNotice('ошибка: ' + p.errorMessage);
       }
-      await Promise.all(relevant.map(pane => refreshActiveHistory(true, pane)));
+      const queueHead = p.state === 'final' ? deferredHead(p.sessionKey) : null;
       const doneSession = state.sessions.find(s => s.key === p.sessionKey);
       if (doneSession) {
         doneSession.hasActiveRun = false;
@@ -12219,9 +12251,9 @@ async function handleStreamEvent(eventName, rawData) {
         draw();
       }
       scheduleSessionsSync();
-      if (p.state === 'final' && !stoppingSessions.has(p.sessionKey) && getQueueForSession(p.sessionKey).length) {
-        await flushQueueForSession(p.sessionKey);
-      }
+      await Promise.all(relevant.map(pane => refreshActiveHistory(true, pane)));
+      // Silent turns can finish without a persisted assistant message.
+      if (queueHead) await resumeDeferredQueue(p.sessionKey, queueHead);
     }
   } catch {}
 }

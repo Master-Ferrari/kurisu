@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { createChatOrchestrator } from './chat-orchestrator.mjs';
 import { createAmadeusDb } from './db.mjs';
 import { createEventBus } from './event-bus.mjs';
@@ -11,6 +12,7 @@ import {
   QUEUE_STATUS_MORE_LATER,
   QUEUE_STATUS_TOGETHER,
   QUEUE_STATUS_WAIT,
+  canResumeDeferredQueue,
   describeDeferredQueue,
   describeServerQueue,
   formatQueueStatus,
@@ -20,6 +22,77 @@ import {
 } from './public/modules/deferred-queue.js';
 
 const msg = (id, text, separate = false) => ({ id, text, separate, createdAt: 1 });
+
+test('idle recovery skips compaction rows and checks the actual turn outcome', () => {
+  const history = (status, hasActiveRun = false) => ({
+    hasActiveRun,
+    messages: [
+      { role: 'assistant', status: 'complete' },
+      { role: 'user' },
+      ...(status ? [{ role: 'assistant', status }] : []),
+      { role: 'system', kind: 'compaction', status: 'complete' },
+    ],
+  });
+  assert.equal(canResumeDeferredQueue(history('complete')), true);
+  assert.equal(canResumeDeferredQueue(history('complete', true)), false);
+  for (const status of [null, 'aborted', 'error', 'streaming']) {
+    assert.equal(canResumeDeferredQueue(history(status)), false);
+    assert.equal(canResumeDeferredQueue({ hasActiveRun: false, lastTurnStatus: status }), false);
+  }
+  assert.equal(canResumeDeferredQueue({ ...history('complete'), queued: [{ id: 'busy' }] }), false);
+  assert.equal(canResumeDeferredQueue({ hasActiveRun: false, lastTurnStatus: 'complete' }), true);
+  assert.equal(formatQueueStatus('idle'), 'ожидает отправки');
+});
+
+test('idle sync releases one wave even with overlapping histories and a late final', async () => {
+  const app = fs.readFileSync(new URL('./public/app.js', import.meta.url), 'utf8');
+  const source = app.slice(app.indexOf('const flushingQueues ='), app.indexOf('async function sendMessage('));
+  const ready = { hasActiveRun: false, lastTurnStatus: 'complete' };
+  const first = msg('a', 'first');
+  const last = { ...msg('c', 'last', true), attachments: [{ token: 'file' }] };
+  const state = {
+    activeKey: 'chat', rightView: 'chat', sessions: [], queuedTurns: [],
+    queuedBySession: { chat: [first, msg('b', 'merged'), last] },
+  };
+  const sent = [];
+  const stoppingSessions = new Set();
+  const { deferredHead, resumeDeferredQueue } = runInNewContext(
+    source + '\n({ deferredHead, resumeDeferredQueue })',
+    {
+      state, stoppingSessions, panes: new Map([[1, state]]),
+      canResumeDeferredQueue, takeNextDeferredWave,
+      isSessionNodeUnavailable: () => false,
+      getQueueForSession: key => state.queuedBySession[key] || [],
+      makeClientMessageId: () => 'id',
+      draw() {}, showNotice() {},
+      async sendMessage(text) {
+        sent.push(text);
+        if (text === 'last') throw new Error('offline');
+      },
+    }
+  );
+  const head = deferredHead('chat');
+  const resume = () => resumeDeferredQueue('chat', head, ready);
+  stoppingSessions.add('chat');
+  await resume();
+  stoppingSessions.clear();
+  state.streamingRunId = 'run';
+  await resume();
+  state.streamingRunId = null;
+  assert.deepEqual(sent, []);
+  const sending = resume();
+  assert.equal(deferredHead('chat'), null);
+  await Promise.all([sending, resume()]);
+  await resumeDeferredQueue('chat', head);
+  assert.deepEqual(sent, ['first\n\nmerged']);
+  assert.equal(deferredHead('chat'), last);
+  await resumeDeferredQueue('chat', last, ready);
+  await resumeDeferredQueue('chat', last, ready);
+  assert.deepEqual(sent, ['first\n\nmerged', 'last']);
+  assert.equal(deferredHead('chat'), last);
+  assert.ok(last.error);
+  assert.equal(last.attachments[0].token, 'file');
+});
 
 test('describeDeferredQueue marks wave 1, merged items, and 2nd wave without parens', () => {
   assert.equal(QUEUE_STATUS_WAIT, 'отправится позже · агент занят');

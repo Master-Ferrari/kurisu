@@ -28,7 +28,7 @@ import {
   renderMarkdownBlocksToItems,
 } from './markdown.js?v=3.0.12';
 import { buildChatSettingsCardItems } from './modals.js?v=3.0.51';
-import { describeDeferredQueue, describeServerQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.2';
+import { describeDeferredQueue, describeServerQueue, QUEUE_STATUS_WAIT } from './deferred-queue.js?v=1.0.3';
 
 const messageLayoutCache = new WeakMap();
 const wholeMessageCache = new WeakMap();
@@ -511,7 +511,8 @@ export function buildMessageItems(ctx, innerW, viewH) {
     });
   }
   for (const entry of describeServerQueue(state.queuedTurns)) addQueuedMessage(entry.item, false, entry);
-  const deferredReason = String(state.streamingStatus || '').trim() === 'сжатие контекста…' ? 'compacting' : 'chat_busy';
+  const deferredReason = !state.streamingRunId ? 'idle'
+    : String(state.streamingStatus || '').trim() === 'сжатие контекста…' ? 'compacting' : 'chat_busy';
   for (const entry of describeDeferredQueue(deferredMessages, { reason: deferredReason })) addQueuedMessage(entry.item, true, entry);
   for (const ev of pendingEvents) {
     list.push({

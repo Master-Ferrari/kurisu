@@ -46,6 +46,7 @@ import "./test-project-menu.mjs";
 import "./test-links-tray.mjs";
 import "./test-media-viewer.mjs";
 import "./test-composer-lines.mjs";
+import "./test-deferred-queue.mjs";
 import "./test-composer-tokens.mjs";
 import "./test-notices-modal.mjs";
 import "./test-chat-scroll.mjs";

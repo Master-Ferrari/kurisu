@@ -4,6 +4,7 @@ export const QUEUE_STATUS_MORE_LATER = 'отправится ещё позже';
 
 export const QUEUE_REASON_LABELS = Object.freeze({
   chat_busy: QUEUE_STATUS_WAIT,
+  idle: 'ожидает отправки',
   compacting: 'отправится позже · сжатие контекста',
   concurrency_limit: 'отправится позже · лимит активных чатов',
   server_restarting: 'отправится позже · перезагрузка сервера',
@@ -12,6 +13,16 @@ export const QUEUE_REASON_LABELS = Object.freeze({
   starting: 'запуск…',
   queued_behind: QUEUE_STATUS_MORE_LATER,
 });
+
+// Automatic compaction appends a system row after the assistant placeholder.
+// Its completion alone says nothing about the outcome of the turn.
+export function canResumeDeferredQueue(snapshot) {
+  if (snapshot?.hasActiveRun !== false || snapshot.nodeUnavailable) return false;
+  if (snapshot.queued?.some(item => !item.error)) return false;
+  if (!Array.isArray(snapshot.messages)) return snapshot.lastTurnStatus === 'complete';
+  const last = snapshot.messages.findLast(m => m.role === 'assistant' || m.role === 'user');
+  return last?.role === 'assistant' && last.status === 'complete';
+}
 
 export function formatQueueStatus(reason) {
   return QUEUE_REASON_LABELS[String(reason || '')] || QUEUE_STATUS_WAIT;
