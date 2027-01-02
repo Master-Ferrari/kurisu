@@ -6,6 +6,7 @@ import path from "node:path";
 import { guessMediaKind, guessMime } from "../media-store.mjs";
 import { normalizeWsRelPath, resolveSandboxHostPath, workspaceItems } from "../sandbox.mjs";
 import { sanitizeFilename } from "../storage-artifacts.mjs";
+import { createWorkspaceWriter, listWorkspaceDirectory } from "../workspace-files.mjs";
 import { readJsonBody, readRawBody, sendJson } from "./helpers.mjs";
 
 import { hub } from "../hub.mjs";
@@ -30,13 +31,100 @@ const WS_WRITE_SLICE_BYTES = 512 * 1024;
 const WS_STALE_UPLOAD_MS = 2 * 60 * 60 * 1000;
 const wsActiveUploads = new Map();
 
-function cleanupStaleWsUploads() {
-  const now = Date.now();
-  for (const [id, up] of wsActiveUploads) {
-    if (now - up.createdAt > WS_STALE_UPLOAD_MS) {
-      wsActiveUploads.delete(id);
+async function abortWsUpload(up) {
+  clearTimeout(up.timer);
+  wsActiveUploads.delete(up.id);
+  await up.writer.abort().catch(() => {});
+}
+
+function waitForWsChunk(up) {
+  up.busy = false;
+  up.timer = setTimeout(() => void abortWsUpload(up), WS_STALE_UPLOAD_MS).unref();
+}
+
+function claimWsUpload(uploadId, owner, res) {
+  const up = wsActiveUploads.get(uploadId);
+  if (!up || up.owner !== String(owner)) {
+    sendJson(res, 404, { error: "сессия загрузки не найдена" });
+    return null;
+  }
+  if (up.busy) {
+    sendJson(res, 409, { error: "предыдущая часть файла ещё загружается" });
+    return null;
+  }
+  up.busy = true;
+  clearTimeout(up.timer);
+  return up;
+}
+
+function wsFailure(res, err) {
+  if (res.destroyed) return;
+  const status = Number.isInteger(err?.status) && err.status >= 400 && err.status <= 599
+    ? err.status : 502;
+  sendJson(res, status, { error: err?.message || "ошибка файловой операции в среде" });
+}
+
+async function readUploadChunk(req, encoding, strict) {
+  const maxBody = encoding === "base64" ? 12 * 1024 * 1024 : 10 * 1024 * 1024;
+  const raw = await readRawBody(req, maxBody);
+  if (encoding !== "base64") return raw;
+
+  const ct = String(req.headers["content-type"] || "").toLowerCase();
+  let b64;
+  if (ct.includes("application/json")) {
+    try {
+      const parsed = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+      b64 = parsed?.dataBase64;
+    } catch {
+      throw Object.assign(new Error("некорректный json-чанк"), { status: 400 });
+    }
+  } else {
+    b64 = raw.toString("utf8");
+  }
+  if (strict && typeof b64 !== "string") {
+    throw Object.assign(new Error("отсутствуют данные файла"), { status: 400 });
+  }
+  b64 = String(b64 || "").replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) {
+    throw Object.assign(new Error("некорректный base64-чанк"), { status: 400 });
+  }
+  const buf = Buffer.from(b64, "base64");
+  if (strict) {
+    const canonical = buf.toString("base64");
+    if (b64 !== canonical && b64 !== canonical.replace(/=+$/, "")) {
+      throw Object.assign(new Error("некорректный base64-чанк"), { status: 400 });
     }
   }
+  return buf;
+}
+
+async function readWsFileChunk(workspaces, owner, wsId, project, relPath, stat, offset, length) {
+  const chunk = await workspaces.callFs(owner, wsId, {
+    project, op: "readChunk", path: relPath, offset, length, readOnly: true, agentMode: false,
+  });
+  if (chunk?.ok !== true || chunk.size !== stat.size || typeof chunk.data !== "string" ||
+      (stat.mtimeMs != null && chunk.mtimeMs !== stat.mtimeMs)) {
+    throw new Error("файл изменился или недоступен");
+  }
+  const buf = Buffer.from(chunk.data, "base64");
+  const end = offset + buf.length;
+  if (!buf.length || buf.length > length || end > stat.size ||
+      chunk.eof !== (end === stat.size) || buf.toString("base64") !== chunk.data) {
+    throw new Error("получены неполные или некорректные данные файла");
+  }
+  return buf;
+}
+
+function waitForDrain(res) {
+  return new Promise((resolve) => {
+    function done() {
+      res.off("drain", done);
+      res.off("close", done);
+      resolve();
+    }
+    res.once("drain", done);
+    res.once("close", done);
+  });
 }
 
 function extractWsIdParam(urlObj, body = null) {
@@ -185,21 +273,16 @@ export async function handleStorageAndMediaRoutes({
         op: "stat",
         path: cleanRel,
         readOnly: true,
+        agentMode: false,
       });
-      if (!st?.ok || !st.exists || st.type !== "file") return null;
+      if (st?.ok !== true || st.exists !== true || st.type !== "file") return null;
+      if (!Number.isSafeInteger(st.size) || st.size < 0) return null;
       if (st.size > 512 * 1024) {
         return { tooLarge: true };
       }
-      const chunkRes = await workspaces.callFs(owner, wsId, {
-        project,
-        op: "readChunk",
-        path: cleanRel,
-        offset: 0,
-        length: 512 * 1024 + 1,
-        readOnly: true,
-      });
-      if (!chunkRes?.ok) return null;
-      const buf = Buffer.from(chunkRes.data || "", "base64");
+      const buf = st.size === 0 ? Buffer.alloc(0)
+        : await readWsFileChunk(workspaces, owner, wsId, project, cleanRel, st, 0, st.size);
+      if (buf.length !== st.size) throw new Error("файл прочитан не полностью");
       if (buf.subarray(0, 1024).includes(0)) {
         return { binary: true };
       }
@@ -230,7 +313,13 @@ export async function handleStorageAndMediaRoutes({
         sendJson(res, 400, { error: "Некорректный идентификатор среды" });
         return true;
       }
-      const resPreview = await previewWsFile(wsIdParam, ".", rawPath);
+      let resPreview;
+      try {
+        resPreview = await previewWsFile(wsIdParam, ".", rawPath);
+      } catch (err) {
+        wsFailure(res, err);
+        return true;
+      }
       if (!resPreview) {
         sendJson(res, 404, { error: "Файл не найден или недоступен" });
         return true;
@@ -377,9 +466,14 @@ export async function handleStorageAndMediaRoutes({
       op: "stat",
       path: cleanRel,
       readOnly: true,
+      agentMode: false,
     });
-    if (!st?.ok || !st.exists || st.type !== "file") {
-      sendJson(res, 404, { error: "Файл не найден или недоступен" });
+    if (st?.ok !== true || st.exists !== true || st.type !== "file") {
+      sendJson(res, 404, { error: "файл не найден или недоступен" });
+      return true;
+    }
+    if (!Number.isSafeInteger(st.size) || st.size < 0) {
+      sendJson(res, 502, { error: "среда вернула некорректный размер файла" });
       return true;
     }
     const fileName = path.posix.basename(cleanRel);
@@ -397,41 +491,26 @@ export async function handleStorageAndMediaRoutes({
     const disposition = `${inlineAllowed ? "inline" : "attachment"}; filename="${safeAscii}"; filename*=UTF-8''${encodedName}`;
     res.writeHead(200, {
       "Content-Type": mime,
-      "Content-Length": String(st.size || 0),
+      "Content-Length": String(st.size),
       "Content-Disposition": disposition,
       "Content-Security-Policy": FILE_SANDBOX_CSP,
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
     });
     let offset = 0;
-    const total = Number(st.size || 0);
-    while (offset < total && !res.destroyed) {
-      const ch = await workspaces
-        .callFs(owner, wsId, {
-          project: ".",
-          op: "readChunk",
-          path: cleanRel,
-          offset,
-          length: 262144,
-          readOnly: true,
-        })
-        .catch(() => null);
-      if (!ch?.ok) {
-        res.destroy();
-        return true;
+    try {
+      while (offset < st.size && !res.destroyed) {
+        const length = Math.min(262144, st.size - offset);
+        const buf = await readWsFileChunk(workspaces, owner, wsId, ".", cleanRel, st, offset, length);
+        if (res.destroyed) return true;
+        offset += buf.length;
+        if (!res.write(buf)) await waitForDrain(res);
       }
-      const buf = Buffer.from(ch.data || "", "base64");
-      if (!buf.length) break;
-      offset += buf.length;
-      if (!res.write(buf)) {
-        await new Promise((resolve) => {
-          res.once("drain", resolve);
-          res.once("close", resolve);
-        });
-      }
-      if (ch.eof) break;
+      if (!res.destroyed) res.end();
+    } catch {
+      // Headers already promise the full length. Never end a short response successfully.
+      res.destroy();
     }
-    if (!res.destroyed) res.end();
     return true;
   }
 
@@ -491,6 +570,19 @@ export async function handleStorageAndMediaRoutes({
     const rootParam = String(urlObj.searchParams.get("root") || "").trim();
     const wsIdParam = extractWsIdParam(urlObj);
     const relPath = urlObj.searchParams.get("path") || ".";
+    const params = urlObj.searchParams;
+    const pageNumber = (key) => {
+      const value = params.get(key);
+      if (value === null) return undefined;
+      return /^\d+$/.test(value) ? Number(value) : NaN;
+    };
+    const offset = pageNumber("offset");
+    const limit = pageNumber("limit");
+    const revision = params.get("revision") ?? undefined;
+    if (revision !== undefined && !revision.trim()) {
+      sendJson(res, 400, { error: "некорректные параметры страницы каталога" });
+      return true;
+    }
     if (wsIdParam) {
       if (!workspaces) {
         sendJson(res, 503, { error: "Среды недоступны" });
@@ -506,20 +598,20 @@ export async function handleStorageAndMediaRoutes({
         return true;
       }
       const wsInfo = workspaces.lookup(owner, wsIdParam);
-      const listed = await workspaces.callFs(owner, wsIdParam, {
-        project: ".",
-        op: "list",
-        path: cleanRel,
-        readOnly: true,
-      });
-      if (listed?.ok === false) {
-        sendJson(res, 404, { error: listed.error || "Папка не найдена" });
+      let listed;
+      try {
+        listed = await listWorkspaceDirectory(
+          args => workspaces.callFs(owner, wsIdParam, { project: ".", readOnly: true, agentMode: false, ...args }),
+          { path: cleanRel, offset, limit, revision },
+        );
+      } catch (err) {
+        wsFailure(res, err);
         return true;
       }
-      const resolvedRel = listed?.path || cleanRel;
+      const resolvedRel = listed.path || cleanRel;
       const dirs = [];
       const files = [];
-      for (const entry of Array.isArray(listed?.entries) ? listed.entries : []) {
+      for (const entry of listed.entries) {
         if (!entry?.name) continue;
         const childRel = resolvedRel === "." ? entry.name : `${resolvedRel}/${entry.name}`;
         if (entry.type === "dir") {
@@ -571,8 +663,13 @@ export async function handleStorageAndMediaRoutes({
         parentRel,
         dirs,
         files,
-        entries: listed?.entries || [],
-        truncated: Boolean(listed?.truncated),
+        entries: listed.entries,
+        truncated: Boolean(listed.truncated),
+        offset: listed.offset,
+        total: listed.total,
+        nextOffset: listed.nextOffset,
+        revision: listed.revision,
+        blockedCount: listed.blockedCount,
       });
       return true;
     }
@@ -582,7 +679,7 @@ export async function handleStorageAndMediaRoutes({
         sendJson(res, 503, { error: "Подключение ПК недоступно" });
         return true;
       }
-      const data = await pcProxy.listOwnerPcDirectory(owner, devId, relPath, { shareId });
+      const data = await pcProxy.listOwnerPcDirectory(owner, devId, relPath, { shareId, offset, limit, revision });
       sendJson(res, 200, data);
       return true;
     }
@@ -671,9 +768,10 @@ export async function handleStorageAndMediaRoutes({
         op: "delete",
         path: targetRel,
         readOnly: false,
+        agentMode: false,
       });
-      if (data?.ok === false) {
-        sendJson(res, 400, { ok: false, error: data.error || "Не удалось удалить объект" });
+      if (data?.ok !== true) {
+        sendJson(res, 400, { ok: false, error: data?.error || "не удалось удалить объект" });
         return true;
       }
       sendJson(res, 200, { ok: true, deletedRel: targetRel });
@@ -689,7 +787,6 @@ export async function handleStorageAndMediaRoutes({
     const body = await readJsonBody(req);
     const wsId = extractWsIdParam(urlObj, body);
     if (wsId) {
-      cleanupStaleWsUploads();
       if (!workspaces) {
         sendJson(res, 503, { error: "Среды недоступны" });
         return true;
@@ -706,9 +803,24 @@ export async function handleStorageAndMediaRoutes({
         sendJson(res, 400, { error: "Некорректная целевая папка" });
         return true;
       }
+      const totalSize = body?.totalSize;
+      if (!Number.isSafeInteger(totalSize) || totalSize < 0) {
+        sendJson(res, 400, { error: "укажи корректный размер файла в байтах" });
+        return true;
+      }
       const relPath = dirRel === "." ? cleanName : `${dirRel}/${cleanName}`;
+      let writer;
+      try {
+        writer = await createWorkspaceWriter(
+          args => workspaces.callFs(owner, wsId, { project: ".", readOnly: false, agentMode: false, ...args }),
+          { path: relPath, overwrite: body.overwrite !== false },
+        );
+      } catch (err) {
+        wsFailure(res, err);
+        return true;
+      }
       const uploadId = "wsup_" + crypto.randomBytes(12).toString("hex");
-      wsActiveUploads.set(uploadId, {
+      const up = {
         id: uploadId,
         owner: String(owner),
         wsId,
@@ -716,11 +828,12 @@ export async function handleStorageAndMediaRoutes({
         relPath,
         fileName: cleanName,
         mime: guessMime(cleanName, body?.mime || ""),
-        totalSize: Math.max(0, Number(body?.totalSize || 0)),
+        totalSize,
         receivedBytes: 0,
-        chunksWritten: 0,
-        createdAt: Date.now(),
-      });
+        writer,
+      };
+      wsActiveUploads.set(uploadId, up);
+      waitForWsChunk(up);
       sendJson(res, 200, {
         uploadId,
         wsId,
@@ -739,62 +852,30 @@ export async function handleStorageAndMediaRoutes({
   if (req.method === "POST" && pathname === "/app/api/storage/upload/chunk") {
     const uploadId = urlObj.searchParams.get("uploadId") || "";
     const encoding = String(urlObj.searchParams.get("encoding") || "").toLowerCase();
-    const maxBody = encoding === "base64" ? 12 * 1024 * 1024 : 10 * 1024 * 1024;
-    let buf = await readRawBody(req, maxBody);
-    if (encoding === "base64") {
-      const ct = String(req.headers["content-type"] || "").toLowerCase();
-      let b64 = "";
-      if (ct.includes("application/json")) {
-        let parsed;
-        try {
-          parsed = buf.length ? JSON.parse(buf.toString("utf8")) : {};
-        } catch {
-          sendJson(res, 400, { error: "Некорректный JSON-чанк" });
-          return true;
+    if (uploadId.startsWith("wsup_")) {
+      const up = claimWsUpload(uploadId, owner, res);
+      if (!up) return true;
+      try {
+        const buf = await readUploadChunk(req, encoding, true);
+        if (buf.length > up.totalSize - up.receivedBytes) {
+          throw Object.assign(new Error("данные превышают заявленный размер файла"), { status: 400 });
         }
-        b64 = String(parsed?.dataBase64 || "").replace(/\s+/g, "");
-      } else {
-        b64 = buf.toString("ascii").replace(/\s+/g, "");
-      }
-      if (b64 && !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) {
-        sendJson(res, 400, { error: "Некорректный base64-чанк" });
-        return true;
-      }
-      buf = b64 ? Buffer.from(b64, "base64") : Buffer.alloc(0);
-    }
-    if (wsActiveUploads.has(uploadId)) {
-      const up = wsActiveUploads.get(uploadId);
-      if (!up || up.owner !== String(owner)) {
-        sendJson(res, 404, { error: "Сессия загрузки не найдена" });
-        return true;
-      }
-      if (!workspaces) {
-        sendJson(res, 503, { error: "Среды недоступны" });
-        return true;
-      }
-      if (buf.length > 0) {
+        // A browser may retry an empty binary request as base64.
         for (let off = 0; off < buf.length; off += WS_WRITE_SLICE_BYTES) {
-          const slice = buf.subarray(off, Math.min(buf.length, off + WS_WRITE_SLICE_BYTES));
-          const wr = await workspaces.callFs(owner, up.wsId, {
-            project: ".",
-            op: "writeChunk",
-            path: up.relPath,
-            data: slice.toString("base64"),
-            append: up.chunksWritten > 0,
-            readOnly: false,
-          });
-          if (wr?.ok === false) {
-            wsActiveUploads.delete(uploadId);
-            sendJson(res, 400, { error: wr.error || "Ошибка записи файла в среду" });
-            return true;
-          }
-          up.chunksWritten += 1;
-          up.receivedBytes += slice.length;
+          if (res.destroyed) throw new Error("загрузка прервана");
+          await up.writer.write(buf.subarray(off, off + WS_WRITE_SLICE_BYTES));
         }
+        if (res.destroyed) throw new Error("загрузка прервана");
+        up.receivedBytes += buf.length;
+        waitForWsChunk(up);
+        sendJson(res, 200, { ok: true, receivedBytes: up.receivedBytes });
+      } catch (err) {
+        await abortWsUpload(up);
+        wsFailure(res, err);
       }
-      sendJson(res, 200, { ok: true, receivedBytes: up.receivedBytes });
       return true;
     }
+    const buf = await readUploadChunk(req, encoding, false);
     const data = await storageArtifacts.appendUploadChunk(owner, uploadId, buf);
     sendJson(res, 200, data);
     return true;
@@ -803,39 +884,25 @@ export async function handleStorageAndMediaRoutes({
   if (req.method === "POST" && pathname === "/app/api/storage/upload/finish") {
     const body = await readJsonBody(req);
     const upId = String(body?.uploadId || "");
-    if (wsActiveUploads.has(upId)) {
-      const up = wsActiveUploads.get(upId);
-      if (!up || up.owner !== String(owner)) {
-        sendJson(res, 404, { error: "Сессия загрузки не найдена" });
-        return true;
-      }
+    if (upId.startsWith("wsup_")) {
+      const up = claimWsUpload(upId, owner, res);
+      if (!up) return true;
       wsActiveUploads.delete(upId);
-      if (!workspaces) {
-        sendJson(res, 503, { error: "Среды недоступны" });
-        return true;
-      }
-      if (up.totalSize > 0 && up.receivedBytes !== up.totalSize) {
-        await workspaces
-          .callFs(owner, up.wsId, { project: ".", op: "delete", path: up.relPath, readOnly: false })
-          .catch(() => {});
-        sendJson(res, 400, {
-          error: `файл загружен не полностью: ${up.receivedBytes} из ${up.totalSize} байт`,
-        });
-        return true;
-      }
-      if (up.chunksWritten === 0) {
-        const wr = await workspaces.callFs(owner, up.wsId, {
-          project: ".",
-          op: "writeChunk",
-          path: up.relPath,
-          data: "",
-          append: false,
-          readOnly: false,
-        });
-        if (wr?.ok === false) {
-          sendJson(res, 400, { error: wr.error || "Ошибка создания файла в среде" });
-          return true;
+      if (up.receivedBytes !== up.totalSize || res.destroyed) {
+        await abortWsUpload(up);
+        if (!res.destroyed) {
+          sendJson(res, 400, {
+            error: `файл загружен не полностью: ${up.receivedBytes} из ${up.totalSize} байт`,
+          });
         }
+        return true;
+      }
+      try {
+        await up.writer.commit();
+      } catch (err) {
+        await abortWsUpload(up);
+        wsFailure(res, err);
+        return true;
       }
       const q = `wsId=${encodeURIComponent(up.wsId)}&path=${encodeURIComponent(up.relPath)}`;
       sendJson(res, 200, {

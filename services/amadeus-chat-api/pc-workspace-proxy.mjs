@@ -3,7 +3,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
-import { pipeline } from "node:stream/promises";
+import { createWorkspaceWriter, listWorkspaceDirectory, pcDirectoryPage } from "./workspace-files.mjs";
 
 import { buildCreatedFileDiff, computeUnifiedDiff } from "./diff-utils.mjs";
 import { createPcScheduler } from "./pc-scheduler.mjs";
@@ -51,9 +51,45 @@ const MAX_SEARCH_FILE_BYTES = 512 * 1024;
 const MAX_EXEC_CMD_BYTES = 4096;
 const MAX_EXEC_OUT_CHARS = 32 * 1024;
 const MAX_CONTEXT_DOC_CHARS = 6000;
-const MAX_TRANSFER_FILES = 500;
+const MAX_TRANSFER_FILES = 2000;
 const MAX_TRANSFER_BYTES = 200 * 1024 * 1024;
 const MAX_TRANSFER_DEPTH = 24;
+
+async function createPcWriter(target, overwrite, check) {
+  const dir = path.dirname(target);
+  await fsp.mkdir(dir, { recursive: true });
+  const temp = path.join(dir, ".amadeus-" + crypto.randomBytes(16).toString("hex") + ".part");
+  const handle = await fsp.open(temp, "wx", 0o600);
+  let size = 0;
+  return {
+    async write(buf) {
+      await handle.writeFile(buf);
+      size += buf.length;
+    },
+    async commit() {
+      await handle.close();
+      if ((await fsp.stat(temp)).size !== size) throw new Error("Incomplete destination file");
+      check();
+      if (overwrite) {
+        await fsp.rename(temp, target);
+      } else {
+        // link is atomic and never replaces an existing path. Some SSHFS
+        // mounts only support exclusive creation, not hard links.
+        try {
+          await fsp.link(temp, target);
+        } catch (err) {
+          if (!["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM"].includes(err.code)) throw err;
+          await fsp.copyFile(temp, target, fs.constants.COPYFILE_EXCL);
+        }
+        await fsp.unlink(temp);
+      }
+    },
+    async abort() {
+      await handle.close().catch(() => {});
+      await fsp.unlink(temp);
+    },
+  };
+}
 
 function withTimeout(promise, ms, label = "operation") {
   let timer;
@@ -1024,466 +1060,224 @@ export function createPcWorkspaceProxy({
     }
 
     const devices = new Set([srcEp.deviceKey, dstEp.deviceKey].filter(Boolean));
-    const transferRunner = srcEp.kind === "ws" || dstEp.kind === "ws" ? copyFilesWithWs : copyFiles;
     return schedule(scope.sessionKey, [...devices].map(ioSlots), AbortSignal.any([scope.signal, AbortSignal.timeout(135_000)]), () =>
-      guard(scope) ?? transferRunner(scope, srcEp, dstEp, {
+      guard(scope) ?? copyFiles({ ...scope, signal: AbortSignal.any([scope.signal, AbortSignal.timeout(125_000)]) }, srcEp, dstEp, {
         cleanPaths, destDirRaw, destPath: hasDestPath ? args.destPath.trim() : "", overwrite, includeIgnored,
       }));
   }
 
-  async function copyFilesWithWs(scope, srcEp, dstEp, { cleanPaths, destDirRaw, destPath, overwrite, includeIgnored }) {
-    scope = { ...scope, signal: AbortSignal.any([scope.signal, AbortSignal.timeout(125_000)]) };
+  async function copyFiles(scope, srcEp, dstEp, { cleanPaths, destDirRaw, destPath, overwrite, includeIgnored }) {
+    // Plan the whole walk first. A truncated page, duplicate destination or
+    // limit must not leave a seemingly successful prefix on the destination.
+    const tasks = [];
+    const destinations = new Set();
     const copied = [];
     const skipped = [];
     let filesCopied = 0;
     let totalBytes = 0;
-    let limitError = "";
-    const CHUNK_LEN = 262_144;
-
-    const joinDest = (baseDir, relSeg) => {
-      const b = baseDir.replace(/\\/g, "/").replace(/\/+$/, "");
-      const r = relSeg.replace(/\\/g, "/").replace(/^\/+/, "");
-      if (!b || b === ".") return r || ".";
-      if (!r || r === ".") return b;
-      return `${b}/${r}`;
-    };
-
-    const normalizeWsTargetRel = (rawP) => {
-      const norm = normalizeWsRelPath(rawP);
-      if (norm === null) throw new Error(`Invalid relative path: ${rawP}`);
-      if (norm !== "." && (BLOCKED_PC_SEGMENT_RE.test(norm) || BLOCKED_PC_BASENAME_RE.test(path.posix.basename(norm)))) {
-        throw new Error(`Access to sensitive file is blocked: ${norm}`);
-      }
-      return norm;
-    };
-
-    const statEndpoint = async (ep, rawP) => {
-      if (ep.kind === "ws") {
-        const rel = normalizeWsTargetRel(rawP);
-        const st = await workspaces.callFs(scope.owner, ep.wsId, {
-          project: ep.project,
-          op: "stat",
-          path: rel,
-          readOnly: true,
-          agentMode: true,
-        });
-        if (!st?.ok) throw new Error(st?.error || `Failed to stat ${rel} on ${ep.wsId}`);
-        return {
-          exists: Boolean(st.exists && st.type !== "missing"),
-          type: st.type === "dir" ? "dir" : st.type === "file" ? "file" : "missing",
-          size: Number(st.size || 0),
-          rel,
-          baseName: rel === "." ? (ep.project === "." ? ep.wsId : path.posix.basename(ep.project)) : path.posix.basename(rel),
-        };
-      }
-      const abs = await resolveEndpointPath(ep, rawP, { allowMissing: true });
-      let st;
-      try {
-        st = await fsp.lstat(abs);
-      } catch (err) {
-        if (err?.code === "ENOENT") {
-          return { exists: false, type: "missing", size: 0, abs, rel: formatEndpointRel(ep, abs), baseName: path.basename(abs) };
-        }
-        throw err;
-      }
-      if (st.isSymbolicLink()) {
-        return { exists: true, type: "symlink", size: 0, abs, rel: formatEndpointRel(ep, abs), baseName: path.basename(abs) };
-      }
-      return {
-        exists: true,
-        type: st.isDirectory() ? "dir" : st.isFile() ? "file" : "other",
-        size: st.size,
-        abs,
-        rel: formatEndpointRel(ep, abs),
-        baseName: path.basename(abs),
-      };
-    };
-
-    const listEndpointDir = async (ep, rawP) => {
-      if (ep.kind === "ws") {
-        const rel = normalizeWsTargetRel(rawP);
-        const res = await workspaces.callFs(scope.owner, ep.wsId, {
-          project: ep.project,
-          op: "list",
-          path: rel,
-          readOnly: true,
-          agentMode: true,
-        });
-        if (!res?.ok) throw new Error(res?.error || `Failed to list ${rel} on ${ep.wsId}`);
-        return (Array.isArray(res.entries) ? res.entries : []).map((e) => ({
-          name: e.name,
-          type: e.type === "dir" ? "dir" : e.type === "file" ? "file" : "other",
-          size: Number(e.size || 0),
-        }));
-      }
-      const abs = await resolveEndpointPath(ep, rawP, { allowMissing: false });
-      const dirents = await fsp.readdir(abs, { withFileTypes: true });
-      const out = [];
-      for (const d of dirents) {
-        if (!d.name || d.name === "." || d.name === "..") continue;
-        if (d.isSymbolicLink()) {
-          out.push({ name: d.name, type: "symlink", size: 0 });
-        } else if (d.isDirectory()) {
-          out.push({ name: d.name, type: "dir", size: 0 });
-        } else if (d.isFile()) {
-          const st = await fsp.stat(path.join(abs, d.name)).catch(() => null);
-          out.push({ name: d.name, type: "file", size: st?.size || 0 });
-        }
-      }
-      return out;
-    };
-
-    const copyOneFile = async (srcRawP, srcSize, dstRawTarget) => {
-      scope.signal.throwIfAborted();
+    let plannedBytes = 0;
+    let plannedFiles = 0;
+    let skippedCount = 0;
+    let failure = "";
+    let wsStatus;
+    const check = () => {
       const blocked = guard(scope);
       if (blocked) throw new Error(blocked.error);
-      if (filesCopied + 1 > MAX_TRANSFER_FILES) {
-        limitError = `Transfer limit exceeded (max ${MAX_TRANSFER_FILES} files per call).`;
-        return;
-      }
-      if (totalBytes + srcSize > MAX_TRANSFER_BYTES) {
-        limitError = `Transfer size limit exceeded (max ${Math.round(MAX_TRANSFER_BYTES / (1024 * 1024))} MB per call).`;
-        return;
-      }
-      let dstInfo;
-      try {
-        dstInfo = await statEndpoint(dstEp, dstRawTarget);
-      } catch (err) {
-        skipped.push({ path: srcRawP, reason: err?.message || "blocked destination" });
-        return;
-      }
-      if (!overwrite && dstInfo.exists) {
-        skipped.push({ path: dstInfo.rel, reason: "exists (overwrite=false)" });
-        return;
-      }
-
-      let srcHandle = null;
-      let dstHandle = null;
-      let srcWsRel = "";
-      let dstWsRel = "";
-      if (srcEp.kind === "ws") {
-        srcWsRel = normalizeWsTargetRel(srcRawP);
-      } else {
-        const srcAbs = await resolveEndpointPath(srcEp, srcRawP, { allowMissing: false });
-        srcHandle = await fsp.open(srcAbs, "r");
-      }
-      try {
-        if (dstEp.kind === "ws") {
-          dstWsRel = dstInfo.rel;
-        } else {
-          await fsp.mkdir(path.dirname(dstInfo.abs), { recursive: true });
-          dstHandle = await fsp.open(dstInfo.abs, overwrite ? "w" : "wx");
-        }
-
-        let offset = 0;
-        let wroteAny = false;
-        while (true) {
-          scope.signal.throwIfAborted();
-          let chunkBuf;
-          let eof = false;
-          if (srcEp.kind === "ws") {
-            const ch = await workspaces.callFs(scope.owner, srcEp.wsId, {
-              project: srcEp.project,
-              op: "readChunk",
-              path: srcWsRel,
-              offset,
-              length: CHUNK_LEN,
-              readOnly: true,
-              agentMode: true,
-            });
-            if (!ch?.ok) throw new Error(ch?.error || `Failed reading ${srcWsRel}`);
-            chunkBuf = Buffer.from(ch.data || "", "base64");
-            eof = Boolean(ch.eof) || chunkBuf.length === 0;
-          } else {
-            const buf = Buffer.allocUnsafe(CHUNK_LEN);
-            const { bytesRead } = await srcHandle.read(buf, 0, CHUNK_LEN, offset);
-            chunkBuf = buf.subarray(0, bytesRead);
-            eof = bytesRead < CHUNK_LEN;
-          }
-
-          if (chunkBuf.length > 0 || !wroteAny) {
-            if (dstEp.kind === "ws") {
-              const wr = await workspaces.callFs(scope.owner, dstEp.wsId, {
-                project: dstEp.project,
-                op: "writeChunk",
-                path: dstWsRel,
-                data: chunkBuf.toString("base64"),
-                append: wroteAny,
-                readOnly: false,
-                agentMode: true,
-              });
-              if (!wr?.ok) throw new Error(wr?.error || `Failed writing ${dstWsRel}`);
-            } else if (chunkBuf.length > 0) {
-              await dstHandle.write(chunkBuf, 0, chunkBuf.length, offset);
-            }
-            wroteAny = true;
-          }
-
-          offset += chunkBuf.length;
-          if (totalBytes + offset > MAX_TRANSFER_BYTES) {
-            limitError = `Transfer size limit exceeded (max ${Math.round(MAX_TRANSFER_BYTES / (1024 * 1024))} MB per call).`;
-            return;
-          }
-          if (eof) break;
-        }
-
-        filesCopied += 1;
-        totalBytes += offset;
-        if (copied.length < 50) {
-          copied.push({
-            from: srcEp.kind === "ws" ? srcWsRel : formatEndpointRel(srcEp, await resolveEndpointPath(srcEp, srcRawP)),
-            to: dstInfo.rel,
-            bytes: offset,
-          });
-        }
-      } finally {
-        await srcHandle?.close().catch(() => {});
-        await dstHandle?.close().catch(() => {});
-      }
     };
-
-    const copyDirWalk = async (srcRelDir, dstRelDir, depth = 0) => {
-      scope.signal.throwIfAborted();
-      if (limitError) return;
-      if (depth > MAX_TRANSFER_DEPTH) {
-        skipped.push({ path: srcRelDir, reason: "max directory depth exceeded" });
-        return;
-      }
-      const entries = await listEndpointDir(srcEp, srcRelDir);
-      for (const e of entries) {
-        if (limitError) return;
-        const childSrc = joinDest(srcRelDir, e.name);
-        const childDst = joinDest(dstRelDir, e.name);
-        if (e.type === "symlink") {
-          skipped.push({ path: childSrc, reason: "symlink skipped" });
-          continue;
-        }
-        if (e.type === "dir") {
-          if (!includeIgnored && SKIP_DIRS.has(e.name)) {
-            skipped.push({ path: childSrc, reason: "ignored dir skipped" });
-            continue;
-          }
-          if (!srcEp.unrestricted && BLOCKED_PC_SEGMENT_RE.test(childSrc)) {
-            skipped.push({ path: childSrc, reason: "sensitive dir blocked" });
-            continue;
-          }
-          await copyDirWalk(childSrc, childDst, depth + 1);
-        } else if (e.type === "file") {
-          if (!srcEp.unrestricted && BLOCKED_PC_BASENAME_RE.test(e.name)) {
-            skipped.push({ path: childSrc, reason: "sensitive file blocked" });
-            continue;
-          }
-          await copyOneFile(childSrc, e.size, childDst);
-        }
-      }
+    const skip = (rel, reason, count = 1) => {
+      skippedCount += count;
+      if (skipped.length < 30) skipped.push({ path: rel, reason, count });
     };
-
-    try {
-      await withTimeout(
-        (async () => {
-          for (const rawP of cleanPaths) {
-            if (limitError) break;
-            const st = await statEndpoint(srcEp, rawP);
-            if (!st.exists) throw new Error(`Source path not found: ${rawP}`);
-            if (st.type === "symlink") {
-              skipped.push({ path: rawP, reason: "symlink skipped" });
-              continue;
-            }
-            if (st.type === "file") {
-              const dstTarget = destPath ? destPath : joinDest(destDirRaw, st.baseName);
-              await copyOneFile(rawP, st.size, dstTarget);
-            } else if (st.type === "dir") {
-              if (destPath) {
-                throw new Error("'destPath' cannot be used with a directory source; use 'destDir' instead.");
-              }
-              const normP = rawP.replace(/\\/g, "/").replace(/\/+$/, "");
-              const subBase = normP === "." || normP === "" ? destDirRaw : joinDest(destDirRaw, st.baseName);
-              await copyDirWalk(rawP, subBase, 0);
-            } else {
-              skipped.push({ path: rawP, reason: "unsupported file type" });
-            }
-          }
-        })(),
-        125_000,
-        "Transfer"
-      );
-    } catch (err) {
-      return {
-        ok: false,
-        from: srcEp.label,
-        to: dstEp.label,
-        filesCopied,
-        totalBytes,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-
-    return {
-      ok: !limitError,
-      ...(limitError ? { error: limitError } : {}),
-      from: srcEp.label,
-      to: dstEp.label,
-      filesCopied,
-      totalBytes,
-      copied,
-      ...(filesCopied > copied.length ? { copiedTruncated: true } : {}),
-      ...(skipped.length ? { skipped: skipped.slice(0, 30) } : {}),
-    };
-  }
-
-  async function copyFiles(scope, srcEp, dstEp, { cleanPaths, destDirRaw, destPath, overwrite, includeIgnored }) {
-    scope = { ...scope, signal: AbortSignal.any([scope.signal, AbortSignal.timeout(125_000)]) };
-    const copied = [];
-    const skipped = [];
-    let filesCopied = 0;
-    let totalBytes = 0;
-    let limitError = "";
-
-    const joinDest = (baseDir, relSeg) => {
-      const b = baseDir.replace(/\\/g, "/").replace(/\/+$/, "");
-      const r = relSeg.replace(/\\/g, "/").replace(/^\/+/, "");
-      if (!b || b === ".") return r || ".";
-      if (!r || r === ".") return b;
-      return `${b}/${r}`;
-    };
-
-    const copySingleFile = async (srcAbs, dstRawTarget) => {
-      const st = await fsp.lstat(srcAbs);
-      if (st.isSymbolicLink()) {
-        skipped.push({ path: formatEndpointRel(srcEp, srcAbs), reason: "symlink skipped" });
-        return;
-      }
-      if (!st.isFile()) return;
-      if (filesCopied + 1 > MAX_TRANSFER_FILES) {
-        limitError = `Transfer limit exceeded (max ${MAX_TRANSFER_FILES} files per call).`;
-        return;
-      }
-      if (totalBytes + st.size > MAX_TRANSFER_BYTES) {
-        limitError = `Transfer size limit exceeded (max ${Math.round(MAX_TRANSFER_BYTES / (1024 * 1024))} MB per call).`;
-        return;
-      }
-      let dstAbs;
-      try {
-        dstAbs = await resolveEndpointPath(dstEp, dstRawTarget, { allowMissing: true });
-      } catch (err) {
-        skipped.push({ path: formatEndpointRel(srcEp, srcAbs), reason: err?.message || "blocked destination" });
-        return;
-      }
-      const source = fileKey(srcEp, srcAbs);
-      const destination = fileKey(dstEp, dstAbs);
-      if (source === destination) throw new Error("Source and destination are the same file");
-      await lockFiles(scope.sessionKey, [[source, 8], [destination, 8, 8]], scope.signal, async () => {
-        const blocked = guard(scope);
-        if (blocked) throw new Error(blocked.error);
-        if (!overwrite) {
-          const exists = await fsp.stat(dstAbs).then(() => true).catch(() => false);
-          if (exists) {
-            skipped.push({ path: formatEndpointRel(dstEp, dstAbs), reason: "exists (overwrite=false)" });
-            return;
-          }
-        }
-        await fsp.mkdir(path.dirname(dstAbs), { recursive: true });
-        scope.signal.throwIfAborted();
-        await pipeline(fs.createReadStream(srcAbs), fs.createWriteStream(dstAbs, { flags: overwrite ? "w" : "wx" }));
-        filesCopied++;
-        totalBytes += st.size;
-        if (copied.length < 50) {
-          copied.push({
-            from: formatEndpointRel(srcEp, srcAbs),
-            to: formatEndpointRel(dstEp, dstAbs),
-            bytes: st.size,
-          });
-        }
+    const rpc = (ep, args) => {
+      if (args.op !== "abortFile") check();
+      return workspaces.callFs(scope.owner, ep.wsId, {
+        project: ep.project, readOnly: ep === srcEp, agentMode: true, transfer: true, ...args,
       });
     };
-
-    const copyDirRecursive = async (srcDirAbs, dstDirTarget, depth = 0) => {
-      scope.signal.throwIfAborted();
-      if (limitError) return;
-      if (depth > MAX_TRANSFER_DEPTH) {
-        skipped.push({ path: formatEndpointRel(srcEp, srcDirAbs), reason: "max directory depth exceeded" });
-        return;
+    const locate = async (ep, raw) => {
+      if (ep.kind === "ws") {
+        const rel = normalizeWsRelPath(raw);
+        if (!rel || BLOCKED_PC_SEGMENT_RE.test(rel) || BLOCKED_PC_BASENAME_RE.test(path.posix.basename(rel))) {
+          throw new Error("Invalid or blocked workspace path: " + raw);
+        }
+        return { rel, key: "ws:" + ep.wsId + ":" + path.posix.resolve("/", ep.project, rel) };
       }
-      const dirents = await fsp.readdir(srcDirAbs, { withFileTypes: true });
-      for (const d of dirents) {
-        if (limitError) return;
-        if (!d.name || d.name === "." || d.name === "..") continue;
-        const childSrc = path.join(srcDirAbs, d.name);
-        const childDstTarget = joinDest(dstDirTarget, d.name);
-        if (d.isSymbolicLink()) {
-          skipped.push({ path: formatEndpointRel(srcEp, childSrc), reason: "symlink skipped" });
-          continue;
-        }
-        if (d.isDirectory()) {
-          if (!includeIgnored && SKIP_DIRS.has(d.name)) {
-            skipped.push({ path: formatEndpointRel(srcEp, childSrc), reason: "ignored dir skipped" });
-            continue;
-          }
-          if (!srcEp.unrestricted && BLOCKED_PC_SEGMENT_RE.test(formatEndpointRel(srcEp, childSrc))) {
-            skipped.push({ path: formatEndpointRel(srcEp, childSrc), reason: "sensitive dir blocked" });
-            continue;
-          }
-          await copyDirRecursive(childSrc, childDstTarget, depth + 1);
-        } else if (d.isFile()) {
-          if (!srcEp.unrestricted && BLOCKED_PC_BASENAME_RE.test(d.name)) {
-            skipped.push({ path: formatEndpointRel(srcEp, childSrc), reason: "sensitive file blocked" });
-            continue;
-          }
-          await copySingleFile(childSrc, childDstTarget);
-        }
+      const abs = await resolveEndpointPath(ep, raw, { allowMissing: true });
+      if (path.resolve(ep.rootReal, raw.replace(/\\/g, "/")) !== abs) throw new Error("Symlink in transfer path: " + raw);
+      return { abs, rel: formatEndpointRel(ep, abs), key: fileKey(ep, abs) };
+    };
+    const stat = async (ep, loc) => {
+      if (ep.kind === "ws") {
+        const st = await rpc(ep, { op: "stat", path: loc.rel, readOnly: true });
+        if (st?.ok !== true || typeof st.exists !== "boolean") throw new Error(st?.error || "Failed to stat " + loc.rel);
+        return st;
+      }
+      try {
+        const st = await fsp.lstat(loc.abs);
+        return { exists: true, type: st.isDirectory() ? "dir" : st.isFile() ? "file" : "other",
+          size: st.size, mtimeMs: st.mtimeMs };
+      } catch (err) {
+        if (err.code === "ENOENT") return { exists: false };
+        throw err;
       }
     };
+    const list = async src => {
+      if (srcEp.kind === "ws") {
+        const res = await listWorkspaceDirectory(args => rpc(srcEp, args), { path: src.rel, transfer: true });
+        if (res.blockedCount) skip(src.rel, "sensitive entries blocked", res.blockedCount);
+        return res.entries;
+      }
+      const dirents = await fsp.readdir(src.abs, { withFileTypes: true });
+      return dirents.map(d => ({ name: d.name, type: d.isDirectory() ? "dir" : d.isFile() ? "file" : "other" }));
+    };
 
-    try {
-      await withTimeout(
-        (async () => {
-          for (const rawP of cleanPaths) {
-            if (limitError) break;
-            const srcAbs = await resolveEndpointPath(srcEp, rawP, { allowMissing: false });
-            const st = await fsp.lstat(srcAbs);
-            if (st.isSymbolicLink()) {
-              skipped.push({ path: rawP, reason: "symlink skipped" });
-              continue;
-            }
-            if (st.isFile()) {
-              const dstTarget = destPath ? destPath : joinDest(destDirRaw, path.basename(srcAbs));
-              await copySingleFile(srcAbs, dstTarget);
-            } else if (st.isDirectory()) {
-              if (destPath) {
-                throw new Error("'destPath' cannot be used with a directory source; use 'destDir' instead.");
-              }
-              const normP = rawP.replace(/\\/g, "/").replace(/\/+$/, "");
-              const subBase = normP === "." || normP === "" ? destDirRaw : joinDest(destDirRaw, path.basename(srcAbs));
-              await copyDirRecursive(srcAbs, subBase, 0);
-            } else {
-              skipped.push({ path: rawP, reason: "unsupported file type" });
-            }
+    async function plan(src, dst, st, depth) {
+      check();
+      if (src.key === dst.key || (st.type === "dir" && dst.key.startsWith(src.key.replace(/\/$/, "") + "/"))) {
+        throw new Error("Cannot copy a path into itself: " + src.rel);
+      }
+      if (st.type === "dir" && depth > MAX_TRANSFER_DEPTH) throw new Error("Max directory depth exceeded: " + src.rel);
+      if (destinations.has(dst.key)) throw new Error("Duplicate destination: " + dst.rel);
+      destinations.add(dst.key);
+      if (destinations.size > 10_000) throw new Error("Transfer limit exceeded: 10000 entries.");
+      if (st.type === "dir") {
+        const entries = await list(src);
+        if (!entries.length) tasks.push({ src, dst, st });
+        for (const entry of entries) {
+          const { name, type } = entry;
+          if (!name || name !== name.trim() || name === "." || name === ".." || /[\\/\0]/.test(name)) {
+            throw new Error("Invalid directory entry in " + src.rel);
           }
-        })(),
-        125_000,
-        "Transfer"
-      );
-    } catch (err) {
-      return {
-        ok: false,
-        from: srcEp.label,
-        to: dstEp.label,
-        filesCopied,
-        totalBytes,
-        error: err instanceof Error ? err.message : String(err),
-      };
+          const child = path.posix.join(src.rel, name);
+          if (type === "dir" && !includeIgnored && SKIP_DIRS.has(name)) {
+            skip(child, "ignored dir skipped");
+          } else if (BLOCKED_PC_SEGMENT_RE.test(child) || BLOCKED_PC_BASENAME_RE.test(name)) {
+            skip(child, "sensitive entry blocked");
+          } else if (type !== "dir" && type !== "file") {
+            skip(child, "symlink or unsupported entry");
+          } else {
+            const childSrc = await locate(srcEp, child);
+            const info = srcEp.kind === "pc" && type === "file" ? await stat(srcEp, childSrc) : entry;
+            if (info.type !== type) throw new Error("Source changed: " + child);
+            await plan(childSrc, await locate(dstEp, path.posix.join(dst.rel, name)), info, depth + 1);
+          }
+        }
+        return;
+      }
+      if (st.type !== "file" || !Number.isSafeInteger(st.size) || st.size < 0) {
+        throw new Error("Unsupported source or invalid size: " + src.rel);
+      }
+      if (++plannedFiles > MAX_TRANSFER_FILES) throw new Error("Transfer limit exceeded: " + MAX_TRANSFER_FILES + " files.");
+      plannedBytes += st.size;
+      if (plannedBytes > MAX_TRANSFER_BYTES) throw new Error("Transfer size limit exceeded: 200 MiB.");
+      tasks.push({ src, dst, st });
     }
 
+    const mkdir = async dst => {
+      if (dstEp.kind === "pc") return fsp.mkdir(dst.abs, { recursive: true });
+      const res = await rpc(dstEp, { op: "mkdir", path: dst.rel });
+      if (res?.ok !== true) throw new Error(res?.error || "Failed to create directory " + dst.rel);
+    };
+
+    async function copy({ src, dst, st }) {
+      check();
+      if (st.type === "dir") return mkdir(dst);
+      const existing = await stat(dstEp, dst);
+      if (existing.exists && (!overwrite || existing.type !== "file")) {
+        skip(dst.rel, overwrite ? "not a regular file" : "exists (overwrite=false)");
+        return;
+      }
+      let reader;
+      let writer;
+      try {
+        if (srcEp.kind === "pc") {
+          // An earlier queued transfer may have replaced the source. Snapshot
+          // its timestamp only once we hold both path locks.
+          reader = await fsp.open(src.abs, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+          const current = await reader.stat();
+          if (!current.isFile() || current.size !== st.size) throw new Error("Source changed: " + src.rel);
+          st = current;
+        }
+        check();
+        if (dstEp.kind === "ws") {
+          wsStatus ??= await rpc(dstEp, { op: "status", readOnly: true });
+          writer = await createWorkspaceWriter(args => rpc(dstEp, args), { path: dst.rel, overwrite, status: wsStatus });
+        } else {
+          writer = await createPcWriter(dst.abs, overwrite, check);
+        }
+        const verify = info => {
+          if (info.size !== st.size || (st.mtimeMs !== undefined && info.mtimeMs !== st.mtimeMs)) {
+            throw new Error("Source changed: " + src.rel);
+          }
+        };
+        let offset = 0;
+        do {
+          check();
+          const length = Math.min(262144, Math.max(1, st.size - offset));
+          let buf;
+          if (reader) {
+            const data = Buffer.allocUnsafe(length);
+            const { bytesRead } = await reader.read(data, 0, length, offset);
+            buf = data.subarray(0, bytesRead);
+          } else {
+            const ch = await rpc(srcEp, { op: "readChunk", path: src.rel, offset, length });
+            if (ch?.ok !== true || typeof ch.data !== "string") throw new Error(ch?.error || "Failed reading " + src.rel);
+            verify(ch);
+            buf = Buffer.from(ch.data, "base64");
+            if (buf.length > length || ch.eof !== (offset + buf.length === st.size) || buf.toString("base64") !== ch.data) {
+              throw new Error("Incomplete or invalid read: " + src.rel);
+            }
+          }
+          if ((!buf.length && offset < st.size) || offset + buf.length > st.size) throw new Error("Short read: " + src.rel);
+          check();
+          if (buf.length) await writer.write(buf);
+          offset += buf.length;
+        } while (offset < st.size);
+        if (reader) {
+          verify(await reader.stat());
+          await reader.close();
+          reader = null;
+        }
+        check();
+        await writer.commit();
+        filesCopied++;
+        totalBytes += offset;
+        if (copied.length < 50) copied.push({ from: src.rel, to: dst.rel, bytes: offset });
+      } catch (err) {
+        await writer?.abort().catch(() => {});
+        throw new Error(src.rel + " -> " + dst.rel + ": " + err.message);
+      } finally {
+        await reader?.close().catch(() => {});
+      }
+    }
+
+    try {
+      for (const raw of cleanPaths) {
+        const src = await locate(srcEp, raw);
+        const st = await stat(srcEp, src);
+        if (!st.exists) throw new Error("Source path not found: " + src.rel);
+        if (destPath && st.type === "dir") throw new Error("Use 'destDir' with a directory source.");
+        const target = destPath || (src.rel === "." ? destDirRaw :
+          path.posix.join(destDirRaw.replace(/\\/g, "/"), path.posix.basename(src.rel)));
+        await plan(src, await locate(dstEp, target), st, 0);
+      }
+      for (const { src } of tasks) {
+        if (destinations.has(src.key)) throw new Error("Destination overlaps another source: " + src.rel);
+      }
+      for (const task of tasks) {
+        await lockFiles(scope.sessionKey, [[task.src.key, 8], [task.dst.key, 8, 8]],
+          scope.signal, () => copy(task));
+      }
+      if (skippedCount) failure = "Incomplete transfer: " + skippedCount + " skipped. " + skipped[0].reason;
+    } catch (err) {
+      failure = err?.message || "Transfer failed";
+    }
     return {
-      ok: !limitError,
-      ...(limitError ? { error: limitError } : {}),
-      from: srcEp.label,
-      to: dstEp.label,
-      filesCopied,
-      totalBytes,
-      copied,
+      ok: !failure,
+      ...(failure ? { error: failure } : {}),
+      from: srcEp.label, to: dstEp.label, filesCopied, totalBytes, copied,
       ...(filesCopied > copied.length ? { copiedTruncated: true } : {}),
-      ...(skipped.length ? { skipped: skipped.slice(0, 30) } : {}),
+      ...(skippedCount ? { skipped, skippedCount } : {}),
     };
   }
 
@@ -1665,21 +1459,14 @@ export function createPcWorkspaceProxy({
       async (ws) => {
         const target = await safeResolvePath(ws.rootReal, typeof args.path === "string" ? args.path : ".");
         const dirents = await fsp.readdir(target, { withFileTypes: true });
-        dirents.sort((a, b) => {
-          const ad = a.isDirectory() ? 0 : 1;
-          const bd = b.isDirectory() ? 0 : 1;
-          if (ad !== bd) return ad - bd;
-          return a.name.localeCompare(b.name);
-        });
-        const entries = dirents.slice(0, MAX_LIST_ENTRIES).map((d) => ({
-          name: d.name,
-          type: d.isDirectory() ? "dir" : d.isFile() ? "file" : "other",
-        }));
+        const page = pcDirectoryPage(dirents, { limit: args.limit ?? MAX_LIST_ENTRIES,
+          offset: args.offset, revision: args.revision });
         return {
           ok: true,
           path: path.relative(ws.rootReal, target).replace(/\\/g, "/") || ".",
-          entries,
-          truncated: dirents.length > MAX_LIST_ENTRIES,
+          ...page,
+          entries: page.entries.map(d => ({ name: d.name,
+            type: d.isDirectory() ? "dir" : d.isFile() ? "file" : "other" })),
         };
       },
       { timeoutMs: 12_000 }
@@ -2028,12 +1815,11 @@ export function createPcWorkspaceProxy({
 
   async function wsToolList(scope, target, args = {}) {
     return withWsSlot(scope, target, [], async () => {
-      return await workspaces.callFs(scope.owner, target.wsId, {
-        project: target.relPath || ".",
-        op: "list",
+      return listWorkspaceDirectory(page => workspaces.callFs(scope.owner, target.wsId, {
+        project: target.relPath || ".", readOnly: effectiveReadOnly(scope), agentMode: true, ...page,
+      }), {
         path: typeof args.path === "string" ? args.path : ".",
-        readOnly: effectiveReadOnly(scope),
-        agentMode: true,
+        offset: args.offset ?? 0, limit: args.limit, revision: args.revision,
       });
     });
   }
@@ -2620,7 +2406,7 @@ export function createPcWorkspaceProxy({
     return null;
   }
 
-  async function listOwnerPcDirectory(owner, deviceId, relPath = ".", { shareId = "", forceRefresh = false } = {}) {
+  async function listOwnerPcDirectory(owner, deviceId, relPath = ".", { shareId = "", forceRefresh = false, offset, limit, revision } = {}) {
     const ownerStr = String(owner || "").trim();
     if (!isValidOwner(ownerStr)) {
       throw Object.assign(new Error("Invalid owner"), { status: 400 });
@@ -2642,10 +2428,16 @@ export function createPcWorkspaceProxy({
 
     const dirs = [];
     const files = [];
-    for (const d of dirents.slice(0, 400)) {
-      if (!d.name || d.name === "." || d.name === "..") continue;
+    const visible = dirents.filter(d => (d.isDirectory() || (d.isFile() && !BLOCKED_PC_BASENAME_RE.test(d.name))) &&
+      !BLOCKED_PC_SEGMENT_RE.test(path.posix.join(resolvedRel, d.name)));
+    const paged = offset !== undefined || limit !== undefined || revision !== undefined;
+    if (!paged && visible.length > 50_000) {
+      throw Object.assign(new Error("слишком большая папка, запросите список по страницам"), { status: 413 });
+    }
+    const { entries, ...page } = paged ? pcDirectoryPage(visible, { offset, limit, revision }) :
+      { entries: visible, offset: 0, total: visible.length, truncated: false, nextOffset: null };
+    for (const d of entries) {
       const childRel = resolvedRel === "." ? d.name : `${resolvedRel}/${d.name}`;
-      if (BLOCKED_PC_SEGMENT_RE.test(childRel)) continue;
       if (d.isDirectory()) {
         dirs.push({
           type: "dir",
@@ -2660,7 +2452,6 @@ export function createPcWorkspaceProxy({
           mtime: 0,
         });
       } else if (d.isFile()) {
-        if (BLOCKED_PC_BASENAME_RE.test(d.name)) continue;
         const full = path.join(targetDir, d.name);
         const st = await withTimeout(fsp.stat(full), 2500, "PC file stat").catch(() => null);
         const mime = guessMime(d.name);
@@ -2704,6 +2495,7 @@ export function createPcWorkspaceProxy({
       folderName: ws.folderName,
       currentRel: resolvedRel,
       parentRel,
+      ...page,
       dirs,
       files,
     };

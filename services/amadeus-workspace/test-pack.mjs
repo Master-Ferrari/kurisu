@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { pack } from "./pack.mjs";
 import { key, decode } from "./release.mjs";
 import { WORKSPACE_VERSION } from "./workspace-version.mjs";
+import "./test-fs.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const externalPki = process.env.AMADEUS_PKI || "";

@@ -12,6 +12,8 @@ import "./test-mcp.mjs";
 import "./test-media.mjs";
 import "./test-pc-approval.mjs";
 import "./test-pc-concurrency.mjs";
+import "./test-pc-transfer.mjs";
+import "./test-storage-workspace.mjs";
 import "./test-pane-sheet.mjs";
 import "./test-storage-pane.mjs";
 import "./test-owner-files.mjs";
@@ -3512,7 +3514,10 @@ test("multi-workspace checkboxes, multi-PC MCP routing, and binary-safe file tra
 
     // Folder transfer skips .git and blocks .env
     const xferDir = JSON.parse(mcpRes[7].result.content[0].text);
-    assert.equal(xferDir.ok, true);
+    assert.equal(xferDir.ok, false);
+    assert.match(xferDir.error, /incomplete transfer/i);
+    assert.equal(xferDir.skippedCount, 2);
+    assert.deepEqual(xferDir.skipped.map(item => item.path).sort(), ["bundle/.env", "bundle/.git"]);
     assert.equal(xferDir.filesCopied, 1);
     assert.equal(fs.readFileSync(path.join(pc2Root, "imported", "bundle", "nested", "data.txt"), "utf8"), "nested-ok");
     assert.equal(fs.existsSync(path.join(pc2Root, "imported", "bundle", ".git")), false);

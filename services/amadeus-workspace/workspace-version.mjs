@@ -1,1 +1,1 @@
-export const WORKSPACE_VERSION = 1;
+export const WORKSPACE_VERSION = 2;

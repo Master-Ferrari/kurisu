@@ -1271,11 +1271,23 @@ async function toolList(args = {}) {
     if (ad !== bd) return ad - bd;
     return a.name.localeCompare(b.name);
   });
-  const entries = dirents.slice(0, MAX_LIST_ENTRIES).map((d) => ({
+  const { offset = 0, limit = MAX_LIST_ENTRIES } = args;
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 500) {
+    return { ok: false, error: "Invalid list offset or limit." };
+  }
+  const hash = crypto.createHash("sha256");
+  for (const d of dirents) hash.update((d.isDirectory() ? "d" : d.isFile() ? "f" : "o") + d.name + "\0");
+  const revision = hash.digest("hex");
+  if (args.revision !== undefined && args.revision !== revision) {
+    return { ok: false, error: "Directory changed. Restart listing from offset 0." };
+  }
+  const entries = dirents.slice(offset, offset + limit).map((d) => ({
     name: d.name,
     type: d.isDirectory() ? "dir" : d.isFile() ? "file" : "other",
   }));
-  return { ok: true, path: path.relative(ws.rootReal, target).replace(/\\/g, "/") || ".", entries, truncated: dirents.length > MAX_LIST_ENTRIES };
+  const truncated = offset + entries.length < dirents.length;
+  return { ok: true, path: path.relative(ws.rootReal, target).replace(/\\/g, "/") || ".",
+    entries, offset, total: dirents.length, revision, truncated, nextOffset: truncated ? offset + entries.length : null };
 }
 
 async function toolRead(args = {}) {
@@ -1453,11 +1465,16 @@ const TOOLS = [
   },
   {
     name: "list",
-    description: "List files and directories inside the user's connected PC project folder.",
+    description: "List a directory in the connected project. When truncated, pass nextOffset as offset and reuse revision.",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
-      properties: { path: { type: "string", description: "Relative path inside the PC project folder (default '.')" } },
+      properties: {
+        path: { type: "string", description: "Relative path inside the project folder (default '.')" },
+        offset: { type: "integer", minimum: 0, description: "Zero-based first entry." },
+        limit: { type: "integer", minimum: 1, maximum: 500, description: "Maximum number of entries per page." },
+        revision: { type: "string", description: "Revision from the first page. Restart if the directory changed." },
+      },
     },
   },
   {
@@ -1871,7 +1888,7 @@ const LIST_EVENTS_TOOL = {
 const PC_TRANSFER_TOOL = {
   name: "transfer",
   description:
-    "Copy one or more files or folders directly between attached environments (binary-safe, streamed on the server without passing file contents through chat context)." +
+    "Copy files or directories directly between attached environments (up to 2,000 files, 200 MiB, depth 24). Check ok, filesCopied and skipped before relying on the copy." +
     (PC_TRANSFER_HINT ? ` Available endpoints: ${PC_TRANSFER_HINT}.` : ""),
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: {

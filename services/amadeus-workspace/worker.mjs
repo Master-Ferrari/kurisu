@@ -20,6 +20,7 @@ import {
 
 const BLOCKED_BASENAME_RE = /^(openclaw\.json.*|\.env.*|id_rsa.*|id_ed25519.*|.*\.(key|pem|p12|pfx)|authorized_keys|shadow|passwd)$/i;
 const BLOCKED_SEGMENT_RE = /(?:^|\/)(\.ssh|\.gnupg|credentials)(?:\/|$)/i;
+const STAGED_NAME_RE = /^\.amadeus-upload-[a-f0-9]{32}$/;
 const PROJECT_DIR_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const SESSION_ID_RE = /^[\w:-]{1,128}$/;
 
@@ -36,7 +37,11 @@ const SKIP_SEARCH_DIRS = new Set([
   ".cache",
 ]);
 
-const MUTATING_FS_OPS = new Set(["write", "edit", "mkdir", "delete", "writeChunk"]);
+const STAGED_FS_OPS = new Set(["stageChunk", "commitFile", "abortFile"]);
+const MUTATING_FS_OPS = new Set(["write", "edit", "mkdir", "delete", "writeChunk", ...STAGED_FS_OPS]);
+const MAX_STAGED_FILES = 64;
+const STAGE_IDLE_MS = 15 * 60_000;
+const MAX_WRITE_CHUNK_BYTES = 4 * 1024 * 1024;
 
 const MAX_LIST_ENTRIES = 500;
 const MAX_READ_BYTES = 128 * 1024;
@@ -61,7 +66,7 @@ function isAgentBlockedRelPath(relPath) {
   if (!clean || clean === ".") return false;
   if (BLOCKED_SEGMENT_RE.test(clean)) return true;
   const parts = clean.split("/");
-  return parts.some((seg) => BLOCKED_BASENAME_RE.test(seg));
+  return parts.some((seg) => BLOCKED_BASENAME_RE.test(seg) || STAGED_NAME_RE.test(seg));
 }
 
 function normalizeProjectArg(rawProject) {
@@ -121,6 +126,117 @@ async function resolveCheckedFsPath(rootReal, rawRelPath = ".", { allowMissing =
   return { resolved, cleanRel: rel };
 }
 
+// Transfer paths must not go through safeResolvePath: it resolves in-tree links.
+function transferPath(raw, agentMode) {
+  if (typeof raw !== "string" || !raw.trim() || raw.includes("\0")) throw new Error("Invalid path.");
+  const rel = raw.replace(/\\/g, "/");
+  if (path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split("/").includes("..")) {
+    throw new Error("Path escapes project root.");
+  }
+  const clean = path.posix.normalize(rel).replace(/\/$/, "");
+  if (agentMode && isAgentBlockedRelPath(clean)) throw new Error("Access to sensitive file is blocked.");
+  return clean;
+}
+
+// On Linux keep each parent pinned while opening its child, including during mkdir.
+async function openTransferDir(root, rel, create) {
+  const flags = fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY;
+  let handle = await fsp.open(root, flags);
+  let dir = root;
+  const pinned = () => process.platform === "linux" ? "/proc/self/fd/" + handle.fd : dir;
+  try {
+    for (const name of rel.split("/")) {
+      if (!name || name === ".") continue;
+      const child = path.join(pinned(), name);
+      if (create) {
+        try {
+          await fsp.mkdir(child, { mode: 0o700 });
+        } catch (err) {
+          if (err.code !== "EEXIST") throw err;
+        }
+      }
+      const parent = handle;
+      handle = await fsp.open(child, flags);
+      await parent.close();
+      dir = path.join(dir, name);
+    }
+    return { handle, dir: pinned() };
+  } catch (err) {
+    await handle.close();
+    throw err;
+  }
+}
+
+function entryType(st) {
+  if (st.isDirectory()) return "dir";
+  if (st.isFile()) return "file";
+  return st.isSymbolicLink() ? "symlink" : "other";
+}
+
+async function listDirectory(rootReal, dir, cleanRel, {
+  offset = 0, limit = MAX_LIST_ENTRIES, revision, transfer = false, agentMode = false,
+}) {
+  if (!Number.isSafeInteger(offset) || offset < 0 ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIST_ENTRIES ||
+      (revision !== undefined && (typeof revision !== "string" || !revision.trim()))) {
+    throw new Error("Invalid list offset, limit or revision.");
+  }
+
+  const stamp = async () => {
+    const st = await fsp.stat(dir, { bigint: true });
+    if (!st.isDirectory()) throw new Error("Path is not a directory.");
+    return [st.dev, st.ino, st.mtimeNs, st.ctimeNs].join("/");
+  };
+  const before = await stamp();
+  const items = [];
+  let blockedCount = 0;
+  for (const d of await fsp.readdir(dir, { withFileTypes: true })) {
+    if ((agentMode || transfer) && isAgentBlockedRelPath(d.name)) {
+      blockedCount++;
+      continue;
+    }
+    let type = entryType(d);
+    let linkStat;
+    if (!transfer && type === "symlink") {
+      // Preserve the browser's view of links to regular files and folders.
+      try {
+        const real = await fsp.realpath(path.join(dir, d.name));
+        if (!isInsideRoot(rootReal, real)) continue;
+        linkStat = await fsp.stat(real);
+        type = entryType(linkStat);
+      } catch {
+        continue;
+      }
+    }
+    if (!transfer && type !== "dir" && type !== "file") continue;
+    items.push({ name: d.name, type, linkStat });
+  }
+  items.sort((a, b) => Number(b.type === "dir") - Number(a.type === "dir") || a.name.localeCompare(b.name));
+
+  // The revision describes the ordered directory membership, not file contents.
+  const current = sha256Hex(JSON.stringify([
+    cleanRel, before, transfer, agentMode, blockedCount, items.map(({ name, type }) => [name, type]),
+  ]));
+  const changed = () => new Error("Directory changed. Restart listing from offset 0.");
+  if (revision !== undefined && revision !== current) throw changed();
+
+  const entries = [];
+  for (const { name, type, linkStat } of items.slice(offset, offset + limit)) {
+    const st = linkStat ?? await fsp.lstat(path.join(dir, name));
+    if (entryType(st) !== type) throw changed();
+    entries.push({ name, type, size: type === "file" ? st.size : 0, mtimeMs: st.mtimeMs });
+  }
+  if (before !== await stamp()) throw changed();
+  const total = items.length;
+  const truncated = offset + entries.length < total;
+  return {
+    ok: true, path: cleanRel, entries, truncated, offset, total,
+    nextOffset: truncated ? offset + entries.length : null,
+    revision: current,
+    ...(transfer ? { blockedCount } : {}),
+  };
+}
+
 async function snapshotFile(targetPath, prefixLimit = 0) {
   const hash = crypto.createHash("sha256");
   const parts = [];
@@ -152,6 +268,148 @@ async function readSmallUtf8Safe(filePath, maxBytes = MAX_DIFF_SNAPSHOT_BYTES) {
   }
 }
 
+async function writeAll(handle, bytes) {
+  for (let done = 0; done < bytes.length;) {
+    const { bytesWritten } = await handle.write(bytes, done, bytes.length - done);
+    if (!bytesWritten) throw new Error("Short write: no progress.");
+    done += bytesWritten;
+  }
+}
+
+async function checkDestination(target) {
+  try {
+    if (!(await fsp.lstat(target)).isFile()) {
+      throw new Error("Destination must be a regular file, not a directory or symbolic link.");
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+}
+
+// Keep the descriptor open until publication or abort. A reused temp name
+// must never let a request claim or clean up somebody else's file.
+function ownsTemp(stage) {
+  const named = fs.lstatSync(stage.temp, { bigint: true, throwIfNoEntry: false });
+  if (!named?.isFile()) return false;
+  const opened = fs.fstatSync(stage.file.fd, { bigint: true });
+  return opened.dev === named.dev && opened.ino === named.ino;
+}
+
+function createStagedWrites() {
+  const stages = new Map();
+
+  async function release(stage) {
+    clearTimeout(stage.timer);
+    stages.delete(stage.key);
+    try {
+      if (stage.file && ownsTemp(stage)) fs.unlinkSync(stage.temp);
+    } finally {
+      await Promise.all([stage.file?.close(), stage.parent?.close()]);
+    }
+  }
+
+  async function run(root, args) {
+    const { owner, project, op, path: rawPath, transferId, offset, data, size, overwrite, agentMode } = args;
+    if (typeof project !== "string" || typeof agentMode !== "boolean" || args.readOnly !== false ||
+        typeof transferId !== "string" || !/^[a-f0-9]{32}$/i.test(transferId)) {
+      throw new Error("Invalid project, access flags or transferId.");
+    }
+    const cleanProject = transferPath(normalizeProjectArg(project), agentMode);
+    const rel = transferPath(rawPath, agentMode);
+    if (rel === "." || /[\\/]\.?$/.test(rawPath) || STAGED_NAME_RE.test(path.basename(rel))) {
+      throw new Error("Invalid destination file path.");
+    }
+    const key = owner + "/" + transferId;
+    const binding = JSON.stringify([cleanProject, rel, agentMode]);
+    let stage = stages.get(key);
+    if (stage && (stage.binding !== binding || stage.busy)) throw new Error("Transfer mismatch or busy.");
+    if (op === "abortFile") {
+      if (stage) await release(stage);
+      return { ok: true };
+    }
+
+    let bytes;
+    if (op === "stageChunk") {
+      if (!Number.isSafeInteger(offset) || offset < 0 || (stage ? offset === 0 || offset !== stage.size : offset !== 0)) {
+        throw new Error("Invalid stage offset.");
+      }
+      if (typeof data !== "string" || data.length > Math.ceil(MAX_WRITE_CHUNK_BYTES / 3) * 4) {
+        throw new Error("Invalid chunk or chunk exceeds 4 MB limit.");
+      }
+      bytes = Buffer.from(data, "base64");
+      if (bytes.length > MAX_WRITE_CHUNK_BYTES || bytes.toString("base64") !== data) {
+        throw new Error("Invalid base64 chunk.");
+      }
+    } else if (!stage || !Number.isSafeInteger(size) || size !== stage.size || typeof overwrite !== "boolean") {
+      throw new Error("Unknown transfer, size mismatch or invalid overwrite flag.");
+    }
+
+    // Reserve before the first await so concurrent chunks cannot share an offset.
+    const first = !stage;
+    if (first) {
+      if (stages.size >= MAX_STAGED_FILES) throw new Error("Too many pending transfers.");
+      stage = { key, binding, size: 0 };
+      stages.set(key, stage);
+    }
+    stage.busy = true;
+    clearTimeout(stage.timer);
+    try {
+      if (first) {
+        const parentRel = path.join(cleanProject, path.dirname(rel));
+        const { handle, dir } = await openTransferDir(root, parentRel, true);
+        stage.parent = handle;
+        stage.dir = dir;
+        stage.expectedDir = path.resolve(root, parentRel);
+        stage.target = path.join(dir, path.basename(rel));
+        stage.temp = path.join(dir, ".amadeus-upload-" + crypto.randomBytes(16).toString("hex"));
+        await checkDestination(stage.target);
+        stage.file = await fsp.open(stage.temp,
+          fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+      } else {
+        if (await fsp.realpath(stage.dir) !== stage.expectedDir) throw new Error("Transfer directory changed.");
+        const st = await stage.file.stat({ bigint: true });
+        if (st.nlink !== 1n || st.size !== BigInt(stage.size) || st.ctimeNs !== stage.ctimeNs || !ownsTemp(stage)) {
+          throw new Error("Staged file changed.");
+        }
+      }
+      if (op === "stageChunk") {
+        await writeAll(stage.file, bytes);
+        const st = await stage.file.stat({ bigint: true });
+        if (st.size !== BigInt(offset + bytes.length) || st.nlink !== 1n) throw new Error("Staged size mismatch.");
+        stage.size = Number(st.size);
+        stage.ctimeNs = st.ctimeNs;
+        return { ok: true, size: stage.size };
+      }
+
+      await stage.file.sync();
+      await checkDestination(stage.target);
+      if (!ownsTemp(stage)) throw new Error("Staged file changed.");
+      if (overwrite) fs.renameSync(stage.temp, stage.target);
+      else fs.linkSync(stage.temp, stage.target); // Atomic create-if-absent.
+      // Once published, a cleanup error must not prompt the sender to retry.
+      await release(stage).catch((err) => console.warn("Upload cleanup failed", err.code));
+      return { ok: true, size };
+    } catch (err) {
+      if (first) await release(stage);
+      throw err;
+    } finally {
+      stage.busy = false;
+      if (stages.get(key) === stage) {
+        stage.timer = setTimeout(() => release(stage).catch(() => {}), STAGE_IDLE_MS);
+        stage.timer.unref();
+      }
+    }
+  }
+
+  return {
+    run,
+    isBusy: () => stages.size > 0,
+    abortAll() {
+      for (const stage of stages.values()) void release(stage).catch(() => {});
+    },
+  };
+}
+
 export function createWorkspaceHandler({
   usersRoot = DEFAULT_USERS_ROOT,
   bwrapBin = DEFAULT_BWRAP_BIN,
@@ -162,6 +420,7 @@ export function createWorkspaceHandler({
   const activeExecs = new Map();
   /** @type {Map<string, { sessionId: string, owner: string, handle: object, close: (immediate?: boolean) => void }>} */
   const activePtys = new Map();
+  const stagedWrites = createStagedWrites();
   let activeOps = 0;
 
   async function withOp(fn) {
@@ -174,10 +433,11 @@ export function createWorkspaceHandler({
   }
 
   function isBusy() {
-    return activeExecs.size > 0 || activePtys.size > 0 || activeOps > 0;
+    return activeExecs.size > 0 || activePtys.size > 0 || activeOps > 0 || stagedWrites.isBusy();
   }
 
   function abortAllActivity() {
+    stagedWrites.abortAll();
     for (const item of activeExecs.values()) {
       try { item.kill(); } catch {}
     }
@@ -303,6 +563,20 @@ export function createWorkspaceHandler({
     return withOp(async () => {
       try {
         const { projectsRootReal } = await ensureOwnerDirs(owner, usersRoot);
+        if (STAGED_FS_OPS.has(op)) return await stagedWrites.run(projectsRootReal, args);
+        if (op === "list" && args.transfer !== undefined && typeof args.transfer !== "boolean") {
+          throw new Error("Invalid list transfer flag.");
+        }
+        if (op === "list" && args.transfer === true) {
+          const cleanProject = transferPath(normalizeProjectArg(project), true);
+          const cleanRel = transferPath(relPath, true);
+          const { handle, dir } = await openTransferDir(projectsRootReal, path.join(cleanProject, cleanRel), false);
+          try {
+            return await listDirectory(projectsRootReal, dir, cleanRel, args);
+          } finally {
+            await handle.close();
+          }
+        }
         const projInfo = await resolveProjectRoot(projectsRootReal, project, {
           createIfMissing: !readOnly && op !== "stat",
         });
@@ -311,6 +585,7 @@ export function createWorkspaceHandler({
           return {
             ok: true,
             connected: true,
+            stagedWrites: true,
             project: projInfo.cleanProject,
             exists: projInfo.exists,
           };
@@ -327,43 +602,7 @@ export function createWorkspaceHandler({
 
         if (op === "list") {
           const { resolved, cleanRel } = await resolveCheckedFsPath(rootReal, relPath, { agentMode });
-          const st = await fsp.stat(resolved);
-          if (!st.isDirectory()) return { ok: false, error: "Path is not a directory." };
-          const dirents = await fsp.readdir(resolved, { withFileTypes: true });
-          const valid = [];
-          for (const d of dirents) {
-            if (!d.name || d.name === "." || d.name === "..") continue;
-            const childRel = cleanRel === "." ? d.name : `${cleanRel}/${d.name}`;
-            if (agentMode && isAgentBlockedRelPath(childRel)) continue;
-            const full = path.join(resolved, d.name);
-            let childReal;
-            try {
-              childReal = await fsp.realpath(full);
-            } catch {
-              continue;
-            }
-            if (!isInsideRoot(rootReal, childReal)) continue;
-            const cst = await fsp.stat(childReal).catch(() => null);
-            if (!cst || (!cst.isDirectory() && !cst.isFile())) continue;
-            valid.push({
-              name: d.name,
-              type: cst.isDirectory() ? "dir" : "file",
-              size: cst.isFile() ? cst.size : 0,
-              mtimeMs: cst.mtimeMs,
-            });
-          }
-          valid.sort((a, b) => {
-            const ad = a.type === "dir" ? 0 : 1;
-            const bd = b.type === "dir" ? 0 : 1;
-            if (ad !== bd) return ad - bd;
-            return a.name.localeCompare(b.name);
-          });
-          return {
-            ok: true,
-            path: cleanRel,
-            entries: valid.slice(0, MAX_LIST_ENTRIES),
-            truncated: valid.length > MAX_LIST_ENTRIES,
-          };
+          return await listDirectory(rootReal, resolved, cleanRel, args);
         }
 
         if (op === "stat") {
@@ -694,7 +933,7 @@ export function createWorkspaceHandler({
             return { ok: false, error: "Parameter 'data' (base64) is required." };
           }
           const buf = Buffer.from(data, "base64");
-          if (buf.length > 4 * 1024 * 1024) {
+          if (buf.length > MAX_WRITE_CHUNK_BYTES) {
             return { ok: false, error: "Chunk size exceeds 4 MB limit." };
           }
           const { resolved } = await resolveCheckedFsPath(rootReal, relPath, {
@@ -712,9 +951,7 @@ export function createWorkspaceHandler({
           }
           const fh = await fsp.open(resolved, append ? "a" : "w", 0o600);
           try {
-            if (buf.length > 0) {
-              await fh.write(buf, 0, buf.length);
-            }
+            await writeAll(fh, buf);
             const st = await fh.stat();
             return { ok: true, size: st.size };
           } finally {
