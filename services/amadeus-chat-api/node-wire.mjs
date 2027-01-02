@@ -11,6 +11,12 @@ export const droppableCallbacks = new Set([
 ]);
 
 export const WIRE_MAX_BYTES = 24 * 1024 * 1024;
+export const PLUGIN_UPLOAD_MAX_BYTES = 32 * 1024 * 1024;
+export const PLUGIN_UPLOAD_CHUNK_BYTES = 1024 * 1024;
+export const PLUGIN_UPLOAD_PATHS = Object.freeze([
+  "/internal/plugin-asset-upload",
+  "/internal/plugin-native-upload",
+]);
 export const WIRE_NOTIFY_HIGH_WATER_BYTES = 4 * 1024 * 1024;
 export const WIRE_DROPPABLE_MAX_BYTES = 4 * 1024 * 1024;
 export const MAX_EXEC_COMMAND_CHARS = 4096;

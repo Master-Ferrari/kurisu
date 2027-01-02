@@ -1,6 +1,6 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
-import { callbacks } from "./node-wire.mjs";
+import { callbacks, PLUGIN_UPLOAD_MAX_BYTES, PLUGIN_UPLOAD_CHUNK_BYTES, PLUGIN_UPLOAD_PATHS } from "./node-wire.mjs";
 import { packFiles, unpackFiles } from "./node-files.mjs";
 
 const MAX_MCP_STREAMS = 128;
@@ -16,6 +16,41 @@ export async function forwardTool(grants, { handle, body }) {
     method: "POST", redirect: "error", signal: grant.signal,
     headers: { authorization: "Bearer " + grant.token, "content-type": "application/json" },
     body,
+  });
+  return { status: response.status, body: await response.text() };
+}
+
+// Pull one bounded chunk at a time. Only Core chooses the origin and credentials.
+export async function forwardPluginUpload(grants, { handle, pathname, search, uploadId, size }, link) {
+  const grant = grants.get(handle);
+  if (!grant?.pluginUploads || !PLUGIN_UPLOAD_PATHS.includes(pathname)) {
+    return { status: 403, body: JSON.stringify({ ok: false, error: "Plugin upload forbidden" }) };
+  }
+  if (!Number.isSafeInteger(size) || size < 1 || size > PLUGIN_UPLOAD_MAX_BYTES ||
+      typeof uploadId !== "string" || uploadId.length !== 36 ||
+      typeof search !== "string" || search.length > 16384) {
+    return { status: 400, body: JSON.stringify({ ok: false, error: "Invalid plugin upload" }) };
+  }
+  const url = new URL(grant.url);
+  url.pathname = pathname;
+  url.search = search;
+  async function* body() {
+    for (let offset = 0; offset < size; offset += PLUGIN_UPLOAD_CHUNK_BYTES) {
+      grant.signal.throwIfAborted();
+      const length = Math.min(PLUGIN_UPLOAD_CHUNK_BYTES, size - offset);
+      const data = await link.call("plugin-upload-read", { uploadId });
+      if (typeof data !== "string" || data.length !== Math.ceil(length / 3) * 4) {
+        throw new Error("Invalid plugin upload chunk");
+      }
+      const chunk = Buffer.from(data, "base64");
+      if (chunk.length !== length) throw new Error("Invalid plugin upload chunk");
+      yield chunk;
+    }
+  }
+  const response = await fetch(url, {
+    method: "POST", redirect: "error", signal: grant.signal, duplex: "half", body: body(),
+    headers: { authorization: "Bearer " + grant.token, "content-type": "application/octet-stream",
+      "content-length": String(size) },
   });
   return { status: response.status, body: await response.text() };
 }
@@ -154,7 +189,8 @@ function exposeMcp(link, spec, active, signal) {
   if (parsedUrl.hostname !== "127.0.0.1") throw new Error("некорректный мсп");
   const handle = randomUUID();
   const upgrade = parsedUrl.pathname === "/internal/pc-mcp";
-  link.grants.set(handle, { token: env[token], url: env[url], signal, upgrade });
+  const pluginUploads = env.AMADEUS_ONLY_PLUGINS === "1" && parsedUrl.pathname === "/internal/legacy-chat";
+  link.grants.set(handle, { token: env[token], url: env[url], signal, upgrade, pluginUploads });
   active.push(handle);
   env[token] = handle;
   env[url] = "";

@@ -3,7 +3,7 @@ import { createNodeAccess } from "./node-access.mjs";
 import { createEnrollment } from "./node-enrollment.mjs";
 import tls from "node:tls";
 import { channel, credentials, protocol } from "./node-wire.mjs";
-import { remoteEngine, forwardTool, forwardMcpOpen, forwardMcpData, forwardMcpClose } from "./remote-engine.mjs";
+import { remoteEngine, forwardTool, forwardPluginUpload, forwardMcpOpen, forwardMcpData, forwardMcpClose } from "./remote-engine.mjs";
 
 function fail(status, message) { throw Object.assign(new Error(message), { status }); }
 
@@ -72,6 +72,7 @@ export function createNodeRegistry({ codexEngine, agyEngine, claudeEngine = null
         return true;
       }
       if (method === "tool" && route.link?.grants === grants) return forwardTool(grants, args);
+      if (method === "plugin-upload" && route.link?.grants === grants) return forwardPluginUpload(grants, args, link);
       if (method === "mcp-open" && route.link?.grants === grants) return forwardMcpOpen(grants, streams, args, notify);
       if (method === "mcp-data" && route.link?.grants === grants) return forwardMcpData(streams, args);
       if (method === "mcp-close" && route.link?.grants === grants) return forwardMcpClose(streams, args);

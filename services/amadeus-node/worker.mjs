@@ -1,13 +1,37 @@
 import http from "node:http";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import path from "node:path";
-import { callbacks, channel, createTurnLimitTracker, droppableCallbacks } from "../amadeus-chat-api/node-wire.mjs";
+import {
+  callbacks, channel, createTurnLimitTracker, droppableCallbacks,
+  PLUGIN_UPLOAD_MAX_BYTES, PLUGIN_UPLOAD_CHUNK_BYTES, PLUGIN_UPLOAD_PATHS,
+} from "../amadeus-chat-api/node-wire.mjs";
 import { packFiles, unpackFiles } from "../amadeus-chat-api/node-files.mjs";
 import { extractMarkdownMediaRefs, stripMediaDirectives } from "../amadeus-chat-api/media-store.mjs";
 import { isValidOwner } from "../amadeus-chat-api/user-scope.mjs";
 import {
   PC_MCP_SCRIPT, USER_MCP_BRIDGE_SCRIPT, resolveExecutionWorkspace, hostFilePath,
 } from "../amadeus-chat-api/sandbox.mjs";
+
+// Keep the HTTP body binary and let Core pull it at the speed of the upstream request.
+async function* pluginUploadChunks(req) {
+  let parts = [], length = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    let offset = 0;
+    while (offset < chunk.length) {
+      const count = Math.min(chunk.length - offset, PLUGIN_UPLOAD_CHUNK_BYTES - length);
+      parts.push(chunk.subarray(offset, offset + count));
+      offset += count;
+      length += count;
+      if (length === PLUGIN_UPLOAD_CHUNK_BYTES) {
+        yield Buffer.concat(parts, length).toString("base64");
+        parts = [];
+        length = 0;
+      }
+    }
+  }
+  if (length) yield Buffer.concat(parts, length).toString("base64");
+}
 
 function bindMcp(spec, port) {
   if (!spec) return null;
@@ -36,16 +60,36 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
   // Local CLI subprocesses use their normal stdio MCP bridge. Only a scoped
   // handle, never a Core credential, crosses the connection.
   const upgradeSockets = new Set();
+  const uploads = new Map();
   const proxy = http.createServer(async (req, res) => {
-    if (req.method !== "POST" || req.url !== "/tool") return res.writeHead(403).end();
+    const [pathname] = req.url.split("?", 1);
+    const upload = PLUGIN_UPLOAD_PATHS.includes(pathname);
+    if (req.method !== "POST" || (req.url !== "/tool" && !upload)) return res.writeHead(403).end();
+    const handle = req.headers.authorization?.replace(/^Bearer /, "");
     try {
+      if (upload) {
+        const size = Number(req.headers["content-length"]);
+        if (!Number.isSafeInteger(size) || size < 1 || size > PLUGIN_UPLOAD_MAX_BYTES) {
+          return res.writeHead(413).end('{"ok":false,"error":"Invalid plugin upload size"}');
+        }
+        const uploadId = randomUUID();
+        const search = req.url.slice(pathname.length);
+        uploads.set(uploadId, pluginUploadChunks(req));
+        try {
+          const response = await link.call("plugin-upload", { handle, pathname, search, uploadId, size }, null, 90_000);
+          return res.writeHead(response.status, { "content-type": "application/json" }).end(response.body);
+        } finally {
+          const chunks = uploads.get(uploadId);
+          uploads.delete(uploadId);
+          await chunks.return();
+        }
+      }
       let body = "";
       req.setEncoding("utf8");
       for await (const chunk of req) {
         body += chunk;
         if (body.length > 8 * 1024 * 1024) return res.writeHead(413).end();
       }
-      const handle = req.headers.authorization?.replace(/^Bearer /, "");
       const response = await link.call("tool", { handle, body }, null, 7200_000);
       res.writeHead(response.status, { "content-type": "application/json" }).end(response.body);
     } catch { res.writeHead(502).end('{"error":"tool unavailable"}'); }
@@ -131,6 +175,11 @@ export async function serveNode(socket, { id, engines, userBase, titles, closed,
   });
   const link = channel(socket, (method, params, notify) => {
     if (method === "update" && update) return update(params);
+    if (method === "plugin-upload-read") {
+      const chunks = uploads.get(params.uploadId);
+      if (!chunks) throw new Error("Unknown plugin upload");
+      return chunks.next().then(part => part.value);
+    }
     return withActivity(() => handle(method, params, notify));
   }, () => {
     for (const s of upgradeSockets) s.destroy();

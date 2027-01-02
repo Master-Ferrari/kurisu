@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
-import { X509Certificate, randomBytes } from "node:crypto";
+import { X509Certificate, randomBytes, createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
@@ -355,7 +355,7 @@ test("Core + mTLS Node: immutable routing, MCP, files, history and disconnect", 
   assert.equal(localRuns, 0);
 });
 
-test("Remote node proxies Upgrade plugin MCP streams and Core fallback guides", { timeout: 25000 }, async t => {
+test("Remote node proxies Upgrade plugin MCP streams, Core guides and plugin uploads", { timeout: 45000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nd-mcp-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const openssl = (...args) => execFileSync("openssl", args, { cwd: root, stdio: "pipe" });
@@ -445,7 +445,7 @@ test("Remote node proxies Upgrade plugin MCP streams and Core fallback guides", 
       if (err) reject(err);
       else resolve(val);
     };
-    const timer = setTimeout(() => finish(new Error(`MCP timeout (${scriptPath}): ${stderr}`)), 12_000);
+    const timer = setTimeout(() => finish(new Error(`MCP timeout (${scriptPath}): ${stderr}`)), 25_000);
     proc.stderr.setEncoding("utf8").on("data", d => { stderr += d; });
     proc.stdout.setEncoding("utf8").on("data", chunk => {
       buf += chunk;
@@ -518,7 +518,32 @@ test("Remote node proxies Upgrade plugin MCP streams and Core fallback guides", 
         { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_plugin_guide", arguments: {} } },
       ]);
 
+      // 4. Raw uploads use dedicated paths, including binary files larger than a wire frame.
+      const filePath = path.join(isolatedDir, "native.bin");
+      const bytes = Buffer.alloc(32 * 1024 * 1024, Buffer.from([0, 255, 128, 1, 13]));
+      fs.writeFileSync(filePath, bytes);
+      const smallPath = path.join(isolatedDir, "hello.txt");
+      fs.writeFileSync(smallPath, "hello");
+      const uploads = await runStdioMcp(isolatedPcMcp, pluginsMcp.envMap, [
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "upload_plugin_asset",
+          arguments: { id: "demo-plugin", path: "data/test.txt", mime: "text/plain", contentBase64: "aGVsbG8=" } } },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "upload_plugin_native",
+          arguments: { id: "demo-plugin", target: "windows-amd64", filePath } } },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "upload_plugin_native",
+          arguments: { id: "demo-plugin", target: "darwin-arm64", contentBase64: "aGVsbG8=" } } },
+        { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "upload_plugin_asset",
+          arguments: { id: "demo-plugin", path: "data/file.txt", filePath: smallPath } } },
+      ]);
+      const probe = (env, route) => fetch(new URL(route, env.AMADEUS_LEGACY_API_URL), {
+        method: "POST", headers: { authorization: "Bearer " + env.AMADEUS_LEGACY_TOKEN }, body: "hello",
+      });
+      const denied = await probe(pagesMcp.envMap, "/internal/plugin-asset-upload?id=demo-plugin&path=test.txt");
+      const unknown = await probe(pluginsMcp.envMap, "/internal/other-upload");
+
       observed = {
+        uploads: Object.fromEntries(uploads.map(r => [r.id, JSON.parse(r.result.content[0].text)])),
+        expectedHash: createHash("sha256").update(bytes).digest("hex"),
+        denied: denied.status, unknown: unknown.status,
         postWithUpgradeStatus: postWithUpgrade.status,
         upgradeWithPostStatus: upgradeWithPost,
         bridgeReplies,
@@ -544,8 +569,20 @@ test("Remote node proxies Upgrade plugin MCP streams and Core fallback guides", 
     ],
   });
   await api("sessions/send", { sessionKey: session.key, message: "test remote mcps" });
-  for (let n = 0; n < 300 && app.chatOrchestrator.getActiveRun(session.key); n++) await delay(25);
+  for (let n = 0; n < 1400 && app.chatOrchestrator.getActiveRun(session.key); n++) await delay(25);
   assert.ok(observed, "remote turn should have run");
+  const { 1: asset, 2: native, 3: smallNative, 4: fileAsset } = observed.uploads;
+  const helloHash = createHash("sha256").update("hello").digest("hex");
+  assert.equal(smallNative.binary?.sha256, helloHash, JSON.stringify(smallNative));
+  assert.equal(fileAsset.asset?.sha256, helloHash, JSON.stringify(fileAsset));
+  assert.equal(asset.ok, true, JSON.stringify(asset));
+  assert.equal(asset.asset.path, "data/test.txt");
+  assert.equal(asset.asset.sha256, helloHash);
+  assert.equal(native.ok, true, JSON.stringify(native));
+  assert.equal(native.binary.sha256, observed.expectedHash);
+  assert.equal(native.binary.scope, "local");
+  assert.equal(observed.denied, 403);
+  assert.equal(observed.unknown, 403);
   assert.equal(observed.postWithUpgradeStatus, 502);
   assert.equal(observed.upgradeWithPostStatus, 403);
   assert.equal(observed.bridgeReplies[0].result.serverInfo.name, "demo-tool");
